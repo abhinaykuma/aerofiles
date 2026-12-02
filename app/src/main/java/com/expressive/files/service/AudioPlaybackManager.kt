@@ -180,6 +180,27 @@ class AudioPlaybackManager(
         }
     }
 
+    fun removeFromQueue(index: Int) {
+        val currentQueue = _state.value.queue
+        if (index !in currentQueue.indices || currentQueue.size <= 1) return
+        val curIdx = _state.value.currentIndex
+        if (index == curIdx) return
+        val newQueue = currentQueue.toMutableList().apply { removeAt(index) }
+        val adjustedCurrent = if (index < curIdx) (curIdx - 1).coerceAtLeast(0) else curIdx
+        _state.update { it.copy(queue = newQueue, currentIndex = adjustedCurrent) }
+        controller?.removeMediaItem(index)
+    }
+
+    fun stopPlayback() {
+        syncTicker(false)
+        controller?.let { mc ->
+            mc.stop()
+            mc.clearMediaItems()
+        }
+        _trackDetails.value = null
+        _state.value = AudioPlaybackState()
+    }
+
     fun togglePlayPause() {
         ensureConnected { mc ->
             if (mc.isPlaying) mc.pause() else mc.play()
@@ -188,6 +209,8 @@ class AudioPlaybackManager(
     }
 
     fun skipNext() {
+        val queueSize = _state.value.queue.size
+        if (queueSize <= 1) return
         ensureConnected { mc ->
             if (mc.hasNextMediaItem()) {
                 mc.seekToNextMediaItem()
@@ -201,7 +224,7 @@ class AudioPlaybackManager(
 
     fun skipPrevious() {
         ensureConnected { mc ->
-            if (mc.currentPosition > 3_500L) {
+            if (mc.currentPosition > 3_500L || _state.value.queue.size <= 1) {
                 mc.seekTo(0L)
             } else if (mc.hasPreviousMediaItem()) {
                 mc.seekToPreviousMediaItem()

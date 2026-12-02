@@ -333,6 +333,10 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             }
             file.category == FileCategory.AUDIO -> {
                 val state = _uiState.value
+                if (state.audioState.currentTrack?.path == file.path) {
+                    audioPlayer.expandNowPlaying()
+                    return
+                }
                 val dirAudio = state.directoryItems.filter { it.category == FileCategory.AUDIO }
                 val queue = when {
                     dirAudio.any { it.path == file.path } -> dirAudio
@@ -342,7 +346,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                     }
                 }
                 val idx = queue.indexOfFirst { it.path == file.path }.coerceAtLeast(0)
-                audioPlayer.playQueue(queue, idx, expandNowPlaying = true)
+                audioPlayer.playQueue(queue, idx, expandNowPlaying = false)
             }
             ext == "pdf" -> {
                 _uiState.update { it.copy(activeViewer = ActiveViewer.PdfViewer(file)) }
@@ -1140,14 +1144,21 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             res.onSuccess { info ->
                 if (info != null) {
                     _uiState.update { state ->
+                        val sameVersion = state.updateState.availableUpdate?.versionTag == info.versionTag
                         state.copy(
                             updateState = state.updateState.copy(
                                 isChecking = false,
                                 availableUpdate = info,
+                                downloadedApkPath = if (sameVersion) state.updateState.downloadedApkPath else null,
+                                downloadProgress = if (sameVersion) state.updateState.downloadProgress else 0f,
                                 statusLabel = "Update available: ${info.versionTag}",
                                 errorMessage = null
                             ),
-                            activeSheet = ActiveSheet.AppUpdate
+                            activeSheet = if (userInitiated || state.activeSheet is ActiveSheet.None) {
+                                ActiveSheet.AppUpdate
+                            } else {
+                                state.activeSheet
+                            }
                         )
                     }
                 } else {
@@ -1445,11 +1456,16 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun playAudioQueue(tracks: List<FileItem>, index: Int) {
-        audioPlayer.playQueue(tracks, index, expandNowPlaying = true)
+        val target = tracks.getOrNull(index)
+        if (target != null && _uiState.value.audioState.currentTrack?.path == target.path) {
+            audioPlayer.expandNowPlaying()
+            return
+        }
+        audioPlayer.playQueue(tracks, index, expandNowPlaying = false)
     }
 
     fun shuffleAudioQueue(tracks: List<FileItem>) {
-        audioPlayer.shuffleAndPlay(tracks, expandNowPlaying = true)
+        audioPlayer.shuffleAndPlay(tracks, expandNowPlaying = false)
     }
 
     fun toggleAudioPlayPause() = audioPlayer.togglePlayPause()
@@ -1460,7 +1476,9 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     fun cycleAudioRepeat() = audioPlayer.cycleRepeatMode()
     fun expandAudioPlayer() = audioPlayer.expandNowPlaying()
     fun collapseAudioPlayer() = audioPlayer.collapseNowPlaying()
+    fun stopAudioPlayback() = audioPlayer.stopPlayback()
     fun jumpAudioQueueIndex(index: Int) = audioPlayer.jumpToQueueIndex(index)
+    fun removeAudioQueueIndex(index: Int) = audioPlayer.removeFromQueue(index)
 
     override fun onCleared() {
         unregisterMediaObserver?.invoke()

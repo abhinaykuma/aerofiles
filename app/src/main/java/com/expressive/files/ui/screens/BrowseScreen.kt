@@ -1,5 +1,6 @@
 package com.expressive.files.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
@@ -26,8 +27,10 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -36,18 +39,23 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.automirrored.rounded.ViewList
+import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PictureAsPdf
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Splitscreen
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -112,23 +120,80 @@ fun BrowseScreen(
     onShuffleAudioQueue: (List<FileItem>) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    if (state.activeCategoryFilter == FileCategory.AUDIO && !state.isDualPane) {
-        AudioLibraryView(
-            state = state,
-            onExitAudioCategory = { onSelectCategoryFilter(FileCategory.ALL) },
-            onSearchQueryChange = onSearchQueryChange,
-            onOpenSortSheet = onOpenSortSheet,
-            onPlayTrackInQueue = onPlayAudioQueue,
-            onShuffleAndPlay = onShuffleAudioQueue,
-            onToggleSelection = onToggleFileSelection,
-            onOpenDetails = onOpenFileDetails,
-            modifier = modifier
-        )
-        return
+    val corner = LocalExpressiveCornerRadius.current
+    val isAudioMode = state.activeCategoryFilter == FileCategory.AUDIO &&
+        !state.isDualPane &&
+        state.currentVolumeKind == StorageVolumeKind.INTERNAL
+
+    var activeAudioTab by remember { mutableStateOf(AudioGroupTab.SONGS) }
+    var activeAudioGroupKey by remember { mutableStateOf<String?>(null) }
+    var activeAudioGroupTitle by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(state.activeCategoryFilter) {
+        if (state.activeCategoryFilter != FileCategory.AUDIO) {
+            activeAudioGroupKey = null
+            activeAudioGroupTitle = null
+        }
     }
 
-    val corner = LocalExpressiveCornerRadius.current
-    val itemKeys = remember(state.directoryItems) { state.directoryItems.map { it.path } }
+    BackHandler(enabled = isAudioMode && activeAudioGroupKey != null) {
+        activeAudioGroupKey = null
+        activeAudioGroupTitle = null
+    }
+
+    val audioBuckets = remember(state.directoryItems, isAudioMode) {
+        if (!isAudioMode) Triple(emptyList<AudioGroupBucket>(), emptyList<AudioGroupBucket>(), emptyList<AudioGroupBucket>())
+        else {
+            val albums = state.directoryItems
+                .groupBy { it.album?.takeIf { a -> a.isNotBlank() } ?: "Single / Unknown Album" }
+                .entries.sortedBy { it.key.lowercase() }
+                .map { (album, list) ->
+                    AudioGroupBucket(
+                        key = "album:$album",
+                        title = album,
+                        subtitle = "${list.firstOrNull()?.artist ?: "Various Artists"} • ${list.size} track(s)",
+                        tracks = list
+                    )
+                }
+            val artists = state.directoryItems
+                .groupBy { it.artist?.takeIf { a -> a.isNotBlank() } ?: "Unknown Artist" }
+                .entries.sortedBy { it.key.lowercase() }
+                .map { (artist, list) ->
+                    AudioGroupBucket(
+                        key = "artist:$artist",
+                        title = artist,
+                        subtitle = "${list.size} track(s)",
+                        tracks = list
+                    )
+                }
+            val folders = state.directoryItems
+                .groupBy { it.parentPath.ifBlank { "Device Audio" } }
+                .entries.sortedBy { it.key.substringAfterLast('/').lowercase() }
+                .map { (folderPath, list) ->
+                    AudioGroupBucket(
+                        key = "folder:$folderPath",
+                        title = folderPath.substringAfterLast('/').ifBlank { "Music" },
+                        subtitle = "${list.size} track(s)",
+                        tracks = list
+                    )
+                }
+            Triple(albums, artists, folders)
+        }
+    }
+
+    val visibleItems = remember(state.directoryItems, isAudioMode, activeAudioGroupKey, audioBuckets) {
+        if (!isAudioMode || activeAudioGroupKey == null) {
+            state.directoryItems
+        } else {
+            (audioBuckets.first + audioBuckets.second + audioBuckets.third)
+                .firstOrNull { it.key == activeAudioGroupKey }
+                ?.tracks
+                ?: state.directoryItems
+        }
+    }
+
+    val currentPlayingPath = state.audioState.currentTrack?.path
+    val itemKeys = remember(visibleItems) { visibleItems.map { it.path } }
 
     Column(
         modifier = modifier
@@ -221,6 +286,96 @@ fun BrowseScreen(
                         label = tag.label,
                         dotColor = Color(tag.colorHex)
                     )
+                }
+            }
+        }
+
+        // Integrated Audio Sub-Filters (Songs / Albums / Artists / Folders + Shuffle)
+        if (isAudioMode) {
+            Spacer(modifier = Modifier.height(8.dp))
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                items(AudioGroupTab.entries, key = { "aud_tab_${it.name}" }) { tab ->
+                    BouncyFilterChip(
+                        selected = activeAudioTab == tab && activeAudioGroupKey == null,
+                        onClick = {
+                            activeAudioTab = tab
+                            activeAudioGroupKey = null
+                            activeAudioGroupTitle = null
+                        },
+                        label = tab.label
+                    )
+                }
+                if (visibleItems.isNotEmpty() && (activeAudioTab == AudioGroupTab.SONGS || activeAudioGroupKey != null)) {
+                    item(key = "aud_shuffle_action") {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .bouncyClick(pressedScale = 0.93f) {
+                                    onShuffleAudioQueue(visibleItems)
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(Icons.Rounded.Shuffle, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Text("Shuffle (${visibleItems.size})", style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (activeAudioGroupKey != null) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .bouncyClick(pressedScale = 0.94f) {
+                                activeAudioGroupKey = null
+                                activeAudioGroupTitle = null
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", modifier = Modifier.size(15.dp))
+                            Text(activeAudioTab.label, style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                    Icon(Icons.Rounded.ChevronRight, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.secondaryContainer
+                    ) {
+                        Text(
+                            text = activeAudioGroupTitle.orEmpty(),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                    }
                 }
             }
         }
@@ -356,6 +511,66 @@ fun BrowseScreen(
                 corner = corner,
                 modifier = Modifier.fillMaxSize()
             )
+        } else if (isAudioMode && activeAudioTab != AudioGroupTab.SONGS && activeAudioGroupKey == null) {
+            val groups = when (activeAudioTab) {
+                AudioGroupTab.ALBUMS -> audioBuckets.first
+                AudioGroupTab.ARTISTS -> audioBuckets.second
+                AudioGroupTab.FOLDERS -> audioBuckets.third
+                AudioGroupTab.SONGS -> emptyList()
+            }
+            if (groups.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize().padding(28.dp), contentAlignment = Alignment.Center) {
+                    Text(
+                        text = "No audio groups found.",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            } else if (state.isGridView) {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(2),
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 132.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    items(items = groups, key = { it.key }, contentType = { "audio_group_grid" }) { grp ->
+                        AudioGroupCard(
+                            group = grp,
+                            tab = activeAudioTab,
+                            corner = corner,
+                            onClick = {
+                                activeAudioGroupKey = grp.key
+                                activeAudioGroupTitle = grp.title
+                            },
+                            onPlayGroup = {
+                                if (grp.tracks.isNotEmpty()) onPlayAudioQueue(grp.tracks, 0)
+                            }
+                        )
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 132.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    items(items = groups, key = { it.key }, contentType = { "audio_group_list" }) { grp ->
+                        AudioGroupCard(
+                            group = grp,
+                            tab = activeAudioTab,
+                            corner = corner,
+                            onClick = {
+                                activeAudioGroupKey = grp.key
+                                activeAudioGroupTitle = grp.title
+                            },
+                            onPlayGroup = {
+                                if (grp.tracks.isNotEmpty()) onPlayAudioQueue(grp.tracks, 0)
+                            }
+                        )
+                    }
+                }
+            }
         } else if (state.isGridView) {
             val gridState = rememberLazyGridState()
             LazyVerticalGrid(
@@ -373,17 +588,25 @@ fun BrowseScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                items(
-                    items = state.directoryItems,
-                    key = { it.path },
-                    contentType = { if (it.isDirectory) "folder" else it.mimeCategory }
-                ) { file ->
+                itemsIndexed(
+                    items = visibleItems,
+                    key = { _, it -> it.path },
+                    contentType = { _, it -> if (it.isDirectory) "folder" else it.mimeCategory }
+                ) { idx, file ->
+                    val isPlaying = file.path == currentPlayingPath
                     FileGridCard(
                         file = file,
                         corner = corner,
                         selectionMode = state.isSelectionMode,
                         selected = file.path in state.selectedPaths,
-                        onClick = { onOpenFileOrFolder(file) },
+                        isPlaying = isPlaying,
+                        onClick = {
+                            if (!state.isSelectionMode && isAudioMode) {
+                                onPlayAudioQueue(visibleItems, idx)
+                            } else {
+                                onOpenFileOrFolder(file)
+                            }
+                        },
                         onLongClick = { onToggleFileSelection(file.path) }
                     )
                 }
@@ -443,7 +666,7 @@ fun BrowseScreen(
                             }
                         }
                     }
-                    if (state.directoryItems.isEmpty() && !state.isLoading) {
+                    if (visibleItems.isEmpty() && !state.isLoading) {
                         item(key = "empty", contentType = "empty") {
                             Surface(
                                 shape = RoundedCornerShape(corner),
@@ -457,6 +680,7 @@ fun BrowseScreen(
                                     Text("No files here", style = MaterialTheme.typography.titleMedium)
                                     Text(
                                         if (state.searchQuery.isNotBlank()) "No filename or PDF text matched \"${state.searchQuery}\"."
+                                        else if (isAudioMode) "No audio files matched in this view."
                                         else "Tap + to create a folder or paste copied items.",
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -465,17 +689,25 @@ fun BrowseScreen(
                             }
                         }
                     } else {
-                        items(
-                            items = state.directoryItems,
-                            key = { it.path },
-                            contentType = { if (it.isDirectory) "folder" else it.mimeCategory }
-                        ) { file ->
+                        itemsIndexed(
+                            items = visibleItems,
+                            key = { _, it -> it.path },
+                            contentType = { _, it -> if (it.isDirectory) "folder" else it.mimeCategory }
+                        ) { idx, file ->
+                            val isPlaying = file.path == currentPlayingPath
                             FileListRowCard(
                                 file = file,
                                 corner = corner,
                                 selectionMode = state.isSelectionMode,
                                 selected = file.path in state.selectedPaths,
-                                onClick = { onOpenFileOrFolder(file) },
+                                isPlaying = isPlaying,
+                                onClick = {
+                                    if (!state.isSelectionMode && isAudioMode) {
+                                        onPlayAudioQueue(visibleItems, idx)
+                                    } else {
+                                        onOpenFileOrFolder(file)
+                                    }
+                                },
                                 onDetails = { onOpenFileDetails(file) },
                                 onLongClick = { onToggleFileSelection(file.path) }
                             )
@@ -484,7 +716,7 @@ fun BrowseScreen(
                 }
 
                 // Direct drag-to-select checkbox column overlay when in Selection Mode
-                if (state.isSelectionMode && state.directoryItems.isNotEmpty()) {
+                if (state.isSelectionMode && visibleItems.isNotEmpty()) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.CenterStart)
@@ -548,18 +780,23 @@ private fun FileListRowCard(
     corner: androidx.compose.ui.unit.Dp,
     selectionMode: Boolean,
     selected: Boolean,
+    isPlaying: Boolean = false,
     onClick: () -> Unit,
     onDetails: () -> Unit,
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val bg by animateColorAsState(
-        targetValue = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+        targetValue = when {
+            selected -> MaterialTheme.colorScheme.primaryContainer
+            isPlaying -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f)
+            else -> MaterialTheme.colorScheme.surfaceContainerLow
+        },
         animationSpec = MotionSpecs.colorSpring(),
         label = "fileRowBg"
     )
     val rowCorner by animateDpAsState(
-        targetValue = if (selected) 16.dp else corner,
+        targetValue = if (selected || isPlaying) 16.dp else corner,
         animationSpec = MotionSpecs.dpSpring(),
         label = "fileRowCorner"
     )
@@ -569,7 +806,7 @@ private fun FileListRowCard(
         modifier = modifier
             .fillMaxWidth()
             .clip(shape)
-            .then(if (selected) Modifier.border(1.5.dp, MaterialTheme.colorScheme.primary, shape) else Modifier)
+            .then(if (selected || isPlaying) Modifier.border(1.5.dp, MaterialTheme.colorScheme.primary, shape) else Modifier)
             .bouncyClick(pressedScale = 0.97f, onLongClick = onLongClick, onClick = onClick),
         shape = shape,
         color = bg
@@ -595,16 +832,29 @@ private fun FileListRowCard(
             )
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text(file.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    text = file.name,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = if (isPlaying) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (isPlaying) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    val meta = if (file.category == FileCategory.AUDIO) {
+                        listOfNotNull(file.artist ?: file.album, file.durationLabel ?: file.sizeLabel).joinToString(" • ")
+                    } else {
+                        "${file.sizeLabel} • ${file.modifiedLabel}"
+                    }
                     Text(
-                        text = "${file.sizeLabel} • ${file.modifiedLabel}",
+                        text = meta,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     file.colorTag?.let { ColorTagBadge(it) }
                 }
@@ -617,6 +867,14 @@ private fun FileListRowCard(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+            }
+            if (isPlaying && !selectionMode) {
+                Icon(
+                    imageVector = Icons.Rounded.GraphicEq,
+                    contentDescription = "Playing",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(end = 6.dp).size(20.dp)
+                )
             }
             if (!selectionMode) {
                 BouncyIconButton(onClick = onDetails, icon = Icons.Rounded.MoreVert, contentDescription = "Options", size = 36.dp)
@@ -631,12 +889,17 @@ private fun FileGridCard(
     corner: androidx.compose.ui.unit.Dp,
     selectionMode: Boolean,
     selected: Boolean,
+    isPlaying: Boolean = false,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val bg by animateColorAsState(
-        targetValue = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+        targetValue = when {
+            selected -> MaterialTheme.colorScheme.primaryContainer
+            isPlaying -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f)
+            else -> MaterialTheme.colorScheme.surfaceContainerLow
+        },
         animationSpec = MotionSpecs.colorSpring(),
         label = "gridCardBg"
     )
@@ -646,7 +909,7 @@ private fun FileGridCard(
         modifier = modifier
             .fillMaxWidth()
             .clip(shape)
-            .then(if (selected) Modifier.border(1.5.dp, MaterialTheme.colorScheme.primary, shape) else Modifier)
+            .then(if (selected || isPlaying) Modifier.border(1.5.dp, MaterialTheme.colorScheme.primary, shape) else Modifier)
             .bouncyClick(onLongClick = onLongClick, onClick = onClick),
         shape = shape,
         color = bg
@@ -662,17 +925,26 @@ private fun FileGridCard(
                     size = 56.dp,
                     decodeSizePx = 200
                 )
-                AnimatedVisibility(
-                    visible = selectionMode,
-                    enter = MotionSpecs.PopEnter,
-                    exit = MotionSpecs.PopExit
-                ) {
+                if (selectionMode) {
                     SquircleCheckbox(checked = selected)
+                } else if (isPlaying) {
+                    Icon(
+                        imageVector = Icons.Rounded.GraphicEq,
+                        contentDescription = "Playing",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
                 }
             }
             Spacer(modifier = Modifier.height(12.dp))
-            Text(file.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(file.sizeLabel, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                text = file.name,
+                style = MaterialTheme.typography.bodyLarge,
+                color = if (isPlaying) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(file.durationLabel ?: file.sizeLabel, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             file.colorTag?.let {
                 Spacer(modifier = Modifier.height(6.dp))
                 ColorTagBadge(it)
@@ -747,6 +1019,90 @@ private fun PaneColumn(
                     }
                 }
             }
+        }
+    }
+}
+
+private enum class AudioGroupTab(val label: String) {
+    SONGS("Songs"),
+    ALBUMS("Albums"),
+    ARTISTS("Artists"),
+    FOLDERS("Folders")
+}
+
+private data class AudioGroupBucket(
+    val key: String,
+    val title: String,
+    val subtitle: String,
+    val tracks: List<FileItem>
+)
+
+@Composable
+private fun AudioGroupCard(
+    group: AudioGroupBucket,
+    tab: AudioGroupTab,
+    corner: androidx.compose.ui.unit.Dp,
+    onClick: () -> Unit,
+    onPlayGroup: () -> Unit
+) {
+    val firstTrack = group.tracks.firstOrNull()
+    val shape = RoundedCornerShape(corner)
+    Surface(
+        shape = shape,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .bouncyClick(pressedScale = 0.97f, onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (tab == AudioGroupTab.ALBUMS && firstTrack != null) {
+                FileThumbnailBox(file = firstTrack, size = 46.dp, decodeSizePx = 128)
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(46.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(MaterialTheme.colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = when (tab) {
+                            AudioGroupTab.ARTISTS -> Icons.Rounded.Person
+                            AudioGroupTab.FOLDERS -> Icons.Rounded.Folder
+                            else -> Icons.Rounded.Album
+                        },
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = group.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = group.subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            BouncyIconButton(
+                onClick = onPlayGroup,
+                icon = Icons.Rounded.PlayArrow,
+                contentDescription = "Play group",
+                size = 38.dp
+            )
         }
     }
 }

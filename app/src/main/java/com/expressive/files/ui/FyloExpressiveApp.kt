@@ -301,7 +301,8 @@ fun FyloExpressiveApp(
                                 trackDetails = audioDetails,
                                 onExpand = viewModel::expandAudioPlayer,
                                 onTogglePlayPause = viewModel::toggleAudioPlayPause,
-                                onSkipNext = viewModel::skipAudioNext
+                                onSkipNext = viewModel::skipAudioNext,
+                                onStop = viewModel::stopAudioPlayback
                             )
                         }
 
@@ -558,7 +559,12 @@ fun FyloExpressiveApp(
                     onToggleShuffle = viewModel::toggleAudioShuffle,
                     onCycleRepeat = viewModel::cycleAudioRepeat,
                     onToggleFavorite = viewModel::toggleBookmark,
-                    onSelectQueueIndex = viewModel::jumpAudioQueueIndex
+                    onOpenTrackDetails = { track ->
+                        viewModel.collapseAudioPlayer()
+                        viewModel.openSheet(ActiveSheet.FileDetails(track))
+                    },
+                    onSelectQueueIndex = viewModel::jumpAudioQueueIndex,
+                    onRemoveQueueIndex = viewModel::removeAudioQueueIndex
                 )
             }
 
