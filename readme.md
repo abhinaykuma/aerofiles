@@ -1,3 +1,8 @@
+<img width="1220" height="2712" alt="WhatsApp Image 2026-12-02 at 7 15 41 PM (1)" src="https://github.com/user-attachments/assets/fda0624b-007c-4658-a128-962f648f3164" />
+<img width="1220" height="2712" alt="WhatsApp Image 2026-12-02 at 7 15 42 PM" src="https://github.com/user-attachments/assets/9221b90e-1532-445f-b993-f43d49fc624f" />
+<img width="1220" height="2712" alt="WhatsApp Image 2026-12-02 at 7 15 41 PM" src="https://github.com/user-attachments/assets/03a93c1e-78b2-4bfa-9ab9-1c846bff1764" />
+<img width="575" height="1280" alt="WhatsApp Image 2026-12-02 at 7 15 39 PM" src="https://github.com/user-attachments/assets/ef7390fc-1488-4385-985d-ce1987c090b0" />
+<img width="575" height="1280" alt="WhatsApp Image 2026-12-02 at 7 15 40 PM" src="https://github.com/user-attachments/assets/1cbc5ba1-f59e-416c-8ac2-2fa16ec7daab" />
 # AeroFiles
 
 **AeroFiles** is a modern, high-performance Android file manager built with **Kotlin** and **Jetpack Compose**, designed around **Material You (Material 3 Expressive)** aesthetics, fluid 120Hz animations, and comprehensive built-in media and Office document viewers.
