@@ -64,6 +64,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -73,6 +74,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -801,13 +803,34 @@ private fun FileListRowCard(
         label = "fileRowCorner"
     )
     val shape = RoundedCornerShape(rowCorner)
+    var bounceTarget by remember(file.path) { mutableFloatStateOf(1f) }
+    LaunchedEffect(isPlaying) {
+        if (isPlaying) {
+            bounceTarget = 1.035f
+            delay(110L)
+            bounceTarget = 1f
+        }
+    }
+    val playPulseScale by animateFloatAsState(
+        targetValue = bounceTarget,
+        animationSpec = MotionSpecs.bouncyPlaySpring(visibilityThreshold = 0.001f),
+        label = "audioRowPulse"
+    )
 
     Surface(
         modifier = modifier
             .fillMaxWidth()
+            .graphicsLayer {
+                scaleX = playPulseScale
+                scaleY = playPulseScale
+            }
             .clip(shape)
             .then(if (selected || isPlaying) Modifier.border(1.5.dp, MaterialTheme.colorScheme.primary, shape) else Modifier)
-            .bouncyClick(pressedScale = 0.97f, onLongClick = onLongClick, onClick = onClick),
+            .bouncyClick(
+                pressedScale = if (file.category == FileCategory.AUDIO) 0.93f else 0.97f,
+                onLongClick = onLongClick,
+                onClick = onClick
+            ),
         shape = shape,
         color = bg
     ) {

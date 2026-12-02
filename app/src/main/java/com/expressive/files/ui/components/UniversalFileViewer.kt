@@ -82,10 +82,10 @@ fun UniversalFileViewerDialog(
             .zIndex(50f),
         color = MaterialTheme.colorScheme.background
     ) {
-            if (viewer is ActiveViewer.WordViewer || viewer is ActiveViewer.PptViewer) {
+            if (viewer is ActiveViewer.WordViewer) {
                 OfficeViewerScreen(
                     file = file,
-                    isPowerPoint = viewer is ActiveViewer.PptViewer,
+                    isPowerPoint = false,
                     onDismiss = onDismiss,
                     onStatusMessage = onStatusMessage
                 )
@@ -164,6 +164,7 @@ fun UniversalFileViewerDialog(
                             is ActiveViewer.ImageViewer -> ZoomableImageContent(file)
                             is ActiveViewer.AudioViewer -> Media3AudioPlayer(file)
                             is ActiveViewer.PdfViewer -> PdfViewerAndAnnotator(file, onStatusMessage)
+                            is ActiveViewer.PptViewer -> PptViewerScreen(file, onStatusMessage)
                             is ActiveViewer.TextViewer -> SyntaxCodeViewer(
                                 text = viewer.content,
                                 fileName = file.name,

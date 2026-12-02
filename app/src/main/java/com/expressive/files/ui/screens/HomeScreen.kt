@@ -1,6 +1,9 @@
 package com.expressive.files.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,6 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountTree
@@ -27,6 +31,9 @@ import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Book
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DarkMode
@@ -43,8 +50,11 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.SdStorage
+import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Slideshow
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material.icons.rounded.VideoFile
 import androidx.compose.material3.Icon
@@ -52,6 +62,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -73,6 +87,7 @@ import com.expressive.files.ui.components.BouncyIconButton
 import com.expressive.files.ui.components.BouncyProgressBar
 import com.expressive.files.ui.components.ColorTagBadge
 import com.expressive.files.ui.components.FileThumbnailBox
+import com.expressive.files.ui.motion.MotionSpecs
 import com.expressive.files.ui.motion.bouncyClick
 import com.expressive.files.ui.theme.LocalExpressiveCornerRadius
 import com.expressive.files.ui.theme.ThemeMode
@@ -86,6 +101,9 @@ fun HomeScreen(
     onToggleStorageExpanded: () -> Unit,
     onOpenVolume: (StorageVolumeInfo) -> Unit,
     onOpenCategory: (FileCategory) -> Unit,
+    onShuffleCategories: () -> Unit,
+    onMoveCategory: (FileCategory, Int) -> Unit,
+    onResetCategoryOrder: () -> Unit,
     onOpenAutoOrganize: () -> Unit,
     onOpenDuplicates: () -> Unit,
     onOpenTreemap: () -> Unit,
@@ -102,6 +120,7 @@ fun HomeScreen(
         ThemeMode.LIGHT -> false
     }
     val corner = LocalExpressiveCornerRadius.current
+    var arrangeCategories by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = modifier
@@ -333,24 +352,68 @@ fun HomeScreen(
         }
 
         item(key = "categories_title", contentType = "section_title") {
-            Text(
-                text = "Smart Categories",
-                style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.padding(top = 4.dp)
-            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Smart Categories",
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.weight(1f)
+                )
+                if (arrangeCategories && state.categoryOrder.isNotEmpty()) {
+                    BouncyIconButton(
+                        onClick = onResetCategoryOrder,
+                        icon = Icons.Rounded.RestartAlt,
+                        contentDescription = "Reset category order",
+                        size = 34.dp
+                    )
+                }
+                BouncyIconButton(
+                    onClick = onShuffleCategories,
+                    icon = Icons.Rounded.Shuffle,
+                    contentDescription = "Shuffle categories",
+                    size = 34.dp
+                )
+                BouncyIconButton(
+                    onClick = { arrangeCategories = !arrangeCategories },
+                    icon = if (arrangeCategories) Icons.Rounded.Check else Icons.Rounded.SwapHoriz,
+                    contentDescription = if (arrangeCategories) "Done arranging" else "Reorder categories",
+                    active = arrangeCategories,
+                    size = 34.dp
+                )
+            }
         }
 
         val bucketRows = state.categoryBuckets.chunked(3)
-        items(bucketRows, key = { row -> row.joinToString("_") { it.category.name } }, contentType = { "category_row" }) { rowItems ->
+        items(
+            items = bucketRows,
+            key = { row -> row.joinToString("_") { it.category.name } },
+            contentType = { "category_row" }
+        ) { rowItems ->
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .animateContentSize(animationSpec = MotionSpecs.intSizeSpring()),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 rowItems.forEach { bucket ->
+                    val globalIndex = state.categoryBuckets.indexOfFirst { it.category == bucket.category }
                     CategoryBucketTile(
                         bucket = bucket,
                         corner = corner,
-                        onClick = { onOpenCategory(bucket.category) },
+                        arrangeMode = arrangeCategories,
+                        canMoveBack = globalIndex > 0,
+                        canMoveForward = globalIndex in 0 until state.categoryBuckets.lastIndex,
+                        onMoveBack = { onMoveCategory(bucket.category, -1) },
+                        onMoveForward = { onMoveCategory(bucket.category, 1) },
+                        onClick = {
+                            if (arrangeCategories) onMoveCategory(bucket.category, 1)
+                            else onOpenCategory(bucket.category)
+                        },
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -460,6 +523,11 @@ private fun VolumeCard(
 private fun CategoryBucketTile(
     bucket: CategoryBucket,
     corner: androidx.compose.ui.unit.Dp,
+    arrangeMode: Boolean = false,
+    canMoveBack: Boolean = false,
+    canMoveForward: Boolean = false,
+    onMoveBack: () -> Unit = {},
+    onMoveForward: () -> Unit = {},
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -468,6 +536,10 @@ private fun CategoryBucketTile(
     Surface(
         modifier = modifier
             .clip(shape)
+            .then(
+                if (arrangeMode) Modifier.border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f), shape)
+                else Modifier
+            )
             .bouncyClick(onClick = onClick),
         shape = shape,
         color = MaterialTheme.colorScheme.surfaceContainerLow
@@ -490,6 +562,50 @@ private fun CategoryBucketTile(
             Spacer(modifier = Modifier.height(8.dp))
             Text(bucket.label, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text("${bucket.itemCount} • ${bucket.sizeLabel}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            AnimatedVisibility(visible = arrangeMode) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = if (canMoveBack) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainer,
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .bouncyClick(enabled = canMoveBack, pressedScale = 0.85f, onClick = onMoveBack)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.ChevronLeft,
+                                contentDescription = "Move earlier",
+                                tint = if (canMoveBack) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = if (canMoveForward) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainer,
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .bouncyClick(enabled = canMoveForward, pressedScale = 0.85f, onClick = onMoveForward)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.ChevronRight,
+                                contentDescription = "Move later",
+                                tint = if (canMoveForward) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }

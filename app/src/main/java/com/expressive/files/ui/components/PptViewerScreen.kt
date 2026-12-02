@@ -2,6 +2,7 @@ package com.expressive.files.ui.components
 
 import android.app.Activity
 import android.content.pm.ActivityInfo
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -19,8 +20,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.pager.HorizontalPager
@@ -30,10 +29,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Notes
-import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.ScreenRotation
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Slideshow
 import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material.icons.rounded.ZoomOut
@@ -41,6 +41,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -56,9 +57,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -66,8 +69,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.graphics.ColorUtils
 import com.expressive.files.data.FileItem
-import com.expressive.files.data.FileOpener
+import com.expressive.files.ui.motion.MotionSpecs
 import com.expressive.files.ui.motion.bouncyClick
 import com.expressive.files.ui.theme.ExpressiveRadius
 import com.expressive.files.ui.theme.LocalExpressiveCornerRadius
@@ -76,15 +80,17 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Full-screen PowerPoint (.ppt / .pptx) slide deck viewer with 16:9 slide stage,
- * pinch-to-zoom, thumbnail filmstrip, expandable Speaker Notes bottom sheet,
- * and Landscape Presentation Mode toggle.
+ * Full-featured PowerPoint (.ppt / .pptx) reader matching PdfViewerAndAnnotator's exact layout:
+ * - Hosted inside UniversalFileViewerDialog's consistent header
+ * - Compact search/zoom/notes/landscape toolbar
+ * - SurfaceContainerLow rounded slide canvas with pinch-to-zoom & pan
+ * - Miniature preview filmstrip with search hit highlights
+ * - Pill-shaped Slide X of Y pager footer
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PptViewerScreen(
     file: FileItem,
-    onDismiss: () -> Unit,
     onStatusMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -93,9 +99,12 @@ fun PptViewerScreen(
 
     var deck by remember(file.path) { mutableStateOf<PresentationDeck?>(null) }
     var parseError by remember(file.path) { mutableStateOf<String?>(null) }
-    var zoom by remember(file.path) { mutableFloatStateOf(1f) }
+    var zoomScale by remember(file.path) { mutableFloatStateOf(1f) }
+    var panOffset by remember(file.path) { mutableStateOf(Offset.Zero) }
     var landscapeMode by remember { mutableStateOf(false) }
     var showNotesSheet by remember { mutableStateOf(false) }
+    var showSearchBar by remember { mutableStateOf(false) }
+    var searchText by remember(file.path) { mutableStateOf("") }
 
     val pagerState = rememberPagerState(pageCount = { deck?.slides?.size ?: 0 })
 
@@ -114,111 +123,142 @@ fun PptViewerScreen(
         withContext(Dispatchers.IO) {
             runCatching { PowerPointParser.parsePresentation(file.path) }
         }.onSuccess { deck = it }
-            .onFailure { parseError = it.message ?: "Unable to decode presentation" }
+            .onFailure {
+                val msg = it.message ?: "Unable to decode presentation"
+                parseError = msg
+                onStatusMessage(msg)
+            }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-    ) {
-        // Top App Bar
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            BouncyIconButton(
-                onClick = onDismiss,
-                icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                contentDescription = "Back"
-            )
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = file.name,
-                    style = MaterialTheme.typography.titleSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.secondaryContainer
-                    ) {
-                        Text(
-                            text = file.sizeLabel,
-                            style = MaterialTheme.typography.labelMedium,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                        )
-                    }
-                    val totalSlides = deck?.slides?.size ?: 0
-                    Text(
-                        text = if (totalSlides > 0) "Slide ${pagerState.currentPage + 1} of $totalSlides"
-                        else if (file.extension == "ppt") "PowerPoint 97–2003" else "PowerPoint Deck",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
+    LaunchedEffect(pagerState.currentPage) {
+        zoomScale = 1f
+        panOffset = Offset.Zero
+    }
 
-            BouncyIconButton(
-                onClick = { showNotesSheet = true },
-                icon = Icons.AutoMirrored.Rounded.Notes,
-                contentDescription = "Speaker notes",
-                active = showNotesSheet,
-                size = 40.dp
-            )
-            BouncyIconButton(
-                onClick = { landscapeMode = !landscapeMode },
-                icon = Icons.Rounded.ScreenRotation,
-                contentDescription = "Toggle landscape presentation",
-                active = landscapeMode,
-                size = 40.dp
-            )
-            BouncyIconButton(
-                onClick = { zoom = (zoom - 0.25f).coerceAtLeast(1f) },
-                icon = Icons.Rounded.ZoomOut,
-                contentDescription = "Zoom out",
-                size = 38.dp
-            )
-            BouncyIconButton(
-                onClick = { zoom = (zoom + 0.25f).coerceAtMost(3f) },
-                icon = Icons.Rounded.ZoomIn,
-                contentDescription = "Zoom in",
-                size = 38.dp
-            )
-            BouncyIconButton(
-                onClick = {
-                    FileOpener.openExternally(context, file).onFailure {
-                        onStatusMessage(it.message ?: "Unable to open externally")
-                    }
-                },
-                icon = Icons.AutoMirrored.Rounded.OpenInNew,
-                contentDescription = "Open externally",
-                active = true,
-                size = 40.dp
-            )
+    val matchingSlides = remember(searchText, deck) {
+        val needle = searchText.trim().lowercase()
+        val slides = deck?.slides.orEmpty()
+        if (needle.length < 2) emptySet()
+        else {
+            slides.mapIndexedNotNull { idx, slide ->
+                val hit = slide.title.lowercase().contains(needle) ||
+                    slide.bodyBlocks.any { it.text.lowercase().contains(needle) } ||
+                    slide.tables.any { tbl -> tbl.any { row -> row.any { it.lowercase().contains(needle) } } } ||
+                    slide.speakerNotes.lowercase().contains(needle)
+                if (hit) idx else null
+            }.toSet()
+        }
+    }
+
+    val totalSlides = deck?.slides?.size ?: 0
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        // Toolbar matching PdfViewerAndAnnotator
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            item(key = "ppt_search") {
+                BouncyIconButton(
+                    onClick = { showSearchBar = !showSearchBar },
+                    icon = Icons.Rounded.Search,
+                    contentDescription = "Search inside presentation",
+                    active = showSearchBar,
+                    size = 40.dp
+                )
+            }
+            item(key = "ppt_notes") {
+                val hasNotes = deck?.slides?.getOrNull(pagerState.currentPage)?.speakerNotes?.isNotBlank() == true
+                BouncyFilterChip(
+                    selected = showNotesSheet || hasNotes,
+                    onClick = { showNotesSheet = true },
+                    label = if (hasNotes) "Notes" else "No Notes",
+                    leadingIcon = Icons.AutoMirrored.Rounded.Notes
+                )
+            }
+            item(key = "ppt_landscape") {
+                BouncyFilterChip(
+                    selected = landscapeMode,
+                    onClick = { landscapeMode = !landscapeMode },
+                    label = "Landscape",
+                    leadingIcon = Icons.Rounded.ScreenRotation
+                )
+            }
+            item(key = "ppt_zoom_out") {
+                BouncyIconButton(
+                    onClick = {
+                        val next = (zoomScale - 0.25f).coerceAtLeast(1f)
+                        zoomScale = next
+                        if (next <= 1f) panOffset = Offset.Zero
+                    },
+                    icon = Icons.Rounded.ZoomOut,
+                    contentDescription = "Zoom out",
+                    size = 40.dp
+                )
+            }
+            item(key = "ppt_zoom_reset") {
+                BouncyFilterChip(
+                    selected = zoomScale > 1.01f,
+                    onClick = {
+                        zoomScale = 1f
+                        panOffset = Offset.Zero
+                    },
+                    label = "${(zoomScale * 100).toInt()}%"
+                )
+            }
+            item(key = "ppt_zoom_in") {
+                BouncyIconButton(
+                    onClick = { zoomScale = (zoomScale + 0.25f).coerceAtMost(4f) },
+                    icon = Icons.Rounded.ZoomIn,
+                    contentDescription = "Zoom in",
+                    size = 40.dp
+                )
+            }
         }
 
-        val currentDeck = deck
-        when {
-            parseError != null -> {
-                Box(
-                    modifier = Modifier.weight(1f).fillMaxWidth().padding(28.dp),
+        AnimatedVisibility(
+            visible = showSearchBar,
+            enter = MotionSpecs.BouncyEnter,
+            exit = MotionSpecs.BouncyExit
+        ) {
+            Column(modifier = Modifier.padding(vertical = 6.dp)) {
+                OutlinedTextField(
+                    value = searchText,
+                    onValueChange = { searchText = it },
+                    label = {
+                        Text(
+                            if (matchingSlides.isEmpty()) "Find text in slides"
+                            else "Found on ${matchingSlides.size} slide(s): ${matchingSlides.joinToString { (it + 1).toString() }}"
+                        )
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+
+        // Main Slide Canvas Card (exact PdfViewerAndAnnotator SurfaceContainerLow frame)
+        Surface(
+            shape = RoundedCornerShape(corner),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(corner))
+        ) {
+            val currentDeck = deck
+            when {
+                parseError != null -> Box(
+                    modifier = Modifier.fillMaxSize().padding(28.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Icon(
                             imageVector = Icons.Rounded.Slideshow,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
+                            tint = MaterialTheme.colorScheme.error,
                             modifier = Modifier.size(44.dp)
                         )
                         Text("Could not parse slide deck", style = MaterialTheme.typography.titleMedium)
@@ -229,72 +269,58 @@ fun PptViewerScreen(
                         )
                     }
                 }
-            }
-            currentDeck == null -> {
-                Box(
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text("Decoding slides…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                currentDeck == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text("Rendering Slides…", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-            }
-            currentDeck.slides.isEmpty() -> {
-                Box(
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                    contentAlignment = Alignment.Center
-                ) {
+                currentDeck.slides.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text("No slides found in presentation.")
                 }
-            }
-            else -> {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp)
-                ) {
+                else -> {
                     HorizontalPager(
                         state = pagerState,
-                        modifier = Modifier.fillMaxSize(),
-                        pageSpacing = 14.dp
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .pointerInput(pagerState.currentPage) {
+                                detectTransformGestures { _, pan, zoom, _ ->
+                                    val next = (zoomScale * zoom).coerceIn(1f, 4f)
+                                    zoomScale = next
+                                    panOffset = if (next > 1f) panOffset + pan else Offset.Zero
+                                }
+                            },
+                        pageSpacing = 12.dp
                     ) { idx ->
                         val slide = currentDeck.slides[idx]
-                        var panX by remember(idx) { mutableFloatStateOf(0f) }
-                        var panY by remember(idx) { mutableFloatStateOf(0f) }
+                        val isMatchedSlide = idx in matchingSlides
+                        val defaultPaper = Color(0xFFFFFFFF)
                         val parsedBg = slide.bgColorHex?.let {
                             runCatching { Color(android.graphics.Color.parseColor("#$it")) }.getOrNull()
-                        } ?: MaterialTheme.colorScheme.surfaceContainerLow
+                        } ?: defaultPaper
+                        val bgLuminance = ColorUtils.calculateLuminance(parsedBg.toArgb())
+                        val slideTitleColor = if (bgLuminance > 0.45) Color(0xFF15171F) else Color(0xFFF6F7FB)
+                        val slideBodyFallback = if (bgLuminance > 0.45) Color(0xFF2D3140) else Color(0xFFDDE1EC)
 
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .pointerInput(idx) {
-                                    detectTransformGestures { _, pan, gestureZoom, _ ->
-                                        val next = (zoom * gestureZoom).coerceIn(1f, 3f)
-                                        zoom = next
-                                        if (next > 1f) {
-                                            panX += pan.x
-                                            panY += pan.y
-                                        } else {
-                                            panX = 0f
-                                            panY = 0f
-                                        }
-                                    }
-                                },
+                                .padding(10.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Surface(
-                                shape = RoundedCornerShape(corner),
+                                shape = RoundedCornerShape(16.dp),
                                 color = parsedBg,
-                                shadowElevation = 4.dp,
+                                shadowElevation = 6.dp,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .aspectRatio(currentDeck.aspectRatio)
+                                    .then(
+                                        if (isMatchedSlide) Modifier.border(3.dp, Color(0xFFFBC02D), RoundedCornerShape(16.dp))
+                                        else Modifier
+                                    )
                                     .graphicsLayer {
-                                        scaleX = zoom
-                                        scaleY = zoom
-                                        translationX = panX
-                                        translationY = panY
+                                        scaleX = zoomScale
+                                        scaleY = zoomScale
+                                        translationX = panOffset.x
+                                        translationY = panOffset.y
                                     }
                             ) {
                                 Column(
@@ -307,19 +333,25 @@ fun PptViewerScreen(
                                     if (slide.title.isNotBlank()) {
                                         Text(
                                             text = slide.title,
-                                            fontSize = 20.sp,
-                                            lineHeight = 25.sp,
+                                            fontSize = 19.sp,
+                                            lineHeight = 24.sp,
                                             fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.onSurface
+                                            color = slideTitleColor
                                         )
                                     }
                                     slide.bodyBlocks.forEach { block ->
-                                        val blockColor = block.colorHex?.let {
+                                        val parsedColor = block.colorHex?.let {
                                             runCatching { Color(android.graphics.Color.parseColor("#$it")) }.getOrNull()
-                                        } ?: MaterialTheme.colorScheme.onSurfaceVariant
+                                        }
+                                        val blockColor = if (parsedColor != null && kotlin.math.abs(ColorUtils.calculateLuminance(parsedColor.toArgb()) - bgLuminance) > 0.18) {
+                                            parsedColor
+                                        } else {
+                                            slideBodyFallback
+                                        }
                                         val indent = (block.level * 14).dp
+                                        val prefix = if (block.level > 0 || slide.bodyBlocks.size > 1) "• " else ""
                                         Text(
-                                            text = "• ${block.text}",
+                                            text = "$prefix${block.text}",
                                             fontSize = (14 - block.level.coerceAtMost(2)).sp,
                                             lineHeight = 20.sp,
                                             fontWeight = if (block.isBold) FontWeight.SemiBold else FontWeight.Normal,
@@ -331,15 +363,15 @@ fun PptViewerScreen(
                                         Column(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .border(1.dp, slideBodyFallback.copy(alpha = 0.25f), RoundedCornerShape(10.dp))
                                         ) {
                                             table.forEachIndexed { rIdx, row ->
                                                 Row(
                                                     modifier = Modifier
                                                         .fillMaxWidth()
                                                         .background(
-                                                            if (rIdx == 0) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
+                                                            if (rIdx == 0) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
                                                             else Color.Transparent
                                                         )
                                                         .padding(8.dp)
@@ -347,7 +379,8 @@ fun PptViewerScreen(
                                                     row.forEach { cell ->
                                                         Text(
                                                             text = cell,
-                                                            style = MaterialTheme.typography.bodyMedium,
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = slideBodyFallback,
                                                             modifier = Modifier.weight(1f).padding(horizontal = 4.dp)
                                                         )
                                                     }
@@ -367,8 +400,8 @@ fun PptViewerScreen(
                                                     contentScale = ContentScale.Fit,
                                                     modifier = Modifier
                                                         .weight(1f)
-                                                        .height(115.dp)
-                                                        .clip(RoundedCornerShape(12.dp))
+                                                        .height(110.dp)
+                                                        .clip(RoundedCornerShape(10.dp))
                                                 )
                                             }
                                         }
@@ -378,46 +411,103 @@ fun PptViewerScreen(
                         }
                     }
                 }
+            }
+        }
 
-                // Bottom scrollable thumbnail/number filmstrip
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    itemsIndexed(currentDeck.slides, key = { idx, _ -> "slide_thumb_$idx" }) { idx, slide ->
-                        val selected = idx == pagerState.currentPage
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
-                            modifier = Modifier
-                                .size(width = 102.dp, height = 60.dp)
-                                .then(
-                                    if (selected) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(14.dp))
-                                    else Modifier
-                                )
-                                .bouncyClick(pressedScale = 0.92f) {
-                                    scope.launch { pagerState.animateScrollToPage(idx) }
-                                }
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(8.dp),
-                                verticalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = "${slide.index}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                                Text(
-                                    text = slide.title.ifBlank { "Slide ${slide.index}" },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+        // Thumbnail Filmstrip matching PdfViewerAndAnnotator
+        val slides = deck?.slides.orEmpty()
+        if (slides.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(8.dp))
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(horizontal = 4.dp)
+            ) {
+                itemsIndexed(slides, key = { idx, _ -> "slide_thumb_$idx" }) { idx, slide ->
+                    val selected = idx == pagerState.currentPage
+                    val highlighted = idx in matchingSlides
+                    val thumbBg = slide.bgColorHex?.let {
+                        runCatching { Color(android.graphics.Color.parseColor("#$it")) }.getOrNull()
+                    } ?: MaterialTheme.colorScheme.surfaceContainerLow
+                    val thumbTextColor = if (ColorUtils.calculateLuminance(thumbBg.toArgb()) > 0.45) {
+                        Color(0xFF1A1B23)
+                    } else {
+                        Color(0xFFE3E2EC)
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = thumbBg,
+                        modifier = Modifier
+                            .size(width = 88.dp, height = 56.dp)
+                            .then(
+                                if (selected) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp))
+                                else if (highlighted) Modifier.border(2.dp, Color(0xFFFBC02D), RoundedCornerShape(12.dp))
+                                else Modifier
+                            )
+                            .bouncyClick(pressedScale = 0.90f) {
+                                scope.launch { pagerState.animateScrollToPage(idx) }
                             }
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(7.dp),
+                            verticalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "${slide.index}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = slide.title.ifBlank { slide.bodyBlocks.firstOrNull()?.text ?: "Slide ${slide.index}" },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = thumbTextColor,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
+                }
+            }
+        }
+
+        // Bottom Pill Pager Footer matching PdfViewerAndAnnotator
+        if (totalSlides > 0) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    BouncyIconButton(
+                        onClick = {
+                            if (pagerState.currentPage > 0) {
+                                scope.launch { pagerState.animateScrollToPage(pagerState.currentPage - 1) }
+                            }
+                        },
+                        icon = Icons.Rounded.ChevronLeft,
+                        contentDescription = "Previous slide",
+                        size = 38.dp
+                    )
+                    Text(
+                        text = "Slide ${pagerState.currentPage + 1} of $totalSlides",
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                    BouncyIconButton(
+                        onClick = {
+                            if (pagerState.currentPage < totalSlides - 1) {
+                                scope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) }
+                            }
+                        },
+                        icon = Icons.Rounded.ChevronRight,
+                        contentDescription = "Next slide",
+                        size = 38.dp
+                    )
                 }
             }
         }

@@ -32,6 +32,7 @@ class PreferencesDataStore(private val context: Context) {
         val JANITOR_RULES = stringPreferencesKey("janitor_rules_json")
         val JANITOR_LOGS = stringPreferencesKey("janitor_logs_json")
         val TRASH_META = stringPreferencesKey("trash_meta_json")
+        val CATEGORY_ORDER = stringPreferencesKey("smart_category_order_json")
     }
 
     val appearanceFlow: Flow<AppearanceSettings> = context.aeroDataStore.data.map { prefs ->
@@ -67,6 +68,21 @@ class PreferencesDataStore(private val context: Context) {
     val janitorLogsFlow: Flow<List<JanitorLogEntry>> = context.aeroDataStore.data.map { prefs ->
         val raw = prefs[Keys.JANITOR_LOGS] ?: return@map emptyList()
         runCatching { json.decodeFromString<List<JanitorLogEntry>>(raw) }.getOrDefault(emptyList())
+    }
+
+    val categoryOrderFlow: Flow<List<FileCategory>> = context.aeroDataStore.data.map { prefs ->
+        val raw = prefs[Keys.CATEGORY_ORDER] ?: return@map emptyList()
+        runCatching {
+            json.decodeFromString<List<String>>(raw).mapNotNull { name ->
+                runCatching { FileCategory.valueOf(name) }.getOrNull()
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun saveCategoryOrder(order: List<FileCategory>) {
+        context.aeroDataStore.edit { prefs ->
+            prefs[Keys.CATEGORY_ORDER] = json.encodeToString(order.map { it.name })
+        }
     }
 
     suspend fun setThemeMode(mode: ThemeMode) {

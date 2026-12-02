@@ -14,6 +14,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Indication
 import androidx.compose.foundation.LocalIndication
@@ -112,6 +114,48 @@ object MotionSpecs {
     val PopExit: ExitTransition =
         fadeOut(animationSpec = smoothBouncySpring()) +
             scaleOut(targetScale = 0.92f, animationSpec = smoothBouncySpring())
+
+    fun <T> bouncyPlaySpring(visibilityThreshold: T? = null): SpringSpec<T> = spring(
+        dampingRatio = Spring.DampingRatioMediumBouncy,
+        stiffness = 340f,
+        visibilityThreshold = visibilityThreshold
+    )
+
+    val MiniPlayerEnter: EnterTransition =
+        slideInVertically(
+            initialOffsetY = { it / 2 },
+            animationSpec = bouncyPlaySpring(visibilityThreshold = IntOffset.VisibilityThreshold)
+        ) + scaleIn(
+            initialScale = 0.90f,
+            animationSpec = bouncyPlaySpring()
+        ) + fadeIn(animationSpec = smoothBouncySpring())
+
+    val MiniPlayerExit: ExitTransition =
+        slideOutVertically(
+            targetOffsetY = { it / 2 },
+            animationSpec = smoothBouncySpring(visibilityThreshold = IntOffset.VisibilityThreshold)
+        ) + scaleOut(
+            targetScale = 0.90f,
+            animationSpec = smoothBouncySpring()
+        ) + fadeOut(animationSpec = smoothBouncySpring())
+
+    val ExpressivePlayerEnter: EnterTransition =
+        slideInVertically(
+            initialOffsetY = { it / 4 },
+            animationSpec = bouncyPlaySpring(visibilityThreshold = IntOffset.VisibilityThreshold)
+        ) + scaleIn(
+            initialScale = 0.92f,
+            animationSpec = bouncyPlaySpring()
+        ) + fadeIn(animationSpec = smoothBouncySpring())
+
+    val ExpressivePlayerExit: ExitTransition =
+        slideOutVertically(
+            targetOffsetY = { it / 4 },
+            animationSpec = smoothBouncySpring(visibilityThreshold = IntOffset.VisibilityThreshold)
+        ) + scaleOut(
+            targetScale = 0.94f,
+            animationSpec = smoothBouncySpring()
+        ) + fadeOut(animationSpec = smoothBouncySpring())
 }
 
 @OptIn(ExperimentalFoundationApi::class)

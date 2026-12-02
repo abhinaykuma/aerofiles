@@ -412,6 +412,7 @@ data class FileManagerUiState(
     val clipboard: FileClipboard? = null,
     val volumes: List<StorageVolumeInfo> = emptyList(),
     val categoryBuckets: List<CategoryBucket> = emptyList(),
+    val categoryOrder: List<FileCategory> = emptyList(),
     val cleanupSuggestions: List<CleanupSuggestion> = emptyList(),
     val duplicateGroups: List<DuplicateGroup> = emptyList(),
     val burstGroups: List<BurstPhotoGroup> = emptyList(),

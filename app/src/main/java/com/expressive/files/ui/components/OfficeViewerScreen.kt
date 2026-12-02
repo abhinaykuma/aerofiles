@@ -66,7 +66,6 @@ fun OfficeViewerScreen(
     if (isPowerPoint) {
         PptViewerScreen(
             file = file,
-            onDismiss = onDismiss,
             onStatusMessage = onStatusMessage
         )
         return

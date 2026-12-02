@@ -1,13 +1,28 @@
 package com.expressive.files.data
 
+import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.compose.runtime.Immutable
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.work.Constraints
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
 import com.expressive.files.BuildConfig
+import com.expressive.files.MainActivity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -15,6 +30,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.TimeUnit
 
 @Immutable
 data class AppUpdateInfo(
@@ -200,6 +216,70 @@ object UpdateChecker {
         }
     }
 
+    private const val UPDATE_CHANNEL_ID = "aerofiles_updates"
+    private const val UPDATE_NOTIF_ID = 9014
+    private const val UPDATE_WORK_NAME = "aerofiles_periodic_update_check"
+    const val EXTRA_OPEN_APP_UPDATE = "open_app_update"
+
+    fun showUpdateAvailableNotification(context: Context, update: AppUpdateInfo) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                UPDATE_CHANNEL_ID,
+                "App Updates",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Notifies when a new AeroFiles release is available on GitHub."
+            }
+            nm.createNotificationChannel(channel)
+        }
+
+        val tapIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_OPEN_APP_UPDATE, true)
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            UPDATE_NOTIF_ID,
+            tapIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val summary = "AeroFiles ${update.versionTag} is ready (installed v${BuildConfig.VERSION_NAME})."
+        val details = "$summary\n${update.changelog.trim().take(240)}"
+        val notification = NotificationCompat.Builder(context, UPDATE_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setContentTitle("AeroFiles ${update.versionTag} available")
+            .setContentText(summary)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(details))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_RECOMMENDATION)
+            .setContentIntent(pendingIntent)
+            .setAutoCancel(true)
+            .build()
+
+        runCatching { nm.notify(UPDATE_NOTIF_ID, notification) }
+    }
+
+    fun scheduleBackgroundUpdateChecks(context: Context) {
+        val constraints = Constraints.Builder()
+            .setRequiredNetworkType(NetworkType.CONNECTED)
+            .build()
+        val request = PeriodicWorkRequestBuilder<UpdateCheckWorker>(12, TimeUnit.HOURS)
+            .setConstraints(constraints)
+            .build()
+        WorkManager.getInstance(context).enqueueUniquePeriodicWork(
+            UPDATE_WORK_NAME,
+            ExistingPeriodicWorkPolicy.KEEP,
+            request
+        )
+    }
+
     internal fun isNewerVersion(remote: String, local: String): Boolean {
         val remoteParts = parseNumericParts(remote)
         val localParts = parseNumericParts(local)
@@ -218,5 +298,19 @@ object UpdateChecker {
         return core.split('.').map { part ->
             part.takeWhile { it.isDigit() }.toIntOrNull() ?: 0
         }
+    }
+}
+
+class UpdateCheckWorker(
+    appContext: Context,
+    params: WorkerParameters
+) : CoroutineWorker(appContext, params) {
+    override suspend fun doWork(): Result {
+        val res = UpdateChecker.checkLatestRelease()
+        val info = res.getOrNull()
+        if (info != null) {
+            UpdateChecker.showUpdateAvailableNotification(applicationContext, info)
+        }
+        return if (res.isSuccess) Result.success() else Result.retry()
     }
 }

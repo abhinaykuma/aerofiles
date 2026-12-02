@@ -92,7 +92,9 @@ import java.io.FileOutputStream
 
 @Composable
 fun FyloExpressiveApp(
-    viewModel: FileManagerViewModel = viewModel()
+    viewModel: FileManagerViewModel = viewModel(),
+    openUpdateFromNotification: Boolean = false,
+    onConsumedUpdateNotification: () -> Unit = {}
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val audioDetails by viewModel.audioTrackDetails.collectAsStateWithLifecycle()
@@ -215,15 +217,28 @@ fun FyloExpressiveApp(
         }
     }
 
+    LaunchedEffect(openUpdateFromNotification) {
+        if (openUpdateFromNotification) {
+            viewModel.openAppUpdateFromNotification()
+            onConsumedUpdateNotification()
+        }
+    }
+
     LaunchedEffect(Unit) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !state.hasMediaAccess) {
-            mediaPermissionLauncher.launch(
-                arrayOf(
-                    Manifest.permission.READ_MEDIA_IMAGES,
-                    Manifest.permission.READ_MEDIA_VIDEO,
-                    Manifest.permission.READ_MEDIA_AUDIO
-                )
-            )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val needed = buildList {
+                if (!state.hasMediaAccess) {
+                    add(Manifest.permission.READ_MEDIA_IMAGES)
+                    add(Manifest.permission.READ_MEDIA_VIDEO)
+                    add(Manifest.permission.READ_MEDIA_AUDIO)
+                }
+                if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                    add(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            }
+            if (needed.isNotEmpty()) {
+                mediaPermissionLauncher.launch(needed.toTypedArray())
+            }
         } else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R && !state.hasAllFilesAccess) {
             mediaPermissionLauncher.launch(
                 arrayOf(
@@ -292,8 +307,8 @@ fun FyloExpressiveApp(
                             visible = !state.isSelectionMode &&
                                 state.audioState.currentTrack != null &&
                                 !state.audioState.isNowPlayingExpanded,
-                            enter = MotionSpecs.BouncyEnter,
-                            exit = MotionSpecs.BouncyExit,
+                            enter = MotionSpecs.MiniPlayerEnter,
+                            exit = MotionSpecs.MiniPlayerExit,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
                         ) {
                             AudioMiniPlayerBar(
@@ -401,6 +416,9 @@ fun FyloExpressiveApp(
                             onToggleStorageExpanded = viewModel::toggleStorageCardExpanded,
                             onOpenVolume = { vol -> viewModel.openVolume(vol, promptBiometricVault) },
                             onOpenCategory = viewModel::openCategoryInBrowser,
+                            onShuffleCategories = viewModel::shuffleSmartCategories,
+                            onMoveCategory = viewModel::moveSmartCategory,
+                            onResetCategoryOrder = viewModel::resetSmartCategoryOrder,
                             onOpenAutoOrganize = { viewModel.openSheet(ActiveSheet.AutoOrganize) },
                             onOpenDuplicates = viewModel::openDuplicateFinder,
                             onOpenTreemap = { viewModel.openTreemap() },
@@ -544,8 +562,8 @@ fun FyloExpressiveApp(
 
             AnimatedVisibility(
                 visible = state.audioState.isNowPlayingExpanded && state.audioState.currentTrack != null,
-                enter = MotionSpecs.BouncyEnter,
-                exit = MotionSpecs.BouncyExit
+                enter = MotionSpecs.ExpressivePlayerEnter,
+                exit = MotionSpecs.ExpressivePlayerExit
             ) {
                 AudioNowPlayingScreen(
                     audioState = state.audioState,

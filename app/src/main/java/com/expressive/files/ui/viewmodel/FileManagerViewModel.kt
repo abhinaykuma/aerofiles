@@ -16,6 +16,7 @@ import com.expressive.files.data.AppDestination
 import com.expressive.files.data.AppUpdateUiState
 import com.expressive.files.data.BreadcrumbItem
 import com.expressive.files.data.BurstPhotoGroup
+import com.expressive.files.data.CategoryBucket
 import com.expressive.files.data.CategoryUiState
 import com.expressive.files.data.ClipboardMode
 import com.expressive.files.data.ColorTag
@@ -85,6 +86,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     private fun schedulePostFirstFrameUpdateCheck() {
+        UpdateChecker.scheduleBackgroundUpdateChecks(getApplication())
         viewModelScope.launch {
             delay(1600L)
             checkForUpdates(userInitiated = false)
@@ -98,7 +100,11 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 _uiState.update { state ->
                     state.copy(
                         volumes = if (state.volumes.isEmpty()) cached.volumes else state.volumes,
-                        categoryBuckets = if (state.categoryBuckets.isEmpty()) cached.categoryBuckets else state.categoryBuckets,
+                        categoryBuckets = if (state.categoryBuckets.isEmpty()) {
+                            applyCategoryOrder(cached.categoryBuckets, state.categoryOrder)
+                        } else {
+                            state.categoryBuckets
+                        },
                         recentFiles = if (state.recentFiles.isEmpty()) cached.recentFiles else state.recentFiles
                     )
                 }
@@ -147,6 +153,16 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 _uiState.update { it.copy(janitorLogs = logs) }
             }
         }
+        viewModelScope.launch {
+            dataStore.categoryOrderFlow.collect { order ->
+                _uiState.update { state ->
+                    state.copy(
+                        categoryOrder = order,
+                        categoryBuckets = applyCategoryOrder(state.categoryBuckets, order)
+                    )
+                }
+            }
+        }
     }
 
     private fun observeTransferService() {
@@ -188,7 +204,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             _uiState.update { s ->
                 s.copy(
                     volumes = volumes,
-                    categoryBuckets = inventory.buckets,
+                    categoryBuckets = applyCategoryOrder(inventory.buckets, s.categoryOrder),
                     recentFiles = inventory.recentFiles,
                     cleanupSuggestions = cleanup,
                     messagingClutter = clutter
@@ -1143,6 +1159,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             val res = UpdateChecker.checkLatestRelease()
             res.onSuccess { info ->
                 if (info != null) {
+                    UpdateChecker.showUpdateAvailableNotification(getApplication(), info)
                     _uiState.update { state ->
                         val sameVersion = state.updateState.availableUpdate?.versionTag == info.versionTag
                         state.copy(
@@ -1195,6 +1212,53 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 activeSheet = if (it.activeSheet is ActiveSheet.AppUpdate) ActiveSheet.None else it.activeSheet
             )
         }
+    }
+
+    fun openAppUpdateFromNotification() {
+        val available = _uiState.value.updateState.availableUpdate
+        if (available != null) {
+            _uiState.update { it.copy(activeSheet = ActiveSheet.AppUpdate) }
+        } else {
+            checkForUpdates(userInitiated = true)
+        }
+    }
+
+    fun shuffleSmartCategories() {
+        val current = _uiState.value.categoryBuckets
+        if (current.size <= 1) return
+        var shuffled = current.shuffled()
+        if (shuffled.map { it.category } == current.map { it.category }) {
+            shuffled = current.drop(1) + current.first()
+        }
+        val order = shuffled.map { it.category }
+        _uiState.update { it.copy(categoryBuckets = shuffled, categoryOrder = order) }
+        viewModelScope.launch { dataStore.saveCategoryOrder(order) }
+    }
+
+    fun moveSmartCategory(category: FileCategory, delta: Int) {
+        val current = _uiState.value.categoryBuckets.toMutableList()
+        val idx = current.indexOfFirst { it.category == category }
+        if (idx < 0) return
+        val target = (idx + delta).coerceIn(0, current.lastIndex)
+        if (idx == target) return
+        val moved = current.removeAt(idx)
+        current.add(target, moved)
+        val order = current.map { it.category }
+        _uiState.update { it.copy(categoryBuckets = current, categoryOrder = order) }
+        viewModelScope.launch { dataStore.saveCategoryOrder(order) }
+    }
+
+    fun resetSmartCategoryOrder() {
+        viewModelScope.launch {
+            dataStore.saveCategoryOrder(emptyList())
+            refreshAll()
+        }
+    }
+
+    private fun applyCategoryOrder(buckets: List<CategoryBucket>, order: List<FileCategory>): List<CategoryBucket> {
+        if (buckets.isEmpty() || order.isEmpty()) return buckets
+        val rank = order.withIndex().associate { it.value to it.index }
+        return buckets.sortedWith(compareBy<CategoryBucket> { rank[it.category] ?: Int.MAX_VALUE })
     }
 
     fun startUpdateDownloadAndInstall(
