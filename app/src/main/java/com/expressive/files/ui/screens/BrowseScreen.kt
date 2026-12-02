@@ -456,11 +456,27 @@ fun BrowseScreen(
                             Icon(Icons.Rounded.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.onTertiaryContainer, modifier = Modifier.size(30.dp))
                         }
                         Spacer(modifier = Modifier.height(16.dp))
-                        Text("Biometric Vault Locked", style = MaterialTheme.typography.titleLarge)
+                        val vs = state.vaultSettings
+                        Text(
+                            text = if (vs.isConfigured) "Private Vault Locked" else "Set Up Private Vault",
+                            style = MaterialTheme.typography.titleLarge
+                        )
                         Spacer(modifier = Modifier.height(6.dp))
-                        Text("Files inside the Vault are AES256-GCM encrypted via AndroidX Security.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            text = if (vs.isConfigured) {
+                                "Files inside the Vault are AES256-GCM encrypted. Unlock with ${vs.lockType.label}."
+                            } else {
+                                "Create a PIN, Password, or Pattern lock to protect AES256-GCM encrypted files."
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                         Spacer(modifier = Modifier.height(20.dp))
-                        BouncyButton(onClick = onUnlockVault, leadingIcon = Icons.Rounded.Lock, text = "Unlock with Biometrics / PIN")
+                        BouncyButton(
+                            onClick = onUnlockVault,
+                            leadingIcon = Icons.Rounded.Lock,
+                            text = if (vs.isConfigured) "Unlock Private Vault" else "Create Vault Lock"
+                        )
                     }
                 }
             }

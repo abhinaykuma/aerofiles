@@ -126,14 +126,14 @@ class DownloadJanitorWorker(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 channelId,
-                "Download Janitor",
+                "Automation Rules",
                 NotificationManager.IMPORTANCE_LOW
             )
             nm.createNotificationChannel(channel)
         }
         val notif = NotificationCompat.Builder(applicationContext, channelId)
             .setSmallIcon(android.R.drawable.ic_menu_sort_by_size)
-            .setContentTitle("Download Janitor finished")
+            .setContentTitle("Automation finished")
             .setContentText("Organized $totalMoved file(s) automatically")
             .setAutoCancel(true)
             .build()

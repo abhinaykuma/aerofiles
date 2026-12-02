@@ -35,8 +35,8 @@ import com.expressive.files.data.StorageCacheRepository
 import com.expressive.files.data.StorageVolumeInfo
 import com.expressive.files.data.StorageVolumeKind
 import com.expressive.files.data.TransferConflictAction
-import com.expressive.files.data.TreemapNode
 import com.expressive.files.data.UpdateChecker
+import com.expressive.files.data.VaultAuthType
 import com.expressive.files.data.formatFileSize
 import com.expressive.files.service.AudioPlaybackManager
 import com.expressive.files.service.AudioTrackDetails
@@ -143,6 +143,9 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             }
         }
         viewModelScope.launch {
+            dataStore.ensureLatestDefaultRules()
+        }
+        viewModelScope.launch {
             dataStore.janitorRulesFlow.collect { rules ->
                 _uiState.update { it.copy(janitorRules = rules) }
                 JanitorScheduler.syncSchedule(getApplication(), rules.any { it.isEnabled })
@@ -161,6 +164,11 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                         categoryBuckets = applyCategoryOrder(state.categoryBuckets, order)
                     )
                 }
+            }
+        }
+        viewModelScope.launch {
+            dataStore.vaultSecurityFlow.collect { vs ->
+                _uiState.update { it.copy(vaultSettings = vs) }
             }
         }
     }
@@ -772,12 +780,55 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    fun openVaultSetup(isChanging: Boolean = false) {
+        _uiState.update { it.copy(activeSheet = ActiveSheet.VaultSetup(isChanging)) }
+    }
+
+    fun openVaultUnlock() {
+        _uiState.update { it.copy(activeSheet = ActiveSheet.VaultUnlock) }
+    }
+
+    fun saveVaultConfiguration(
+        lockType: VaultAuthType,
+        newSecret: String?,
+        useFingerprint: Boolean,
+        useFaceLock: Boolean,
+        unlockAfterSave: Boolean
+    ) {
+        viewModelScope.launch {
+            dataStore.saveVaultSecurity(lockType, newSecret, useFingerprint, useFaceLock)
+            if (unlockAfterSave) {
+                onVaultBiometricSuccess()
+            } else {
+                _uiState.update {
+                    it.copy(
+                        activeSheet = ActiveSheet.None,
+                        statusBanner = "Vault lock updated (${lockType.label})"
+                    )
+                }
+            }
+        }
+    }
+
+    fun verifyAndUnlockVault(candidate: String): Boolean {
+        val ok = dataStore.verifyVaultSecret(_uiState.value.vaultSettings, candidate)
+        if (ok) {
+            onVaultBiometricSuccess()
+        }
+        return ok
+    }
+
     fun onVaultBiometricSuccess() {
         val vaultVol = _uiState.value.volumes.firstOrNull { it.kind == StorageVolumeKind.VAULT }
         val vaultPath = vaultVol?.rootPath ?: repository.getVaultDirectory().absolutePath
         _uiState.update {
             it.copy(
                 isVaultUnlocked = true,
+                activeSheet = if (it.activeSheet is ActiveSheet.VaultUnlock || it.activeSheet is ActiveSheet.VaultSetup) {
+                    ActiveSheet.None
+                } else {
+                    it.activeSheet
+                },
                 currentDestination = AppDestination.BROWSE,
                 currentVolumeId = vaultVol?.id ?: "vault",
                 currentVolumeKind = StorageVolumeKind.VAULT,
@@ -862,52 +913,12 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    fun openTreemap(rootPath: String = Environment.getExternalStorageDirectory().absolutePath) {
-        _uiState.update { it.copy(showTreemap = true, isTreemapLoading = true) }
-        viewModelScope.launch {
-            val root = runCatching { repository.buildStorageTreemap(rootPath) }.getOrNull()
-            _uiState.update {
-                it.copy(
-                    treemapRoot = root,
-                    treemapBreadcrumbs = if (root != null) listOf(root) else emptyList(),
-                    isTreemapLoading = false
-                )
-            }
-        }
-    }
-
-    fun drillTreemap(node: TreemapNode) {
-        if (!node.isDirectory || node.children.isEmpty()) {
-            openPathInBrowser(node.path)
-            return
-        }
-        _uiState.update { state ->
-            state.copy(treemapBreadcrumbs = state.treemapBreadcrumbs + node)
-        }
-    }
-
-    fun breadcrumbTreemap(node: TreemapNode) {
-        _uiState.update { state ->
-            val idx = state.treemapBreadcrumbs.indexOfFirst { it.path == node.path }
-            if (idx >= 0) {
-                state.copy(treemapBreadcrumbs = state.treemapBreadcrumbs.take(idx + 1))
-            } else {
-                state
-            }
-        }
-    }
-
-    fun closeTreemap() {
-        _uiState.update { it.copy(showTreemap = false) }
-    }
-
     fun openPathInBrowser(targetPath: String) {
         val vol = _uiState.value.volumes.firstOrNull { targetPath.startsWith(it.rootPath) }
         val volRoot = vol?.rootPath ?: Environment.getExternalStorageDirectory().absolutePath
         val resolved = if (File(targetPath).isDirectory) targetPath else (File(targetPath).parent ?: volRoot)
         _uiState.update {
             it.copy(
-                showTreemap = false,
                 currentDestination = AppDestination.BROWSE,
                 currentVolumeId = vol?.id ?: "internal",
                 currentVolumeKind = vol?.kind ?: StorageVolumeKind.INTERNAL,
@@ -1049,14 +1060,14 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun runJanitorNow() {
         val workId = JanitorScheduler.runNow(getApplication())
-        showStatus("Download Janitor running…")
+        showStatus("Automation rules running…")
         viewModelScope.launch {
             WorkManager.getInstance(getApplication()).getWorkInfoByIdFlow(workId).collect { info ->
                 if (info?.state == WorkInfo.State.SUCCEEDED) {
-                    showStatus("Download Janitor finished")
+                    showStatus("Automation rules finished")
                     refreshAll()
                 } else if (info?.state == WorkInfo.State.FAILED) {
-                    showStatus("Download Janitor failed — check permissions")
+                    showStatus("Automation run failed — check permissions")
                 }
             }
         }

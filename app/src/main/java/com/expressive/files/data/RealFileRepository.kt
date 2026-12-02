@@ -1390,65 +1390,6 @@ class RealFileRepository(
     }
 
     /**
-     * Recursive directory size scanner using java.nio.file.Files.walkFileTree on Dispatchers.IO
-     * for the interactive DiskUsage-style Storage Treemap.
-     */
-    suspend fun buildStorageTreemap(rootPath: String): TreemapNode = withContext(Dispatchers.IO) {
-        val rootFile = File(rootPath)
-        buildTreemapNode(rootFile, depth = 0, maxDepth = 3)
-    }
-
-    private fun buildTreemapNode(file: File, depth: Int, maxDepth: Int): TreemapNode {
-        if (!file.exists() || !file.isDirectory || depth >= maxDepth) {
-            val sz = if (file.isDirectory) fastDirSizeNio(file.toPath()) else file.length()
-            return TreemapNode(
-                name = file.name.ifBlank { file.absolutePath },
-                path = file.absolutePath,
-                sizeBytes = sz,
-                sizeLabel = formatFileSize(sz),
-                isDirectory = file.isDirectory,
-                colorSeed = file.name.hashCode()
-            )
-        }
-        val childNodes = file.listFiles().orEmpty()
-            .filter { !it.name.startsWith(".") && it.name != "Android" }
-            .map { child -> buildTreemapNode(child, depth + 1, maxDepth) }
-            .filter { it.sizeBytes > 0L }
-            .sortedByDescending { it.sizeBytes }
-            .take(18)
-
-        val total = childNodes.sumOf { it.sizeBytes }
-        return TreemapNode(
-            name = file.name.ifBlank { "Storage" },
-            path = file.absolutePath,
-            sizeBytes = total,
-            sizeLabel = formatFileSize(total),
-            isDirectory = true,
-            colorSeed = file.name.hashCode(),
-            children = childNodes
-        )
-    }
-
-    private fun fastDirSizeNio(start: Path): Long {
-        var total = 0L
-        runCatching {
-            Files.walkFileTree(
-                start,
-                object : SimpleFileVisitor<Path>() {
-                    override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
-                        total += attrs.size()
-                        return FileVisitResult.CONTINUE
-                    }
-
-                    override fun visitFileFailed(file: Path, exc: IOException?): FileVisitResult =
-                        FileVisitResult.CONTINUE
-                }
-            )
-        }
-        return total
-    }
-
-    /**
      * Perceptual Burst-Shot Cleaner: groups camera/screenshot photos taken within 15 seconds
      * whose 8x8 dHash perceptual fingerprints have Hamming distance <= 7.
      */

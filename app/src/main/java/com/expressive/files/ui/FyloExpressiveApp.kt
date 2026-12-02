@@ -77,7 +77,6 @@ import com.expressive.files.ui.motion.bouncyClick
 import com.expressive.files.ui.screens.AutomationScreen
 import com.expressive.files.ui.screens.BrowseScreen
 import com.expressive.files.ui.screens.HomeScreen
-import com.expressive.files.ui.screens.StorageTreemapScreen
 import com.expressive.files.ui.screens.ToolsScreen
 import rikka.shizuku.Shizuku
 import com.expressive.files.ui.theme.BouncyFileManagerTheme
@@ -186,34 +185,61 @@ fun FyloExpressiveApp(
         }
     }
 
-    val promptBiometricVault: () -> Unit = {
-        val activity = context as? FragmentActivity
-        val bm = BiometricManager.from(context)
-        val authenticators = BiometricManager.Authenticators.BIOMETRIC_STRONG or
-            BiometricManager.Authenticators.DEVICE_CREDENTIAL
-        if (activity != null && bm.canAuthenticate(authenticators) == BiometricManager.BIOMETRIC_SUCCESS) {
-            val prompt = BiometricPrompt(
-                activity,
-                ContextCompat.getMainExecutor(context),
-                object : BiometricPrompt.AuthenticationCallback() {
-                    override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                        viewModel.onVaultBiometricSuccess()
-                    }
+    val launchVaultBiometricPrompt: () -> Unit = {
+        val vs = state.vaultSettings
+        if (vs.useFingerprint || vs.useFaceLock) {
+            val activity = context as? FragmentActivity
+            val bm = BiometricManager.from(context)
+            val authenticators = if (vs.useFaceLock) {
+                BiometricManager.Authenticators.BIOMETRIC_WEAK
+            } else {
+                BiometricManager.Authenticators.BIOMETRIC_STRONG
+            }
+            if (activity != null && bm.canAuthenticate(authenticators) == BiometricManager.BIOMETRIC_SUCCESS) {
+                val prompt = BiometricPrompt(
+                    activity,
+                    ContextCompat.getMainExecutor(context),
+                    object : BiometricPrompt.AuthenticationCallback() {
+                        override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                            viewModel.onVaultBiometricSuccess()
+                        }
 
-                    override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                        viewModel.showStatus("Vault locked: $errString")
+                        override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                            if (errorCode != BiometricPrompt.ERROR_NEGATIVE_BUTTON &&
+                                errorCode != BiometricPrompt.ERROR_USER_CANCELED
+                            ) {
+                                viewModel.showStatus("Biometric check: $errString")
+                            }
+                        }
                     }
+                )
+                val titleText = when {
+                    vs.useFingerprint && vs.useFaceLock -> "Unlock with Fingerprint or Face"
+                    vs.useFingerprint -> "Unlock with Fingerprint"
+                    else -> "Unlock with Face Lock"
                 }
-            )
-            val info = BiometricPrompt.PromptInfo.Builder()
-                .setTitle("Unlock Private Vault")
-                .setSubtitle("Authenticate to access AES256-GCM encrypted files")
-                .setAllowedAuthenticators(authenticators)
-                .build()
-            prompt.authenticate(info)
+                val info = BiometricPrompt.PromptInfo.Builder()
+                    .setTitle(titleText)
+                    .setSubtitle("Authenticate to access AES256-GCM Private Vault")
+                    .setNegativeButtonText("Use ${vs.lockType.label}")
+                    .setAllowedAuthenticators(authenticators)
+                    .build()
+                prompt.authenticate(info)
+            } else {
+                viewModel.showStatus("Biometric hardware unavailable — use ${vs.lockType.label}")
+            }
+        }
+    }
+
+    val promptBiometricVault: () -> Unit = {
+        val vs = state.vaultSettings
+        if (!vs.isConfigured) {
+            viewModel.openVaultSetup(isChanging = false)
         } else {
-            // Device has no lock screen configured; unlock directly with notice
-            viewModel.onVaultBiometricSuccess()
+            viewModel.openVaultUnlock()
+            if (vs.useFingerprint || vs.useFaceLock) {
+                launchVaultBiometricPrompt()
+            }
         }
     }
 
@@ -421,7 +447,6 @@ fun FyloExpressiveApp(
                             onResetCategoryOrder = viewModel::resetSmartCategoryOrder,
                             onOpenAutoOrganize = { viewModel.openSheet(ActiveSheet.AutoOrganize) },
                             onOpenDuplicates = viewModel::openDuplicateFinder,
-                            onOpenTreemap = { viewModel.openTreemap() },
                             onOpenFile = viewModel::openFileViewer,
                             onOpenFileDetails = { viewModel.openSheet(ActiveSheet.FileDetails(it)) },
                             onToggleBookmark = viewModel::toggleBookmark,
@@ -472,13 +497,22 @@ fun FyloExpressiveApp(
                             onOpenNetworkBrowser = { viewModel.openSheet(ActiveSheet.NetworkBrowser) },
                             onOpenApkInspector = viewModel::openApkInspector,
                             onOpenDuplicateFinder = viewModel::openDuplicateFinder,
-                            onOpenTreemap = { viewModel.openTreemap() },
                             onOpenBurstCleaner = viewModel::openBurstCleaner,
                             onRequestShizukuPermission = viewModel::requestShizukuPermission,
                             onOpenVault = {
                                 val vault = state.volumes.firstOrNull { it.kind == StorageVolumeKind.VAULT }
                                 if (vault != null) viewModel.openVolume(vault, promptBiometricVault)
                                 else promptBiometricVault()
+                            },
+                            onOpenVaultSettings = {
+                                if (!state.vaultSettings.isConfigured) {
+                                    viewModel.openVaultSetup(isChanging = false)
+                                } else if (state.isVaultUnlocked) {
+                                    viewModel.openVaultSetup(isChanging = true)
+                                } else {
+                                    viewModel.showStatus("Unlock Private Vault first to change lock settings")
+                                    promptBiometricVault()
+                                }
                             },
                             onLockVault = viewModel::lockVault,
                             onSetThemeMode = viewModel::setThemeMode,
@@ -529,26 +563,6 @@ fun FyloExpressiveApp(
             }
         }
 
-        AnimatedVisibility(
-            visible = state.showTreemap,
-            enter = MotionSpecs.BouncyEnter,
-            exit = MotionSpecs.BouncyExit
-        ) {
-            BackHandler(enabled = state.showTreemap) {
-                viewModel.closeTreemap()
-            }
-            StorageTreemapScreen(
-                rootNode = state.treemapRoot,
-                breadcrumbs = state.treemapBreadcrumbs,
-                isLoading = state.isTreemapLoading,
-                onBack = viewModel::closeTreemap,
-                onRefresh = { viewModel.openTreemap() },
-                onDrillDown = viewModel::drillTreemap,
-                onBreadcrumbClick = viewModel::breadcrumbTreemap,
-                onOpenInBrowser = viewModel::openPathInBrowser
-            )
-        }
-
             UniversalFileViewerDialog(
                 viewer = state.activeViewer,
                 onDismiss = viewModel::closeViewer,
@@ -596,6 +610,7 @@ fun FyloExpressiveApp(
             wifiServerRunning = state.wifiServerRunning,
             wifiServerUrl = state.wifiServerUrl,
             updateState = state.updateState,
+            vaultSettings = state.vaultSettings,
             onDismiss = viewModel::dismissSheet,
             onRequestAllFilesAccess = requestStorageAccess,
             onSelectSortOrder = viewModel::setSortOrder,
@@ -647,6 +662,9 @@ fun FyloExpressiveApp(
                 )
             },
             onDismissUpdate = viewModel::dismissUpdatePrompt,
+            onSaveVaultSetup = viewModel::saveVaultConfiguration,
+            onVerifyVaultCredential = viewModel::verifyAndUnlockVault,
+            onTriggerVaultBiometric = launchVaultBiometricPrompt,
             onRefreshAll = viewModel::refreshAll,
             onStatusMessage = viewModel::showStatus
         )

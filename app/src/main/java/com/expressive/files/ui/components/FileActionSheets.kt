@@ -90,6 +90,8 @@ import com.expressive.files.data.NetworkRepository
 import com.expressive.files.data.RemoteEntry
 import com.expressive.files.data.SortOrder
 import com.expressive.files.data.StorageVolumeKind
+import com.expressive.files.data.VaultAuthType
+import com.expressive.files.data.VaultSecuritySettings
 import com.expressive.files.ui.motion.MotionSpecs
 import com.expressive.files.ui.motion.bouncyClick
 import com.expressive.files.ui.motion.bouncyContentSize
@@ -115,6 +117,7 @@ fun FileActionSheets(
     wifiServerRunning: Boolean,
     wifiServerUrl: String,
     updateState: AppUpdateUiState,
+    vaultSettings: VaultSecuritySettings,
     onDismiss: () -> Unit,
     onRequestAllFilesAccess: () -> Unit,
     onSelectSortOrder: (SortOrder) -> Unit,
@@ -144,6 +147,9 @@ fun FileActionSheets(
     onSaveJanitorRule: (JanitorRule) -> Unit,
     onStartAppUpdate: () -> Unit,
     onDismissUpdate: () -> Unit,
+    onSaveVaultSetup: (VaultAuthType, String?, Boolean, Boolean, Boolean) -> Unit,
+    onVerifyVaultCredential: (String) -> Boolean,
+    onTriggerVaultBiometric: () -> Unit,
     onRefreshAll: () -> Unit,
     onStatusMessage: (String) -> Unit
 ) {
@@ -296,6 +302,22 @@ fun FileActionSheets(
                     onLater = onDismissUpdate
                 )
 
+                is ActiveSheet.VaultSetup -> VaultSetupSheetContent(
+                    currentSettings = vaultSettings,
+                    isChanging = activeSheet.isChanging,
+                    onSave = { type, secret, fp, face ->
+                        onSaveVaultSetup(type, secret, fp, face, !activeSheet.isChanging)
+                    },
+                    onCancel = onDismiss
+                )
+
+                is ActiveSheet.VaultUnlock -> VaultUnlockSheetContent(
+                    settings = vaultSettings,
+                    onVerifyCredential = onVerifyVaultCredential,
+                    onTriggerBiometric = onTriggerVaultBiometric,
+                    onCancel = onDismiss
+                )
+
                 ActiveSheet.None -> Unit
             }
         }
@@ -318,7 +340,7 @@ private fun PermissionSheetContent(onGrant: () -> Unit, onDismiss: () -> Unit) {
         Text("Enable All Files Access", style = MaterialTheme.typography.titleLarge)
         Spacer(modifier = Modifier.height(8.dp))
         Text(
-            text = "Required on Android 11+ to browse directories, search inside PDFs, run Download Janitor rules, and manage documents/archives.",
+            text = "Required on Android 11+ to browse directories, search inside PDFs, run automation rules, and manage documents/archives.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )

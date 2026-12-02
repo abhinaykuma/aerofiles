@@ -20,7 +20,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
-import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.Android
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -81,10 +80,10 @@ fun ToolsScreen(
     onOpenNetworkBrowser: () -> Unit,
     onOpenApkInspector: () -> Unit,
     onOpenDuplicateFinder: () -> Unit,
-    onOpenTreemap: () -> Unit,
     onOpenBurstCleaner: () -> Unit,
     onRequestShizukuPermission: () -> Unit,
     onOpenVault: () -> Unit,
+    onOpenVaultSettings: () -> Unit,
     onLockVault: () -> Unit,
     onSetThemeMode: (ThemeMode) -> Unit,
     onSetAmoledBlack: (Boolean) -> Unit,
@@ -193,22 +192,13 @@ fun ToolsScreen(
                 }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     ToolTile(
-                        title = "Storage Treemap",
-                        subtitle = "Visual space map",
-                        icon = Icons.Rounded.AccountTree,
-                        active = false,
-                        corner = corner,
-                        onClick = onOpenTreemap,
-                        modifier = Modifier.weight(1f)
-                    )
-                    ToolTile(
                         title = "Burst Cleaner",
                         subtitle = "dHash similar photos",
                         icon = Icons.Rounded.PhotoLibrary,
                         active = false,
                         corner = corner,
                         onClick = onOpenBurstCleaner,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
             }
@@ -348,8 +338,20 @@ fun ToolsScreen(
             }
         }
 
-        // Biometric Private Vault Card
+        // Private Vault Card with Custom Lock & Biometric Settings
         item(key = "vault_card", contentType = "vault") {
+            val vs = state.vaultSettings
+            val bioSummary = buildList {
+                if (vs.useFingerprint) add("Fingerprint")
+                if (vs.useFaceLock) add("Face Lock")
+            }.joinToString(" + ")
+            val lockSubtitle = when {
+                state.isVaultUnlocked -> "Unlocked • Tap to browse"
+                !vs.isConfigured -> "Tap to create PIN, Password or Pattern"
+                bioSummary.isNotBlank() -> "${vs.lockType.label} • $bioSummary"
+                else -> "Protected by ${vs.lockType.label} only"
+            }
+
             Surface(
                 shape = RoundedCornerShape(corner),
                 color = MaterialTheme.colorScheme.tertiaryContainer,
@@ -368,13 +370,22 @@ fun ToolsScreen(
                     }
                     Spacer(modifier = Modifier.width(14.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Biometric AES-256 Vault", style = MaterialTheme.typography.titleMedium)
+                        Text("Private AES-256 Vault", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            if (state.isVaultUnlocked) "Unlocked • Tap to browse" else "Protected by BiometricPrompt & EncryptedFile",
+                            text = lockSubtitle,
                             style = MaterialTheme.typography.bodyMedium
                         )
                     }
+                    BouncyIconButton(
+                        onClick = onOpenVaultSettings,
+                        icon = Icons.Rounded.Security,
+                        contentDescription = "Vault lock settings",
+                        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        size = 40.dp
+                    )
                     if (state.isVaultUnlocked) {
+                        Spacer(modifier = Modifier.width(8.dp))
                         BouncyButton(
                             onClick = onLockVault,
                             text = "Lock",

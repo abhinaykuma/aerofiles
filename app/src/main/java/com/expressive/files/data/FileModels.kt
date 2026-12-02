@@ -138,17 +138,6 @@ data class BurstPhotoGroup(
 )
 
 @Immutable
-data class TreemapNode(
-    val name: String,
-    val path: String,
-    val sizeBytes: Long,
-    val sizeLabel: String,
-    val isDirectory: Boolean,
-    val colorSeed: Int,
-    val children: List<TreemapNode> = emptyList()
-)
-
-@Immutable
 data class CleanupSuggestion(
     val id: String,
     val title: String,
@@ -351,6 +340,27 @@ sealed interface ActiveSheet {
     data object WifiTransfer : ActiveSheet
     data class JanitorRuleEditor(val existing: JanitorRule? = null) : ActiveSheet
     data object AppUpdate : ActiveSheet
+    data class VaultSetup(val isChanging: Boolean = false) : ActiveSheet
+    data object VaultUnlock : ActiveSheet
+}
+
+enum class VaultAuthType(val label: String) {
+    NONE("Not Set"),
+    PIN("PIN"),
+    PASSWORD("Password"),
+    PATTERN("Pattern")
+}
+
+@Immutable
+data class VaultSecuritySettings(
+    val lockType: VaultAuthType = VaultAuthType.NONE,
+    val credentialHash: String = "",
+    val salt: String = "",
+    val useFingerprint: Boolean = false,
+    val useFaceLock: Boolean = false
+) {
+    val isConfigured: Boolean
+        get() = lockType != VaultAuthType.NONE && credentialHash.isNotBlank()
 }
 
 typealias CategoryType = FileCategory
@@ -385,10 +395,6 @@ data class FileManagerUiState(
     val shizukuGranted: Boolean = false,
     val isLoading: Boolean = false,
     val isSearchingPdfContent: Boolean = false,
-    val showTreemap: Boolean = false,
-    val treemapRoot: TreemapNode? = null,
-    val treemapBreadcrumbs: List<TreemapNode> = emptyList(),
-    val isTreemapLoading: Boolean = false,
     val currentDestination: AppDestination = AppDestination.HOME,
     val currentVolumeId: String = "internal",
     val currentVolumeKind: StorageVolumeKind = StorageVolumeKind.INTERNAL,
@@ -425,6 +431,7 @@ data class FileManagerUiState(
     val wifiServerUrl: String = "",
     val isStorageCardExpanded: Boolean = true,
     val isVaultUnlocked: Boolean = false,
+    val vaultSettings: VaultSecuritySettings = VaultSecuritySettings(),
     val appearance: AppearanceSettings = AppearanceSettings(),
     val activeSheet: ActiveSheet = ActiveSheet.None,
     val activeViewer: ActiveViewer = ActiveViewer.None,

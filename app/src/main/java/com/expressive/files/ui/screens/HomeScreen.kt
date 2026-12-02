@@ -24,7 +24,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.Android
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.AutoFixHigh
@@ -106,7 +105,6 @@ fun HomeScreen(
     onResetCategoryOrder: () -> Unit,
     onOpenAutoOrganize: () -> Unit,
     onOpenDuplicates: () -> Unit,
-    onOpenTreemap: () -> Unit,
     onOpenFile: (FileItem) -> Unit,
     onOpenFileDetails: (FileItem) -> Unit,
     onToggleBookmark: (String) -> Unit,
@@ -177,7 +175,7 @@ fun HomeScreen(
                         Text("Grant All Files Access", style = MaterialTheme.typography.titleMedium)
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            "Required to inspect folders, search inside PDFs, run Download Janitor, and clean WhatsApp/Telegram clutter.",
+                            "Required to inspect folders, search inside PDFs, run automation rules, and clean WhatsApp/Telegram clutter.",
                             style = MaterialTheme.typography.bodyMedium
                         )
                         Spacer(modifier = Modifier.height(14.dp))
@@ -235,7 +233,11 @@ fun HomeScreen(
                             }
                         }
                         Spacer(modifier = Modifier.height(14.dp))
-                        BouncyProgressBar(fraction = fraction, color = MaterialTheme.colorScheme.primary)
+                        BouncyProgressBar(
+                            fraction = fraction,
+                            color = MaterialTheme.colorScheme.primary,
+                            height = 22.dp
+                        )
                     }
                 }
             ) {
@@ -274,7 +276,7 @@ fun HomeScreen(
                                     fraction = sliceFrac,
                                     color = categoryAccent(bucket.category),
                                     trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                    height = 7.dp,
+                                    height = 14.dp,
                                     modifier = Modifier.weight(1f)
                                 )
                                 Spacer(modifier = Modifier.width(10.dp))
@@ -308,15 +310,6 @@ fun HomeScreen(
                             modifier = Modifier.weight(1f)
                         )
                     }
-
-                    BouncyButton(
-                        onClick = onOpenTreemap,
-                        leadingIcon = Icons.Rounded.AccountTree,
-                        text = "Visual Storage Treemap",
-                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                        modifier = Modifier.fillMaxWidth()
-                    )
 
                     if (state.selectedCleanupBytes > 0L) {
                         BouncyButton(

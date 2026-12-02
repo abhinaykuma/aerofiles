@@ -14,6 +14,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.security.MessageDigest
+import java.security.SecureRandom
 
 private val Context.aeroDataStore by preferencesDataStore(name = "aerofiles_datastore")
 
@@ -30,9 +32,15 @@ class PreferencesDataStore(private val context: Context) {
         val BOOKMARKS = stringSetPreferencesKey("bookmarks")
         val COLOR_TAGS = stringPreferencesKey("color_tags_json")
         val JANITOR_RULES = stringPreferencesKey("janitor_rules_json")
+        val JANITOR_RULES_V5_SEEDED = booleanPreferencesKey("janitor_rules_v5_seeded")
         val JANITOR_LOGS = stringPreferencesKey("janitor_logs_json")
         val TRASH_META = stringPreferencesKey("trash_meta_json")
         val CATEGORY_ORDER = stringPreferencesKey("smart_category_order_json")
+        val VAULT_LOCK_TYPE = stringPreferencesKey("vault_lock_type")
+        val VAULT_CREDENTIAL_HASH = stringPreferencesKey("vault_credential_hash")
+        val VAULT_CREDENTIAL_SALT = stringPreferencesKey("vault_credential_salt")
+        val VAULT_USE_FINGERPRINT = booleanPreferencesKey("vault_use_fingerprint")
+        val VAULT_USE_FACELOCK = booleanPreferencesKey("vault_use_facelock")
     }
 
     val appearanceFlow: Flow<AppearanceSettings> = context.aeroDataStore.data.map { prefs ->
@@ -77,6 +85,69 @@ class PreferencesDataStore(private val context: Context) {
                 runCatching { FileCategory.valueOf(name) }.getOrNull()
             }
         }.getOrDefault(emptyList())
+    }
+
+    val vaultSecurityFlow: Flow<VaultSecuritySettings> = context.aeroDataStore.data.map { prefs ->
+        val type = prefs[Keys.VAULT_LOCK_TYPE]?.let {
+            runCatching { VaultAuthType.valueOf(it) }.getOrNull()
+        } ?: VaultAuthType.NONE
+        VaultSecuritySettings(
+            lockType = type,
+            credentialHash = prefs[Keys.VAULT_CREDENTIAL_HASH].orEmpty(),
+            salt = prefs[Keys.VAULT_CREDENTIAL_SALT].orEmpty(),
+            useFingerprint = prefs[Keys.VAULT_USE_FINGERPRINT] ?: false,
+            useFaceLock = prefs[Keys.VAULT_USE_FACELOCK] ?: false
+        )
+    }
+
+    suspend fun saveVaultSecurity(
+        lockType: VaultAuthType,
+        rawSecret: String?,
+        useFingerprint: Boolean,
+        useFaceLock: Boolean
+    ) {
+        context.aeroDataStore.edit { prefs ->
+            prefs[Keys.VAULT_LOCK_TYPE] = lockType.name
+            if (rawSecret != null) {
+                val saltBytes = ByteArray(16).also { SecureRandom().nextBytes(it) }
+                val saltHex = saltBytes.joinToString("") { "%02x".format(it) }
+                prefs[Keys.VAULT_CREDENTIAL_SALT] = saltHex
+                prefs[Keys.VAULT_CREDENTIAL_HASH] = sha256Hex("$saltHex:$rawSecret")
+            }
+            prefs[Keys.VAULT_USE_FINGERPRINT] = useFingerprint
+            prefs[Keys.VAULT_USE_FACELOCK] = useFaceLock
+        }
+    }
+
+    fun verifyVaultSecret(settings: VaultSecuritySettings, candidate: String): Boolean {
+        if (!settings.isConfigured) return false
+        return sha256Hex("${settings.salt}:$candidate") == settings.credentialHash
+    }
+
+    private fun sha256Hex(input: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    suspend fun ensureLatestDefaultRules() {
+        context.aeroDataStore.edit { prefs ->
+            if (prefs[Keys.JANITOR_RULES_V5_SEEDED] == true) return@edit
+            val existingRaw = prefs[Keys.JANITOR_RULES]
+            val current = if (existingRaw.isNullOrBlank()) {
+                defaultJanitorRules()
+            } else {
+                val parsed = runCatching { json.decodeFromString<List<JanitorRule>>(existingRaw) }
+                    .getOrElse { defaultJanitorRules() }
+                    .toMutableList()
+                val existingIds = parsed.map { it.id }.toSet()
+                defaultJanitorRules().forEach { builtIn ->
+                    if (builtIn.id !in existingIds) parsed += builtIn
+                }
+                parsed
+            }
+            prefs[Keys.JANITOR_RULES] = json.encodeToString(current)
+            prefs[Keys.JANITOR_RULES_V5_SEEDED] = true
+        }
     }
 
     suspend fun saveCategoryOrder(order: List<FileCategory>) {
@@ -195,6 +266,26 @@ class PreferencesDataStore(private val context: Context) {
                     actionType = JanitorActionType.MOVE_TO_FOLDER,
                     destinationFolderPath = "$picturesScreenshots/Archive",
                     minAgeDays = 14
+                ),
+                JanitorRule(
+                    id = "rule_sort_audio",
+                    name = "Sort Music & Audio",
+                    isEnabled = false,
+                    sourceFolderPath = download,
+                    extensions = listOf("mp3", "m4a", "flac", "wav", "ogg"),
+                    actionType = JanitorActionType.MOVE_TO_FOLDER,
+                    destinationFolderPath = "$root/Music/Sorted",
+                    minAgeDays = 0
+                ),
+                JanitorRule(
+                    id = "rule_archive_zips",
+                    name = "Archive Old Zips",
+                    isEnabled = false,
+                    sourceFolderPath = download,
+                    extensions = listOf("zip", "rar", "7z", "tar"),
+                    actionType = JanitorActionType.MOVE_TO_FOLDER,
+                    destinationFolderPath = "$root/Archives",
+                    minAgeDays = 7
                 )
             )
         }

@@ -46,7 +46,7 @@ import com.expressive.files.ui.motion.bouncyClick
 import com.expressive.files.ui.theme.LocalExpressiveCornerRadius
 
 /**
- * Rule-Based "Download Janitor" WorkManager Automation UI.
+ * Rule-Based WorkManager Automation UI.
  */
 @Composable
 fun AutomationScreen(
@@ -74,7 +74,7 @@ fun AutomationScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Download Janitor",
+                        text = "Automation",
                         style = MaterialTheme.typography.headlineMedium
                     )
                     Text(
@@ -127,7 +127,7 @@ fun AutomationScreen(
                     BouncyButton(
                         onClick = onRunJanitorNow,
                         leadingIcon = Icons.Rounded.PlayArrow,
-                        text = "Run Janitor Now",
+                        text = "Run Rules Now",
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
@@ -261,7 +261,7 @@ fun AutomationScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "No background runs logged yet. Toggle a rule on and tap Run Janitor Now.",
+                        text = "No background runs logged yet. Toggle a rule on and tap Run Rules Now.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(18.dp)
