@@ -1,0 +1,453 @@
+package com.expressive.files.ui.motion
+
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.SpringSpec
+import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Indication
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.lazy.LazyItemScope
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.grid.LazyGridItemScope
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
+
+/**
+ * Standardized Material 3 Expressive spring physics (PixelPlayer-inspired).
+ * Zero tween() or linear animations are used anywhere in the app.
+ */
+object MotionSpecs {
+    const val STANDARD_DAMPING: Float = Spring.DampingRatioLowBouncy // 0.75f
+    const val STANDARD_STIFFNESS: Float = Spring.StiffnessMediumLow // 400f
+    const val PRESS_DAMPING: Float = Spring.DampingRatioMediumBouncy // 0.5f
+    const val CLICK_STIFFNESS: Float = Spring.StiffnessMedium        // 1500f
+    const val PRESSED_SCALE: Float = 0.92f
+
+    fun <T> expressiveSpring(visibilityThreshold: T? = null): SpringSpec<T> = spring(
+        dampingRatio = STANDARD_DAMPING,
+        stiffness = STANDARD_STIFFNESS,
+        visibilityThreshold = visibilityThreshold
+    )
+
+    fun <T> snappyBouncySpring(visibilityThreshold: T? = null): SpringSpec<T> = spring(
+        dampingRatio = PRESS_DAMPING,
+        stiffness = CLICK_STIFFNESS,
+        visibilityThreshold = visibilityThreshold
+    )
+
+    fun <T> smoothBouncySpring(visibilityThreshold: T? = null): SpringSpec<T> = spring(
+        dampingRatio = 0.75f,
+        stiffness = 400f,
+        visibilityThreshold = visibilityThreshold
+    )
+
+    fun <T> contentSizeSpring(visibilityThreshold: T? = null): SpringSpec<T> = spring(
+        dampingRatio = 0.72f,
+        stiffness = 380f,
+        visibilityThreshold = visibilityThreshold
+    )
+
+    fun dpSpring(): SpringSpec<Dp> = smoothBouncySpring(visibilityThreshold = Dp.VisibilityThreshold)
+
+    fun intOffsetSpring(): SpringSpec<IntOffset> =
+        smoothBouncySpring(visibilityThreshold = IntOffset.VisibilityThreshold)
+
+    fun intSizeSpring(): SpringSpec<IntSize> =
+        contentSizeSpring(visibilityThreshold = IntSize.VisibilityThreshold)
+
+    fun colorSpring(): SpringSpec<Color> = smoothBouncySpring()
+
+    val BouncyEnter: EnterTransition =
+        fadeIn(animationSpec = smoothBouncySpring()) +
+            scaleIn(initialScale = 0.94f, animationSpec = smoothBouncySpring()) +
+            expandVertically(animationSpec = intSizeSpring())
+
+    val BouncyExit: ExitTransition =
+        fadeOut(animationSpec = smoothBouncySpring()) +
+            scaleOut(targetScale = 0.94f, animationSpec = smoothBouncySpring()) +
+            shrinkVertically(animationSpec = intSizeSpring())
+
+    val PopEnter: EnterTransition =
+        fadeIn(animationSpec = smoothBouncySpring()) +
+            scaleIn(initialScale = 0.92f, animationSpec = smoothBouncySpring())
+
+    val PopExit: ExitTransition =
+        fadeOut(animationSpec = smoothBouncySpring()) +
+            scaleOut(targetScale = 0.92f, animationSpec = smoothBouncySpring())
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+fun Modifier.bouncyClick(
+    enabled: Boolean = true,
+    pressedScale: Float = MotionSpecs.PRESSED_SCALE,
+    role: Role? = null,
+    interactionSource: MutableInteractionSource? = null,
+    showIndication: Boolean = true,
+    hapticOnPress: Boolean = true,
+    onLongClick: (() -> Unit)? = null,
+    onClick: () -> Unit
+): Modifier = composed {
+    val resolvedInteractionSource = interactionSource ?: remember { MutableInteractionSource() }
+    val isPressed by resolvedInteractionSource.collectIsPressedAsState()
+    val haptic = LocalHapticFeedback.current
+
+    LaunchedEffect(isPressed, enabled) {
+        if (enabled && hapticOnPress && isPressed) {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+    }
+
+    val scale by animateFloatAsState(
+        targetValue = if (enabled && isPressed) pressedScale else 1f,
+        animationSpec = MotionSpecs.snappyBouncySpring(visibilityThreshold = 0.001f),
+        label = "bouncyClickScale"
+    )
+
+    val indication: Indication? = if (showIndication) LocalIndication.current else null
+
+    val clickableModifier = if (onLongClick != null) {
+        Modifier.combinedClickable(
+            interactionSource = resolvedInteractionSource,
+            indication = indication,
+            enabled = enabled,
+            role = role,
+            onLongClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                onLongClick()
+            },
+            onClick = onClick
+        )
+    } else {
+        Modifier.clickable(
+            interactionSource = resolvedInteractionSource,
+            indication = indication,
+            enabled = enabled,
+            role = role,
+            onClick = onClick
+        )
+    }
+
+    this
+        .graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+        }
+        .then(clickableModifier)
+}
+
+fun Modifier.bouncyContentSize(): Modifier = animateContentSize(
+    animationSpec = MotionSpecs.intSizeSpring()
+)
+
+fun Modifier.bouncyItemPlacement(scope: LazyItemScope): Modifier = with(scope) {
+    animateItem(
+        fadeInSpec = MotionSpecs.smoothBouncySpring(),
+        placementSpec = MotionSpecs.intOffsetSpring(),
+        fadeOutSpec = MotionSpecs.smoothBouncySpring()
+    )
+}
+
+fun Modifier.bouncyGridItemPlacement(scope: LazyGridItemScope): Modifier = with(scope) {
+    animateItem(
+        fadeInSpec = MotionSpecs.smoothBouncySpring(),
+        placementSpec = MotionSpecs.intOffsetSpring(),
+        fadeOutSpec = MotionSpecs.smoothBouncySpring()
+    )
+}
+
+/**
+ * Google Photos-style continuous drag-to-select for LazyColumn.
+ * Long-pressing starts selection, dragging sweeps across items, and holding within
+ * `64.dp` of top/bottom edges smoothly auto-scrolls the list.
+ */
+fun Modifier.photoListDragSelect(
+    lazyListState: LazyListState,
+    itemKeys: List<String>,
+    selectedPaths: Set<String>,
+    onSelectionChange: (Set<String>) -> Unit
+): Modifier = composed {
+    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val edgeThresholdPx = with(density) { 64.dp.toPx() }
+    val currentKeys by rememberUpdatedState(itemKeys)
+    val currentSelection by rememberUpdatedState(selectedPaths)
+    val selectionCallback by rememberUpdatedState(onSelectionChange)
+
+    var autoScrollSpeed by remember { mutableFloatStateOf(0f) }
+    var isDragging by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isDragging, autoScrollSpeed) {
+        while (isDragging && autoScrollSpeed != 0f) {
+            lazyListState.scrollBy(autoScrollSpeed)
+            delay(16L)
+        }
+    }
+
+    pointerInput(lazyListState) {
+        var anchorIndex: Int? = null
+        var initialSelection: Set<String> = emptySet()
+        var addingMode = true
+        var lastToggledIndex = -1
+
+        fun findListIndexAt(y: Float): Int? {
+            return lazyListState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
+                y >= info.offset && y <= (info.offset + info.size)
+            }?.index
+        }
+
+        fun applyRange(targetIdx: Int) {
+            val anchor = anchorIndex ?: return
+            val keys = currentKeys
+            if (anchor !in keys.indices || targetIdx !in keys.indices) return
+            val start = minOf(anchor, targetIdx)
+            val end = maxOf(anchor, targetIdx)
+            val rangeSet = keys.subList(start, end + 1).toSet()
+            val updated = if (addingMode) {
+                initialSelection + rangeSet
+            } else {
+                initialSelection - rangeSet
+            }
+            if (targetIdx != lastToggledIndex) {
+                lastToggledIndex = targetIdx
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            }
+            selectionCallback(updated)
+        }
+
+        detectDragGesturesAfterLongPress(
+            onDragStart = { offset ->
+                val idx = findListIndexAt(offset.y) ?: return@detectDragGesturesAfterLongPress
+                val keys = currentKeys
+                if (idx !in keys.indices) return@detectDragGesturesAfterLongPress
+                isDragging = true
+                anchorIndex = idx
+                lastToggledIndex = idx
+                initialSelection = currentSelection
+                val hitKey = keys[idx]
+                addingMode = hitKey !in initialSelection
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                applyRange(idx)
+            },
+            onDragCancel = {
+                isDragging = false
+                autoScrollSpeed = 0f
+                anchorIndex = null
+            },
+            onDragEnd = {
+                isDragging = false
+                autoScrollSpeed = 0f
+                anchorIndex = null
+            },
+            onDrag = { change, _ ->
+                change.consume()
+                val viewportHeight = lazyListState.layoutInfo.viewportSize.height.toFloat()
+                val y = change.position.y
+                autoScrollSpeed = when {
+                    y < edgeThresholdPx -> -((edgeThresholdPx - y) / edgeThresholdPx * 28f).coerceIn(6f, 28f)
+                    y > viewportHeight - edgeThresholdPx ->
+                        ((y - (viewportHeight - edgeThresholdPx)) / edgeThresholdPx * 28f).coerceIn(6f, 28f)
+                    else -> 0f
+                }
+                findListIndexAt(y)?.let { applyRange(it) }
+            }
+        )
+    }
+}
+
+/**
+ * Direct drag-to-select strip for the checkbox column when Selection Mode is already active.
+ */
+fun Modifier.checkboxStripDragSelect(
+    lazyListState: LazyListState,
+    itemKeys: List<String>,
+    selectedPaths: Set<String>,
+    onSelectionChange: (Set<String>) -> Unit
+): Modifier = composed {
+    val haptic = LocalHapticFeedback.current
+    val currentKeys by rememberUpdatedState(itemKeys)
+    val currentSelection by rememberUpdatedState(selectedPaths)
+    val selectionCallback by rememberUpdatedState(onSelectionChange)
+
+    pointerInput(lazyListState) {
+        var anchorIndex: Int? = null
+        var initialSelection: Set<String> = emptySet()
+        var addingMode = true
+        var lastIdx = -1
+
+        fun findIndex(y: Float): Int? =
+            lazyListState.layoutInfo.visibleItemsInfo.firstOrNull {
+                y >= it.offset && y <= (it.offset + it.size)
+            }?.index
+
+        detectDragGestures(
+            onDragStart = { offset ->
+                val idx = findIndex(offset.y) ?: return@detectDragGestures
+                val keys = currentKeys
+                if (idx !in keys.indices) return@detectDragGestures
+                anchorIndex = idx
+                lastIdx = idx
+                initialSelection = currentSelection
+                addingMode = keys[idx] !in initialSelection
+                val next = if (addingMode) initialSelection + keys[idx] else initialSelection - keys[idx]
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                selectionCallback(next)
+            },
+            onDragEnd = { anchorIndex = null },
+            onDragCancel = { anchorIndex = null },
+            onDrag = { change, _ ->
+                change.consume()
+                val anchor = anchorIndex ?: return@detectDragGestures
+                val idx = findIndex(change.position.y) ?: return@detectDragGestures
+                val keys = currentKeys
+                if (anchor !in keys.indices || idx !in keys.indices) return@detectDragGestures
+                val start = minOf(anchor, idx)
+                val end = maxOf(anchor, idx)
+                val rangeSet = keys.subList(start, end + 1).toSet()
+                val next = if (addingMode) initialSelection + rangeSet else initialSelection - rangeSet
+                if (idx != lastIdx) {
+                    lastIdx = idx
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                }
+                selectionCallback(next)
+            }
+        )
+    }
+}
+
+/**
+ * Google Photos-style continuous drag-to-select across LazyVerticalGrid columns and rows
+ * with `64.dp` top/bottom edge auto-scrolling.
+ */
+fun Modifier.photoGridDragSelect(
+    lazyGridState: LazyGridState,
+    itemKeys: List<String>,
+    selectedPaths: Set<String>,
+    onSelectionChange: (Set<String>) -> Unit
+): Modifier = composed {
+    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val edgeThresholdPx = with(density) { 64.dp.toPx() }
+    val currentKeys by rememberUpdatedState(itemKeys)
+    val currentSelection by rememberUpdatedState(selectedPaths)
+    val selectionCallback by rememberUpdatedState(onSelectionChange)
+
+    var autoScrollSpeed by remember { mutableFloatStateOf(0f) }
+    var isDragging by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isDragging, autoScrollSpeed) {
+        while (isDragging && autoScrollSpeed != 0f) {
+            lazyGridState.scrollBy(autoScrollSpeed)
+            delay(16L)
+        }
+    }
+
+    pointerInput(lazyGridState) {
+        var anchorIndex: Int? = null
+        var initialSelection: Set<String> = emptySet()
+        var addingMode = true
+        var lastToggledIndex = -1
+
+        fun findGridIndexAt(x: Float, y: Float): Int? {
+            return lazyGridState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
+                x >= info.offset.x &&
+                    x <= (info.offset.x + info.size.width) &&
+                    y >= info.offset.y &&
+                    y <= (info.offset.y + info.size.height)
+            }?.index
+        }
+
+        fun applyRange(targetIdx: Int) {
+            val anchor = anchorIndex ?: return
+            val keys = currentKeys
+            if (anchor !in keys.indices || targetIdx !in keys.indices) return
+            val start = minOf(anchor, targetIdx)
+            val end = maxOf(anchor, targetIdx)
+            val rangeSet = keys.subList(start, end + 1).toSet()
+            val updated = if (addingMode) {
+                initialSelection + rangeSet
+            } else {
+                initialSelection - rangeSet
+            }
+            if (targetIdx != lastToggledIndex) {
+                lastToggledIndex = targetIdx
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            }
+            selectionCallback(updated)
+        }
+
+        detectDragGesturesAfterLongPress(
+            onDragStart = { offset ->
+                val idx = findGridIndexAt(offset.x, offset.y) ?: return@detectDragGesturesAfterLongPress
+                val keys = currentKeys
+                if (idx !in keys.indices) return@detectDragGesturesAfterLongPress
+                isDragging = true
+                anchorIndex = idx
+                lastToggledIndex = idx
+                initialSelection = currentSelection
+                addingMode = keys[idx] !in initialSelection
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                applyRange(idx)
+            },
+            onDragCancel = {
+                isDragging = false
+                autoScrollSpeed = 0f
+                anchorIndex = null
+            },
+            onDragEnd = {
+                isDragging = false
+                autoScrollSpeed = 0f
+                anchorIndex = null
+            },
+            onDrag = { change, _ ->
+                change.consume()
+                val viewportHeight = lazyGridState.layoutInfo.viewportSize.height.toFloat()
+                val y = change.position.y
+                autoScrollSpeed = when {
+                    y < edgeThresholdPx -> -((edgeThresholdPx - y) / edgeThresholdPx * 28f).coerceIn(6f, 28f)
+                    y > viewportHeight - edgeThresholdPx ->
+                        ((y - (viewportHeight - edgeThresholdPx)) / edgeThresholdPx * 28f).coerceIn(6f, 28f)
+                    else -> 0f
+                }
+                findGridIndexAt(change.position.x, y)?.let { applyRange(it) }
+            }
+        )
+    }
+}

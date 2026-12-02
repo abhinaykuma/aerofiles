@@ -1,0 +1,537 @@
+package com.expressive.files.service
+
+import android.content.ComponentName
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.util.LruCache
+import androidx.compose.runtime.Immutable
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import androidx.core.content.ContextCompat
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import com.expressive.files.data.AudioPlaybackState
+import com.expressive.files.data.FileItem
+import com.expressive.files.data.FileOpener
+import com.google.common.util.concurrent.ListenableFuture
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import kotlin.math.max
+
+@Immutable
+data class AudioPaletteColors(
+    val backdrop: Color = Color(0xFF4D2337),
+    val pillContainer: Color = Color(0xFF633249),
+    val bottomDock: Color = Color(0xFF3E1B2B),
+    val accentPill: Color = Color(0xFFEBC3D4),
+    val onAccentPill: Color = Color(0xFF361224)
+)
+
+@Immutable
+data class AudioTrackDetails(
+    val path: String = "",
+    val title: String = "",
+    val artist: String = "Unknown Artist",
+    val album: String = "Single / Unknown Album",
+    val bitrateKbps: String = "",
+    val sampleRateHz: String = "",
+    val lyrics: String? = null,
+    val artwork: Bitmap? = null,
+    val palette: AudioPaletteColors = AudioPaletteColors()
+)
+
+/**
+ * Persistent Media3 PlaybackService controller managing queue playback, shuffle, repeat,
+ * dynamic album-art color extraction, and ID3/.lrc lyrics/specs extraction.
+ */
+class AudioPlaybackManager(
+    private val context: Context,
+    private val scope: CoroutineScope
+) {
+    private val _state = MutableStateFlow(AudioPlaybackState())
+    val state: StateFlow<AudioPlaybackState> = _state.asStateFlow()
+
+    private val _trackDetails = MutableStateFlow<AudioTrackDetails?>(null)
+    val trackDetails: StateFlow<AudioTrackDetails?> = _trackDetails.asStateFlow()
+
+    private val detailsCache = LruCache<String, AudioTrackDetails>(24)
+
+    private var controllerFuture: ListenableFuture<MediaController>? = null
+    private var controller: MediaController? = null
+    private var positionTickerJob: Job? = null
+    private var pendingPlayAction: (() -> Unit)? = null
+
+    private val playerListener = object : Player.Listener {
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            _state.update { it.copy(isPlaying = isPlaying) }
+            syncTicker(isPlaying)
+        }
+
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            syncFromController()
+        }
+
+        override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
+            _state.update { it.copy(isShuffled = shuffleModeEnabled) }
+        }
+
+        override fun onRepeatModeChanged(repeatMode: Int) {
+            _state.update { it.copy(repeatMode = repeatMode) }
+        }
+
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            syncFromController()
+        }
+    }
+
+    private fun ensureConnected(onReady: (MediaController) -> Unit) {
+        val existing = controller
+        if (existing != null) {
+            onReady(existing)
+            return
+        }
+        pendingPlayAction = {
+            controller?.let(onReady)
+        }
+        if (controllerFuture != null) return
+
+        val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
+        val future = MediaController.Builder(context, token).buildAsync()
+        controllerFuture = future
+        future.addListener({
+            val mc = runCatching { future.get() }.getOrNull()
+            if (mc != null) {
+                mc.addListener(playerListener)
+                controller = mc
+                pendingPlayAction?.invoke()
+                pendingPlayAction = null
+            }
+        }, ContextCompat.getMainExecutor(context))
+    }
+
+    fun playQueue(tracks: List<FileItem>, startIndex: Int, expandNowPlaying: Boolean = true) {
+        if (tracks.isEmpty()) return
+        val safeIdx = startIndex.coerceIn(0, tracks.lastIndex)
+        _state.update {
+            it.copy(
+                queue = tracks,
+                currentIndex = safeIdx,
+                isNowPlayingExpanded = expandNowPlaying
+            )
+        }
+        loadDetailsForTrack(tracks[safeIdx])
+
+        ensureConnected { mc ->
+            val mediaItems = tracks.map { track -> buildMediaItem(track) }
+            mc.setMediaItems(mediaItems, safeIdx, 0L)
+            mc.prepare()
+            mc.play()
+            syncFromController()
+        }
+    }
+
+    fun shuffleAndPlay(tracks: List<FileItem>, expandNowPlaying: Boolean = true) {
+        if (tracks.isEmpty()) return
+        val randomIdx = tracks.indices.random()
+        _state.update {
+            it.copy(
+                queue = tracks,
+                currentIndex = randomIdx,
+                isShuffled = true,
+                isNowPlayingExpanded = expandNowPlaying
+            )
+        }
+        loadDetailsForTrack(tracks[randomIdx])
+
+        ensureConnected { mc ->
+            val mediaItems = tracks.map { buildMediaItem(it) }
+            mc.setMediaItems(mediaItems, randomIdx, 0L)
+            mc.shuffleModeEnabled = true
+            mc.prepare()
+            mc.play()
+            syncFromController()
+        }
+    }
+
+    fun jumpToQueueIndex(index: Int) {
+        val queue = _state.value.queue
+        if (index !in queue.indices) return
+        _state.update { it.copy(currentIndex = index) }
+        loadDetailsForTrack(queue[index])
+        ensureConnected { mc ->
+            mc.seekToDefaultPosition(index)
+            if (!mc.isPlaying) mc.play()
+            syncFromController()
+        }
+    }
+
+    fun togglePlayPause() {
+        ensureConnected { mc ->
+            if (mc.isPlaying) mc.pause() else mc.play()
+            syncFromController()
+        }
+    }
+
+    fun skipNext() {
+        ensureConnected { mc ->
+            if (mc.hasNextMediaItem()) {
+                mc.seekToNextMediaItem()
+            } else if (_state.value.queue.isNotEmpty()) {
+                mc.seekToDefaultPosition(0)
+            }
+            if (!mc.isPlaying) mc.play()
+            syncFromController()
+        }
+    }
+
+    fun skipPrevious() {
+        ensureConnected { mc ->
+            if (mc.currentPosition > 3_500L) {
+                mc.seekTo(0L)
+            } else if (mc.hasPreviousMediaItem()) {
+                mc.seekToPreviousMediaItem()
+            } else if (_state.value.queue.isNotEmpty()) {
+                mc.seekToDefaultPosition(_state.value.queue.lastIndex)
+            }
+            if (!mc.isPlaying) mc.play()
+            syncFromController()
+        }
+    }
+
+    fun seekTo(positionMs: Long) {
+        _state.update { it.copy(positionMs = positionMs.coerceAtLeast(0L)) }
+        controller?.seekTo(positionMs.coerceAtLeast(0L))
+    }
+
+    fun toggleShuffle() {
+        ensureConnected { mc ->
+            mc.shuffleModeEnabled = !mc.shuffleModeEnabled
+            _state.update { it.copy(isShuffled = mc.shuffleModeEnabled) }
+        }
+    }
+
+    fun cycleRepeatMode() {
+        ensureConnected { mc ->
+            val next = when (mc.repeatMode) {
+                Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+                Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+                else -> Player.REPEAT_MODE_OFF
+            }
+            mc.repeatMode = next
+            _state.update { it.copy(repeatMode = next) }
+        }
+    }
+
+    fun expandNowPlaying() {
+        if (_state.value.currentTrack != null) {
+            _state.update { it.copy(isNowPlayingExpanded = true) }
+        }
+    }
+
+    fun collapseNowPlaying() {
+        _state.update { it.copy(isNowPlayingExpanded = false) }
+    }
+
+    fun syncBookmarkOnQueue(bookmarks: Set<String>) {
+        _state.update { state ->
+            if (state.queue.isEmpty()) state
+            else state.copy(
+                queue = state.queue.map { it.copy(isBookmarked = it.path in bookmarks) }
+            )
+        }
+    }
+
+    private fun buildMediaItem(track: FileItem): MediaItem {
+        val uri = FileOpener.resolveContentUri(context, track) ?: Uri.fromFile(File(track.path))
+        return MediaItem.Builder()
+            .setMediaId(track.path)
+            .setUri(uri)
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(track.name.substringBeforeLast('.'))
+                    .setArtist(track.artist ?: "Unknown Artist")
+                    .setAlbumTitle(track.album ?: track.parentPath.substringAfterLast('/'))
+                    .build()
+            )
+            .build()
+    }
+
+    private fun syncFromController() {
+        val mc = controller ?: return
+        val idx = mc.currentMediaItemIndex
+        val dur = mc.duration.takeIf { it > 0L }
+            ?: _state.value.queue.getOrNull(idx)?.durationMs?.takeIf { it > 0L }
+            ?: 1L
+        val pos = mc.currentPosition.coerceIn(0L, dur)
+        val queue = _state.value.queue
+        if (idx in queue.indices && idx != _state.value.currentIndex) {
+            loadDetailsForTrack(queue[idx])
+        }
+        _state.update {
+            it.copy(
+                currentIndex = if (idx in queue.indices) idx else it.currentIndex,
+                isPlaying = mc.isPlaying,
+                positionMs = pos,
+                durationMs = dur,
+                isShuffled = mc.shuffleModeEnabled,
+                repeatMode = mc.repeatMode
+            )
+        }
+        syncTicker(mc.isPlaying)
+    }
+
+    private fun syncTicker(isPlaying: Boolean) {
+        if (isPlaying) {
+            if (positionTickerJob?.isActive == true) return
+            positionTickerJob = scope.launch {
+                while (true) {
+                    val mc = controller
+                    if (mc != null) {
+                        val dur = mc.duration.takeIf { it > 0L } ?: _state.value.durationMs
+                        _state.update {
+                            it.copy(
+                                isPlaying = mc.isPlaying,
+                                positionMs = mc.currentPosition.coerceIn(0L, dur.coerceAtLeast(1L)),
+                                durationMs = dur.coerceAtLeast(1L)
+                            )
+                        }
+                    }
+                    delay(200L)
+                }
+            }
+        } else {
+            positionTickerJob?.cancel()
+            positionTickerJob = null
+        }
+    }
+
+    private fun loadDetailsForTrack(track: FileItem) {
+        detailsCache.get(track.path)?.let { cached ->
+            _trackDetails.value = cached
+            return
+        }
+        scope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                extractDetailsAndPalette(track)
+            }
+            detailsCache.put(track.path, loaded)
+            if (_state.value.currentTrack?.path == track.path) {
+                _trackDetails.value = loaded
+            }
+        }
+    }
+
+    private fun extractDetailsAndPalette(track: FileItem): AudioTrackDetails {
+        val title = track.name.substringBeforeLast('.')
+        var artist = track.artist
+        var album = track.album
+        var bitrateKbps = ""
+        var sampleRateHz = ""
+        var bitmap: Bitmap? = null
+
+        val mmr = MediaMetadataRetriever()
+        try {
+            runCatching {
+                mmr.setDataSource(track.path)
+                if (artist.isNullOrBlank()) {
+                    artist = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
+                        ?: mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST)
+                }
+                if (album.isNullOrBlank()) {
+                    album = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)
+                }
+                val br = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toLongOrNull()
+                if (br != null && br > 0L) bitrateKbps = "${br / 1000L} kbps"
+                val sr = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_SAMPLERATE)?.toLongOrNull()
+                if (sr != null && sr > 0L) sampleRateHz = "${sr / 1000.0} kHz"
+
+                mmr.embeddedPicture?.let { bytes ->
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                    var sample = 1
+                    while (max(bounds.outWidth, bounds.outHeight) / sample > 720) sample *= 2
+                    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                    bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+                }
+            }
+        } finally {
+            runCatching { mmr.release() }
+        }
+
+        val lyrics = findLyricsForFile(File(track.path))
+        val palette = bitmap?.let { extractTonalPalette(it) } ?: AudioPaletteColors()
+
+        return AudioTrackDetails(
+            path = track.path,
+            title = title,
+            artist = artist?.takeIf { it.isNotBlank() } ?: "Unknown Artist",
+            album = album?.takeIf { it.isNotBlank() } ?: track.parentPath.substringAfterLast('/').ifBlank { "Music" },
+            bitrateKbps = bitrateKbps,
+            sampleRateHz = sampleRateHz,
+            lyrics = lyrics,
+            artwork = bitmap,
+            palette = palette
+        )
+    }
+
+    private fun extractTonalPalette(bitmap: Bitmap): AudioPaletteColors {
+        val tiny = Bitmap.createScaledBitmap(bitmap, 24, 24, true)
+        var bestHue = 330f
+        var bestSat = 0.48f
+        var bestScore = -1f
+        val hsv = FloatArray(3)
+
+        for (y in 0 until tiny.height) {
+            for (x in 0 until tiny.width) {
+                val px = tiny.getPixel(x, y)
+                android.graphics.Color.colorToHSV(px, hsv)
+                val sat = hsv[1]
+                val v = hsv[2]
+                // Prefer colorful mid-tones over washed white or pure black
+                if (v in 0.14f..0.92f && sat > 0.16f) {
+                    val score = sat * (1f - kotlin.math.abs(v - 0.55f))
+                    if (score > bestScore) {
+                        bestScore = score
+                        bestHue = hsv[0]
+                        bestSat = sat
+                    }
+                }
+            }
+        }
+        if (tiny != bitmap) tiny.recycle()
+
+        if (bestScore < 0f) {
+            return AudioPaletteColors()
+        }
+
+        fun hsvColor(h: Float, s: Float, v: Float): Color {
+            val argb = android.graphics.Color.HSVToColor(floatArrayOf(h, s.coerceIn(0f, 1f), v.coerceIn(0f, 1f)))
+            return Color(argb)
+        }
+
+        val clampedSat = bestSat.coerceIn(0.32f, 0.56f)
+        return AudioPaletteColors(
+            backdrop = hsvColor(bestHue, clampedSat, 0.30f),
+            pillContainer = hsvColor(bestHue, (clampedSat * 0.9f), 0.39f),
+            bottomDock = hsvColor(bestHue, clampedSat, 0.23f),
+            accentPill = hsvColor(bestHue, 0.26f, 0.91f),
+            onAccentPill = hsvColor(bestHue, 0.58f, 0.16f)
+        )
+    }
+
+    private fun findLyricsForFile(audioFile: File): String? {
+        if (!audioFile.exists()) return null
+        val lrcFile = File(audioFile.parentFile, "${audioFile.nameWithoutExtension}.lrc")
+        if (lrcFile.exists() && lrcFile.canRead()) {
+            val raw = runCatching { lrcFile.readText() }.getOrNull()
+            if (!raw.isNullOrBlank()) {
+                val cleaned = raw.lines()
+                    .map { it.replace(Regex("\\[\\d{1,2}:\\d{2}(?:\\.\\d{1,3})?\\]"), "").trim() }
+                    .filter { it.isNotBlank() && !it.startsWith("[") }
+                    .joinToString("\n")
+                if (cleaned.isNotBlank()) return cleaned
+            }
+        }
+        return extractEmbeddedId3Lyrics(audioFile)
+    }
+
+    private fun extractEmbeddedId3Lyrics(file: File): String? = runCatching {
+        if (!file.name.endsWith(".mp3", true) || file.length() > 60L * 1024L * 1024L) return@runCatching null
+        file.inputStream().buffered().use { ins ->
+            val header = ByteArray(10)
+            if (ins.read(header) < 10) return@use null
+            if (header[0] != 'I'.code.toByte() || header[1] != 'D'.code.toByte() || header[2] != '3'.code.toByte()) {
+                return@use null
+            }
+            val major = header[3].toInt() and 0xFF
+            if (major !in 3..4) return@use null
+            val tagSize = ((header[6].toInt() and 0x7F) shl 21) or
+                ((header[7].toInt() and 0x7F) shl 14) or
+                ((header[8].toInt() and 0x7F) shl 7) or
+                (header[9].toInt() and 0x7F)
+            val safeLen = tagSize.coerceAtMost(512_000)
+            val data = ByteArray(safeLen)
+            var total = 0
+            while (total < safeLen) {
+                val r = ins.read(data, total, safeLen - total)
+                if (r <= 0) break
+                total += r
+            }
+            var pos = 0
+            while (pos + 10 <= total) {
+                val id = String(data, pos, 4, Charsets.US_ASCII)
+                if (id[0] == '\u0000') break
+                val frameSize = if (major == 4) {
+                    ((data[pos + 4].toInt() and 0x7F) shl 21) or
+                        ((data[pos + 5].toInt() and 0x7F) shl 14) or
+                        ((data[pos + 6].toInt() and 0x7F) shl 7) or
+                        (data[pos + 7].toInt() and 0x7F)
+                } else {
+                    ((data[pos + 4].toInt() and 0xFF) shl 24) or
+                        ((data[pos + 5].toInt() and 0xFF) shl 16) or
+                        ((data[pos + 6].toInt() and 0xFF) shl 8) or
+                        (data[pos + 7].toInt() and 0xFF)
+                }
+                pos += 10
+                if (frameSize <= 0 || pos + frameSize > total) break
+                if (id == "USLT" && frameSize > 4) {
+                    val enc = data[pos].toInt() and 0xFF
+                    val charset = when (enc) {
+                        1, 2 -> Charsets.UTF_16
+                        3 -> Charsets.UTF_8
+                        else -> Charsets.ISO_8859_1
+                    }
+                    // Skip encoding (1 byte) + language (3 bytes) + short descriptor
+                    var textStart = pos + 4
+                    if (enc == 1 || enc == 2) {
+                        while (textStart + 1 < pos + frameSize) {
+                            if (data[textStart] == 0.toByte() && data[textStart + 1] == 0.toByte()) {
+                                textStart += 2
+                                break
+                            }
+                            textStart += 2
+                        }
+                    } else {
+                        while (textStart < pos + frameSize) {
+                            if (data[textStart] == 0.toByte()) {
+                                textStart++
+                                break
+                            }
+                            textStart++
+                        }
+                    }
+                    if (textStart < pos + frameSize) {
+                        val txt = String(data, textStart, (pos + frameSize) - textStart, charset)
+                            .trim('\u0000', ' ', '\r', '\n')
+                        if (txt.isNotBlank()) return@use txt
+                    }
+                }
+                pos += frameSize
+            }
+            null
+        }
+    }.getOrNull()
+
+    fun release() {
+        positionTickerJob?.cancel()
+        controller?.removeListener(playerListener)
+        controllerFuture?.let { MediaController.releaseFuture(it) }
+        controllerFuture = null
+        controller = null
+    }
+}

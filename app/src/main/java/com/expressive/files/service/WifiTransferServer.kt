@@ -1,0 +1,164 @@
+package com.expressive.files.service
+
+import android.content.Context
+import android.net.wifi.WifiManager
+import android.os.Environment
+import com.expressive.files.data.FileOpener
+import com.expressive.files.data.formatFileSize
+import fi.iki.elonen.NanoHTTPD
+import java.io.File
+import java.io.FileInputStream
+import java.net.Inet4Address
+import java.net.NetworkInterface
+import java.net.URLDecoder
+import java.net.URLEncoder
+
+/**
+ * Embedded NanoHTTPD Wi-Fi PC Transfer server.
+ * Serves a responsive browser UI to browse, download, and upload phone files over local Wi-Fi.
+ */
+class WifiTransferServer(
+    private val rootDir: File = Environment.getExternalStorageDirectory(),
+    port: Int = 8080
+) : NanoHTTPD(port) {
+
+    override fun serve(session: IHTTPSession): Response {
+        val uriPath = session.uri
+        return when {
+            session.method == Method.POST && uriPath == "/upload" -> handleUpload(session)
+            uriPath == "/download" -> handleDownload(session)
+            else -> handleBrowse(session)
+        }
+    }
+
+    private fun safeResolve(relative: String): File {
+        val clean = URLDecoder.decode(relative, "UTF-8").trimStart('/')
+        val candidate = if (clean.isEmpty()) rootDir else File(rootDir, clean)
+        val canonicalRoot = rootDir.canonicalPath
+        return if (candidate.canonicalPath.startsWith(canonicalRoot)) candidate else rootDir
+    }
+
+    private fun handleBrowse(session: IHTTPSession): Response {
+        val rel = session.parms["path"] ?: ""
+        val dir = safeResolve(rel)
+        if (!dir.exists() || !dir.isDirectory) {
+            return newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "Directory not found")
+        }
+
+        val encodedCurrent = URLEncoder.encode(rel, "UTF-8")
+        val parentRel = rel.trimEnd('/').substringBeforeLast('/', "")
+        val itemsHtml = dir.listFiles().orEmpty()
+            .filter { !it.name.startsWith(".") }
+            .sortedWith(compareByDescending<File> { it.isDirectory }.thenBy { it.name.lowercase() })
+            .joinToString("") { file ->
+                val childRel = if (rel.isEmpty()) file.name else "${rel.trimEnd('/')}/${file.name}"
+                val encodedChild = URLEncoder.encode(childRel, "UTF-8")
+                val link = if (file.isDirectory) {
+                    "<a href='/?path=$encodedChild'>📁 ${escapeHtml(file.name)}</a>"
+                } else {
+                    "<a href='/download?path=$encodedChild'>📄 ${escapeHtml(file.name)}</a>"
+                }
+                val size = if (file.isDirectory) "Folder" else formatFileSize(file.length())
+                "<tr><td>$link</td><td class='sz'>$size</td></tr>"
+            }
+
+        val html = """
+            <!doctype html>
+            <html>
+            <head>
+              <meta charset="utf-8" />
+              <meta name="viewport" content="width=device-width,initial-scale=1" />
+              <title>AeroFiles Wi-Fi Transfer</title>
+              <style>
+                body { font-family: system-ui, sans-serif; background:#0f1117; color:#eef0f8; margin:0; padding:24px; }
+                .card { max-width:860px; margin:0 auto; background:#191b23; border-radius:24px; padding:24px; }
+                h1 { margin-top:0; font-size:24px; }
+                .up { display:inline-block; background:#282a33; color:#b8c4ff; padding:8px 14px; border-radius:999px; text-decoration:none; margin-bottom:16px; }
+                form { display:flex; gap:10px; margin:16px 0; flex-wrap:wrap; }
+                input[type=file] { background:#232530; padding:10px; border-radius:14px; color:#fff; flex:1; }
+                button { background:#b8c4ff; color:#001453; border:none; padding:10px 18px; border-radius:999px; font-weight:700; cursor:pointer; }
+                table { width:100%; border-collapse:collapse; }
+                td { padding:10px 8px; border-bottom:1px solid #2a2c37; }
+                a { color:#d8e0ff; text-decoration:none; }
+                .sz { text-align:right; color:#9da3b8; font-size:13px; }
+              </style>
+            </head>
+            <body>
+              <div class="card">
+                <h1>AeroFiles Wi-Fi PC Transfer</h1>
+                <div>Path: /${escapeHtml(rel)}</div>
+                <form method="POST" action="/upload?path=$encodedCurrent" enctype="multipart/form-data">
+                  <input type="file" name="file" required />
+                  <button type="submit">Upload to Phone</button>
+                </form>
+                ${if (rel.isNotEmpty()) "<a class='up' href='/?path=${URLEncoder.encode(parentRel, "UTF-8")}'>⬆ Up One Level</a>" else ""}
+                <table>$itemsHtml</table>
+              </div>
+            </body>
+            </html>
+        """.trimIndent()
+        return newFixedLengthResponse(Response.Status.OK, "text/html", html)
+    }
+
+    private fun handleDownload(session: IHTTPSession): Response {
+        val rel = session.parms["path"] ?: ""
+        val file = safeResolve(rel)
+        if (!file.exists() || !file.isFile) {
+            return newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "File not found")
+        }
+        val mime = FileOpener.resolveMimeType(file.name)
+        val res = newFixedLengthResponse(Response.Status.OK, mime, FileInputStream(file), file.length())
+        res.addHeader("Content-Disposition", "attachment; filename=\"${file.name}\"")
+        return res
+    }
+
+    private fun handleUpload(session: IHTTPSession): Response {
+        val rel = session.parms["path"] ?: ""
+        val targetDir = safeResolve(rel)
+        val files = HashMap<String, String>()
+        return try {
+            session.parseBody(files)
+            val tmpPath = files["file"]
+            val origName = session.parms["file"] ?: "uploaded_file"
+            if (tmpPath != null) {
+                val dest = File(targetDir, File(origName).name)
+                File(tmpPath).copyTo(dest, overwrite = true)
+            }
+            val resp = newFixedLengthResponse(Response.Status.REDIRECT, MIME_HTML, "")
+            resp.addHeader("Location", "/?path=${URLEncoder.encode(rel, "UTF-8")}")
+            resp
+        } catch (e: Exception) {
+            newFixedLengthResponse(Response.Status.INTERNAL_ERROR, MIME_PLAINTEXT, "Upload failed: ${e.message}")
+        }
+    }
+
+    private fun escapeHtml(text: String): String =
+        text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+    companion object {
+        @Suppress("DEPRECATION")
+        fun resolveDeviceIpAddress(context: Context): String {
+            runCatching {
+                val interfaces = NetworkInterface.getNetworkInterfaces()
+                while (interfaces.hasMoreElements()) {
+                    val ni = interfaces.nextElement()
+                    if (!ni.isUp || ni.isLoopback) continue
+                    val addrs = ni.inetAddresses
+                    while (addrs.hasMoreElements()) {
+                        val addr = addrs.nextElement()
+                        if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                            return addr.hostAddress ?: continue
+                        }
+                    }
+                }
+            }
+            val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            val ip = wm?.connectionInfo?.ipAddress ?: 0
+            return if (ip != 0) {
+                "${ip and 0xff}.${ip shr 8 and 0xff}.${ip shr 16 and 0xff}.${ip shr 24 and 0xff}"
+            } else {
+                "127.0.0.1"
+            }
+        }
+    }
+}

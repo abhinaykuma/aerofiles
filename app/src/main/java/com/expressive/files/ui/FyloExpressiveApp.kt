@@ -1,0 +1,631 @@
+package com.expressive.files.ui
+
+import android.Manifest
+import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.Settings
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoFixHigh
+import androidx.compose.material.icons.outlined.Build
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CreateNewFolder
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.expressive.files.data.ActiveSheet
+import com.expressive.files.data.AppDestination
+import com.expressive.files.data.ClipboardMode
+import com.expressive.files.data.FileOpener
+import com.expressive.files.data.StorageVolumeKind
+import com.expressive.files.ui.components.AudioMiniPlayerBar
+import com.expressive.files.ui.components.AudioNowPlayingScreen
+import com.expressive.files.ui.components.BouncyFab
+import com.expressive.files.ui.components.ExpressiveNavDestination
+import com.expressive.files.ui.components.ExpressiveNavigationBar
+import com.expressive.files.ui.components.FileActionSheets
+import com.expressive.files.ui.components.FloatingSelectionPill
+import com.expressive.files.ui.components.TransferProgressAndConflictOverlay
+import com.expressive.files.ui.components.UniversalFileViewerDialog
+import com.expressive.files.ui.motion.MotionSpecs
+import com.expressive.files.ui.motion.bouncyClick
+import com.expressive.files.ui.screens.AutomationScreen
+import com.expressive.files.ui.screens.BrowseScreen
+import com.expressive.files.ui.screens.HomeScreen
+import com.expressive.files.ui.screens.StorageTreemapScreen
+import com.expressive.files.ui.screens.ToolsScreen
+import rikka.shizuku.Shizuku
+import com.expressive.files.ui.theme.BouncyFileManagerTheme
+import com.expressive.files.ui.theme.ThemeMode
+import com.expressive.files.ui.viewmodel.FileManagerViewModel
+import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
+import kotlinx.coroutines.delay
+import java.io.File
+import java.io.FileOutputStream
+
+@Composable
+fun FyloExpressiveApp(
+    viewModel: FileManagerViewModel = viewModel()
+) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val audioDetails by viewModel.audioTrackDetails.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    val settingsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        viewModel.refreshAll()
+    }
+
+    val mediaPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        viewModel.refreshAll()
+    }
+
+    val unknownSourcesLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        viewModel.resumePendingUpdateInstall { installIntent ->
+            runCatching { context.startActivity(installIntent) }.onFailure { err ->
+                viewModel.showStatus("Installer launch failed: ${err.message}")
+            }
+        }
+    }
+
+    // ML Kit Document Scanner result launcher
+    val scannerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val scanResult = GmsDocumentScanningResult.fromActivityResultIntent(result.data)
+            val pdfUri = scanResult?.pdf?.uri
+            if (pdfUri != null) {
+                runCatching {
+                    val docsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
+                        .apply { mkdirs() }
+                    val outFile = File(docsDir, "Scan_${System.currentTimeMillis()}.pdf")
+                    context.contentResolver.openInputStream(pdfUri)?.use { input ->
+                        FileOutputStream(outFile).use { output -> input.copyTo(output) }
+                    }
+                    viewModel.showStatus("Saved scanned PDF: ${outFile.name}")
+                    viewModel.refreshAll()
+                }.onFailure { err ->
+                    viewModel.showStatus("Failed saving scan: ${err.message}")
+                }
+            }
+        }
+    }
+
+    val launchDocumentScanner: () -> Unit = {
+        val activity = context as? Activity
+        if (activity != null) {
+            val options = GmsDocumentScannerOptions.Builder()
+                .setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_FULL)
+                .setGalleryImportAllowed(true)
+                .setPageLimit(20)
+                .setResultFormats(
+                    GmsDocumentScannerOptions.RESULT_FORMAT_PDF,
+                    GmsDocumentScannerOptions.RESULT_FORMAT_JPEG
+                )
+                .build()
+            GmsDocumentScanning.getClient(options)
+                .getStartScanIntent(activity)
+                .addOnSuccessListener { intentSender ->
+                    scannerLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
+                }
+                .addOnFailureListener { err ->
+                    viewModel.showStatus("Document scanner unavailable: ${err.localizedMessage}")
+                }
+        }
+    }
+
+    val requestStorageAccess: () -> Unit = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val appIntent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+                data = Uri.parse("package:${context.packageName}")
+            }
+            runCatching { settingsLauncher.launch(appIntent) }
+                .onFailure { settingsLauncher.launch(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) }
+        } else {
+            val perms = buildList {
+                add(Manifest.permission.READ_EXTERNAL_STORAGE)
+                if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.Q) add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            }.toTypedArray()
+            mediaPermissionLauncher.launch(perms)
+        }
+    }
+
+    val promptBiometricVault: () -> Unit = {
+        val activity = context as? FragmentActivity
+        val bm = BiometricManager.from(context)
+        val authenticators = BiometricManager.Authenticators.BIOMETRIC_STRONG or
+            BiometricManager.Authenticators.DEVICE_CREDENTIAL
+        if (activity != null && bm.canAuthenticate(authenticators) == BiometricManager.BIOMETRIC_SUCCESS) {
+            val prompt = BiometricPrompt(
+                activity,
+                ContextCompat.getMainExecutor(context),
+                object : BiometricPrompt.AuthenticationCallback() {
+                    override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                        viewModel.onVaultBiometricSuccess()
+                    }
+
+                    override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                        viewModel.showStatus("Vault locked: $errString")
+                    }
+                }
+            )
+            val info = BiometricPrompt.PromptInfo.Builder()
+                .setTitle("Unlock Private Vault")
+                .setSubtitle("Authenticate to access AES256-GCM encrypted files")
+                .setAllowedAuthenticators(authenticators)
+                .build()
+            prompt.authenticate(info)
+        } else {
+            // Device has no lock screen configured; unlock directly with notice
+            viewModel.onVaultBiometricSuccess()
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !state.hasMediaAccess) {
+            mediaPermissionLauncher.launch(
+                arrayOf(
+                    Manifest.permission.READ_MEDIA_IMAGES,
+                    Manifest.permission.READ_MEDIA_VIDEO,
+                    Manifest.permission.READ_MEDIA_AUDIO
+                )
+            )
+        } else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R && !state.hasAllFilesAccess) {
+            mediaPermissionLauncher.launch(
+                arrayOf(
+                    Manifest.permission.READ_EXTERNAL_STORAGE,
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE
+                )
+            )
+        }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshAll()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    DisposableEffect(Unit) {
+        val shizukuListener = Shizuku.OnRequestPermissionResultListener { _, grantResult ->
+            viewModel.onShizukuPermissionResult(grantResult == PackageManager.PERMISSION_GRANTED)
+        }
+        runCatching { Shizuku.addRequestPermissionResultListener(shizukuListener) }
+        onDispose {
+            runCatching { Shizuku.removeRequestPermissionResultListener(shizukuListener) }
+        }
+    }
+
+    LaunchedEffect(state.statusBanner) {
+        if (state.statusBanner != null) {
+            delay(3200L)
+            viewModel.dismissBanner()
+        }
+    }
+
+    BackHandler(
+        enabled = state.isSelectionMode ||
+            (state.currentDestination == AppDestination.BROWSE && state.pathBreadcrumbs.size > 1)
+    ) {
+        if (state.isSelectionMode) viewModel.clearSelection() else viewModel.navigateUp()
+    }
+
+    val destinations = listOf(
+        ExpressiveNavDestination(AppDestination.HOME, AppDestination.HOME.label, Icons.Rounded.Home, Icons.Outlined.Home),
+        ExpressiveNavDestination(AppDestination.BROWSE, AppDestination.BROWSE.label, Icons.Rounded.Folder, Icons.Outlined.Folder),
+        ExpressiveNavDestination(AppDestination.AUTOMATION, AppDestination.AUTOMATION.label, Icons.Rounded.AutoFixHigh, Icons.Outlined.AutoFixHigh),
+        ExpressiveNavDestination(AppDestination.TOOLS, AppDestination.TOOLS.label, Icons.Rounded.Build, Icons.Outlined.Build)
+    )
+
+    BouncyFileManagerTheme(
+        themeMode = state.appearance.themeMode,
+        amoledBlack = state.appearance.amoledBlack,
+        dynamicColor = state.appearance.dynamicColor,
+        cornerRadiusDp = state.appearance.cornerRadiusDp
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            Scaffold(
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            containerColor = MaterialTheme.colorScheme.background,
+            bottomBar = {
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        AnimatedVisibility(
+                            visible = !state.isSelectionMode &&
+                                state.audioState.currentTrack != null &&
+                                !state.audioState.isNowPlayingExpanded,
+                            enter = MotionSpecs.BouncyEnter,
+                            exit = MotionSpecs.BouncyExit,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                        ) {
+                            AudioMiniPlayerBar(
+                                audioState = state.audioState,
+                                trackDetails = audioDetails,
+                                onExpand = viewModel::expandAudioPlayer,
+                                onTogglePlayPause = viewModel::toggleAudioPlayPause,
+                                onSkipNext = viewModel::skipAudioNext
+                            )
+                        }
+
+                        AnimatedVisibility(
+                            visible = !state.isSelectionMode,
+                            enter = MotionSpecs.BouncyEnter,
+                            exit = MotionSpecs.BouncyExit
+                        ) {
+                            ExpressiveNavigationBar(
+                                destinations = destinations,
+                                currentRoute = state.currentDestination,
+                                floating = state.appearance.navBarFloating,
+                                onSelect = viewModel::selectDestination
+                            )
+                        }
+                    }
+
+                    FloatingSelectionPill(
+                        visible = state.isSelectionMode,
+                        selectedCount = state.selectedPaths.size,
+                        allSelected = state.directoryItems.isNotEmpty() &&
+                            state.directoryItems.all { it.path in state.selectedPaths },
+                        onToggleSelectAll = viewModel::selectAllVisible,
+                        onClearSelection = viewModel::clearSelection,
+                        onMove = { viewModel.stageClipboard(ClipboardMode.MOVE) },
+                        onCopy = { viewModel.stageClipboard(ClipboardMode.COPY) },
+                        onBatchRename = {
+                            val selected = state.selectedItems
+                            if (selected.isNotEmpty()) {
+                                viewModel.openSheet(ActiveSheet.BatchPatternRename(selected))
+                            }
+                        },
+                        onZip = {
+                            val selected = state.selectedItems
+                            if (selected.isNotEmpty()) viewModel.openSheet(ActiveSheet.CompressArchive(selected))
+                        },
+                        onMoveToVault = viewModel::encryptSelectionToVault,
+                        onColorTag = {
+                            viewModel.openSheet(ActiveSheet.ColorTagPicker(state.selectedPaths.toList()))
+                        },
+                        onShare = {
+                            val uris = state.selectedItems
+                                .filter { !it.isDirectory }
+                                .mapNotNull { item ->
+                                    FileOpener.resolveContentUri(context, item)?.let { it to item.mimeType }
+                                }
+                            FileOpener.shareMultiple(context, uris).onFailure {
+                                viewModel.showStatus(it.message ?: "Unable to share")
+                            }
+                        },
+                        onDelete = viewModel::moveSelectedToTrash
+                    )
+                }
+            },
+            floatingActionButton = {
+                AnimatedVisibility(
+                    visible = !state.isSelectionMode &&
+                        state.currentDestination == AppDestination.BROWSE &&
+                        !(state.currentVolumeKind == StorageVolumeKind.VAULT && !state.isVaultUnlocked) &&
+                        state.hasAllFilesAccess,
+                    enter = MotionSpecs.PopEnter,
+                    exit = MotionSpecs.PopExit
+                ) {
+                    BouncyFab(
+                        onClick = { viewModel.openSheet(ActiveSheet.CreateFolder) },
+                        icon = Icons.Rounded.CreateNewFolder,
+                        contentDescription = "New Folder",
+                        label = "New Folder"
+                    )
+                }
+            }
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(bottom = innerPadding.calculateBottomPadding())
+            ) {
+                AnimatedContent(
+                    targetState = state.currentDestination,
+                    transitionSpec = { MotionSpecs.PopEnter togetherWith MotionSpecs.PopExit },
+                    label = "destinationTransition"
+                ) { destination ->
+                    when (destination) {
+                        AppDestination.HOME -> HomeScreen(
+                            state = state,
+                            onRequestPermission = { viewModel.openSheet(ActiveSheet.PermissionOnboarding) },
+                            onRefresh = viewModel::refreshAll,
+                            onCycleTheme = { systemDark ->
+                                val next = when (state.appearance.themeMode) {
+                                    ThemeMode.SYSTEM -> if (systemDark) ThemeMode.LIGHT else ThemeMode.DARK
+                                    ThemeMode.DARK -> ThemeMode.LIGHT
+                                    ThemeMode.LIGHT -> ThemeMode.DARK
+                                }
+                                viewModel.setThemeMode(next)
+                            },
+                            onToggleStorageExpanded = viewModel::toggleStorageCardExpanded,
+                            onOpenVolume = { vol -> viewModel.openVolume(vol, promptBiometricVault) },
+                            onOpenCategory = viewModel::openCategoryInBrowser,
+                            onOpenAutoOrganize = { viewModel.openSheet(ActiveSheet.AutoOrganize) },
+                            onOpenDuplicates = viewModel::openDuplicateFinder,
+                            onOpenTreemap = { viewModel.openTreemap() },
+                            onOpenFile = viewModel::openFileViewer,
+                            onOpenFileDetails = { viewModel.openSheet(ActiveSheet.FileDetails(it)) },
+                            onToggleBookmark = viewModel::toggleBookmark,
+                            onQuickClean = viewModel::runSelectedCleanup
+                        )
+
+                        AppDestination.BROWSE -> BrowseScreen(
+                            state = state,
+                            onRequestStoragePermission = requestStorageAccess,
+                            onRequestShizuku = viewModel::requestShizukuPermission,
+                            onSelectVolume = { vol -> viewModel.openVolume(vol, promptBiometricVault) },
+                            onSelectCategoryFilter = viewModel::setCategoryFilter,
+                            onSelectColorTagFilter = viewModel::setColorTagFilter,
+                            onSearchQueryChange = viewModel::updateSearchQuery,
+                            onTogglePdfContentSearch = viewModel::toggleSearchInsidePdf,
+                            onOpenSortSheet = { viewModel.openSheet(ActiveSheet.SortOptions) },
+                            onToggleGridView = viewModel::toggleGridView,
+                            onToggleDualPane = viewModel::toggleDualPane,
+                            onBreadcrumbClick = viewModel::navigateToBreadcrumb,
+                            onNavigateUp = { viewModel.navigateUp() },
+                            onOpenFileOrFolder = viewModel::openFileOrFolder,
+                            onOpenFileDetails = { viewModel.openSheet(ActiveSheet.FileDetails(it)) },
+                            onSelectionChange = viewModel::setSelectionPaths,
+                            onToggleFileSelection = viewModel::toggleFileSelection,
+                            onPasteClipboard = viewModel::pasteClipboard,
+                            onUnlockVault = promptBiometricVault,
+                            onPlayAudioQueue = viewModel::playAudioQueue,
+                            onShuffleAudioQueue = viewModel::shuffleAudioQueue
+                        )
+
+                        AppDestination.AUTOMATION -> AutomationScreen(
+                            state = state,
+                            onToggleRule = viewModel::toggleJanitorRule,
+                            onEditRule = { rule -> viewModel.openSheet(ActiveSheet.JanitorRuleEditor(rule)) },
+                            onDeleteRule = viewModel::deleteJanitorRule,
+                            onRunJanitorNow = viewModel::runJanitorNow
+                        )
+
+                        AppDestination.TOOLS -> ToolsScreen(
+                            state = state,
+                            onRescan = viewModel::refreshAll,
+                            onLaunchDocumentScanner = launchDocumentScanner,
+                            onToggleMessagingGroup = viewModel::toggleMessagingGroup,
+                            onCleanMessagingClutter = viewModel::cleanSelectedMessagingClutter,
+                            onToggleCleanupSelection = viewModel::toggleCleanupSuggestion,
+                            onRunCleanup = viewModel::runSelectedCleanup,
+                            onOpenWifiTransfer = { viewModel.openSheet(ActiveSheet.WifiTransfer) },
+                            onOpenNetworkBrowser = { viewModel.openSheet(ActiveSheet.NetworkBrowser) },
+                            onOpenApkInspector = viewModel::openApkInspector,
+                            onOpenDuplicateFinder = viewModel::openDuplicateFinder,
+                            onOpenTreemap = { viewModel.openTreemap() },
+                            onOpenBurstCleaner = viewModel::openBurstCleaner,
+                            onRequestShizukuPermission = viewModel::requestShizukuPermission,
+                            onOpenVault = {
+                                val vault = state.volumes.firstOrNull { it.kind == StorageVolumeKind.VAULT }
+                                if (vault != null) viewModel.openVolume(vault, promptBiometricVault)
+                                else promptBiometricVault()
+                            },
+                            onLockVault = viewModel::lockVault,
+                            onSetThemeMode = viewModel::setThemeMode,
+                            onSetAmoledBlack = viewModel::setAmoledBlack,
+                            onSetDynamicColor = viewModel::setDynamicColor,
+                            onSetCornerRadius = viewModel::setCornerRadius,
+                            onSetNavBarFloating = viewModel::setNavBarFloating,
+                            onCheckForUpdates = { viewModel.checkForUpdates(userInitiated = true) },
+                            onOpenUpdateSheet = { viewModel.openSheet(ActiveSheet.AppUpdate) }
+                        )
+                    }
+                }
+
+                AnimatedVisibility(
+                    visible = state.statusBanner != null,
+                    enter = MotionSpecs.BouncyEnter,
+                    exit = MotionSpecs.BouncyExit,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = 20.dp, vertical = 14.dp)
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.inverseSurface,
+                        contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .bouncyClick(pressedScale = 0.96f) { viewModel.dismissBanner() }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(state.statusBanner.orEmpty(), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Icon(Icons.Rounded.Close, contentDescription = "Dismiss")
+                        }
+                    }
+                }
+
+                TransferProgressAndConflictOverlay(
+                    transferState = state.transferState,
+                    onTogglePause = viewModel::toggleTransferPause,
+                    onCancel = viewModel::cancelTransfer,
+                    onResolveConflict = viewModel::resolveTransferConflict,
+                    modifier = Modifier.align(Alignment.TopCenter)
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = state.showTreemap,
+            enter = MotionSpecs.BouncyEnter,
+            exit = MotionSpecs.BouncyExit
+        ) {
+            BackHandler(enabled = state.showTreemap) {
+                viewModel.closeTreemap()
+            }
+            StorageTreemapScreen(
+                rootNode = state.treemapRoot,
+                breadcrumbs = state.treemapBreadcrumbs,
+                isLoading = state.isTreemapLoading,
+                onBack = viewModel::closeTreemap,
+                onRefresh = { viewModel.openTreemap() },
+                onDrillDown = viewModel::drillTreemap,
+                onBreadcrumbClick = viewModel::breadcrumbTreemap,
+                onOpenInBrowser = viewModel::openPathInBrowser
+            )
+        }
+
+            UniversalFileViewerDialog(
+                viewer = state.activeViewer,
+                onDismiss = viewModel::closeViewer,
+                onOpenDetails = { file ->
+                    viewModel.closeViewer()
+                    viewModel.openSheet(ActiveSheet.FileDetails(file))
+                },
+                onExtractArchive = viewModel::extractArchive,
+                onStatusMessage = viewModel::showStatus
+            )
+
+            AnimatedVisibility(
+                visible = state.audioState.isNowPlayingExpanded && state.audioState.currentTrack != null,
+                enter = MotionSpecs.BouncyEnter,
+                exit = MotionSpecs.BouncyExit
+            ) {
+                AudioNowPlayingScreen(
+                    audioState = state.audioState,
+                    trackDetails = audioDetails,
+                    bookmarks = state.bookmarks,
+                    onCollapse = viewModel::collapseAudioPlayer,
+                    onTogglePlayPause = viewModel::toggleAudioPlayPause,
+                    onSkipPrevious = viewModel::skipAudioPrevious,
+                    onSkipNext = viewModel::skipAudioNext,
+                    onSeekTo = viewModel::seekAudioTo,
+                    onToggleShuffle = viewModel::toggleAudioShuffle,
+                    onCycleRepeat = viewModel::cycleAudioRepeat,
+                    onToggleFavorite = viewModel::toggleBookmark,
+                    onSelectQueueIndex = viewModel::jumpAudioQueueIndex
+                )
+            }
+
+        FileActionSheets(
+            activeSheet = state.activeSheet,
+            currentSortOrder = state.sortOrder,
+            currentPath = state.currentPath,
+            duplicateGroups = state.duplicateGroups,
+            burstGroups = state.burstGroups,
+            installedApps = state.installedApps,
+            wifiServerRunning = state.wifiServerRunning,
+            wifiServerUrl = state.wifiServerUrl,
+            updateState = state.updateState,
+            onDismiss = viewModel::dismissSheet,
+            onRequestAllFilesAccess = requestStorageAccess,
+            onSelectSortOrder = viewModel::setSortOrder,
+            onCreateFolder = viewModel::createFolder,
+            onRenameFile = viewModel::renameFile,
+            onCompressArchive = viewModel::compressSelectionToArchive,
+            onToggleBookmark = viewModel::toggleBookmark,
+            onAssignColorTag = viewModel::assignColorTags,
+            onOpenColorTagPicker = { paths -> viewModel.openSheet(ActiveSheet.ColorTagPicker(paths)) },
+            onOpenImageTools = { files -> viewModel.openSheet(ActiveSheet.ImageTools(files)) },
+            onMoveToVault = viewModel::encryptSingleToVault,
+            onMoveToTrash = viewModel::moveSingleToTrash,
+            onShredTrash = viewModel::shredSingle,
+            onRestoreFromTrash = viewModel::restoreItem,
+            onRequestRename = { file -> viewModel.openSheet(ActiveSheet.RenameItem(file)) },
+            onRequestCompressSingle = { file -> viewModel.openSheet(ActiveSheet.CompressArchive(listOf(file))) },
+            onOpenInBuiltInViewer = { file ->
+                viewModel.dismissSheet()
+                viewModel.openFileViewer(file)
+            },
+            onOpenExternally = { file ->
+                FileOpener.openExternally(context, file).onFailure {
+                    viewModel.showStatus(it.message ?: "No app found to open this file")
+                }
+            },
+            onShareFile = { file ->
+                FileOpener.shareFile(context, file).onFailure {
+                    viewModel.showStatus(it.message ?: "Unable to share")
+                }
+            },
+            onRunAutoOrganize = viewModel::runAutoOrganize,
+            onDeleteDuplicates = viewModel::deleteDuplicateCopies,
+            onTrashBurstPhotos = viewModel::trashBurstRedundant,
+            onBatchRename = viewModel::batchRenameFiles,
+            onExportApk = viewModel::exportApk,
+            onInstallApk = viewModel::installApk,
+            onToggleWifiServer = viewModel::toggleWifiTransferServer,
+            onSaveJanitorRule = viewModel::saveJanitorRule,
+            onStartAppUpdate = {
+                viewModel.startUpdateDownloadAndInstall(
+                    onNeedInstallPermission = { settingsIntent ->
+                        unknownSourcesLauncher.launch(settingsIntent)
+                    },
+                    onLaunchInstaller = { installIntent ->
+                        runCatching { context.startActivity(installIntent) }.onFailure { err ->
+                            viewModel.showStatus("Installer launch failed: ${err.message}")
+                        }
+                    }
+                )
+            },
+            onDismissUpdate = viewModel::dismissUpdatePrompt,
+            onRefreshAll = viewModel::refreshAll,
+            onStatusMessage = viewModel::showStatus
+        )
+        }
+    }
+}

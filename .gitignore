@@ -1,0 +1,11 @@
+# Project exclude paths
+/.gradle/
+/.idea/
+/.kotlin/
+/app/build/
+/app/build/intermediates/javac/debug/compileDebugJavaWithJavac/classes/
+/build/
+local.properties
+*.jks
+*.keystore
+keystore.properties
