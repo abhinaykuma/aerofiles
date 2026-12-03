@@ -1,5 +1,7 @@
 package com.expressive.files.ui.motion
 
+import androidx.activity.BackEventCompat
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateContentSize
@@ -30,9 +32,11 @@ import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridItemScope
 import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -51,6 +55,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * Standardized Material 3 Expressive spring physics (PixelPlayer-inspired).
@@ -493,5 +498,52 @@ fun Modifier.photoGridDragSelect(
                 findGridIndexAt(change.position.x, y)?.let { applyRange(it) }
             }
         )
+    }
+}
+
+/**
+ * Predictive Back gesture handler with Material 3 Expressive spring physics.
+ * Interactively scales, translates, and rounds corners during Android system back swipes.
+ */
+fun Modifier.predictiveBackGesture(
+    enabled: Boolean = true,
+    onBack: () -> Unit
+): Modifier = composed {
+    val currentOnBack by rememberUpdatedState(onBack)
+    var rawProgress by remember { mutableFloatStateOf(0f) }
+    var swipeEdge by remember { mutableIntStateOf(BackEventCompat.EDGE_LEFT) }
+
+    val progress by animateFloatAsState(
+        targetValue = rawProgress,
+        animationSpec = MotionSpecs.snappyBouncySpring(visibilityThreshold = 0.001f),
+        label = "predictiveBackProgress"
+    )
+
+    PredictiveBackHandler(enabled = enabled) { events ->
+        try {
+            events.collect { backEvent ->
+                rawProgress = backEvent.progress.coerceIn(0f, 1f)
+                swipeEdge = backEvent.swipeEdge
+            }
+            rawProgress = 0f
+            currentOnBack()
+        } catch (_: CancellationException) {
+            rawProgress = 0f
+        }
+    }
+
+    if (progress <= 0.001f) {
+        this
+    } else {
+        val dir = if (swipeEdge == BackEventCompat.EDGE_LEFT) 1f else -1f
+        this.graphicsLayer {
+            val scale = 1f - (progress * 0.10f)
+            scaleX = scale
+            scaleY = scale
+            translationX = dir * (progress * size.width * 0.14f)
+            alpha = 1f - (progress * 0.18f)
+            shape = RoundedCornerShape((progress * 32f).dp)
+            clip = true
+        }
     }
 }

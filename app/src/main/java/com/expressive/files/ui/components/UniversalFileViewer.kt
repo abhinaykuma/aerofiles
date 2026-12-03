@@ -3,7 +3,6 @@ package com.expressive.files.ui.components
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -44,6 +43,7 @@ import androidx.compose.ui.zIndex
 import com.expressive.files.data.ActiveViewer
 import com.expressive.files.data.FileItem
 import com.expressive.files.data.FileOpener
+import com.expressive.files.ui.motion.predictiveBackGesture
 import com.expressive.files.ui.theme.LocalExpressiveCornerRadius
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -74,12 +74,11 @@ fun UniversalFileViewerDialog(
         ActiveViewer.None -> return
     }
 
-    BackHandler(onBack = onDismiss)
-
     Surface(
         modifier = Modifier
             .fillMaxSize()
-            .zIndex(50f),
+            .zIndex(50f)
+            .predictiveBackGesture(onBack = onDismiss),
         color = MaterialTheme.colorScheme.background
     ) {
             if (viewer is ActiveViewer.WordViewer) {

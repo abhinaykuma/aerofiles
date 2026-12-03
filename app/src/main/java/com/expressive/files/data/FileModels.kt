@@ -340,7 +340,6 @@ sealed interface ActiveSheet {
     data class JanitorRuleEditor(val existing: JanitorRule? = null) : ActiveSheet
     data object AppUpdate : ActiveSheet
     data class VaultSetup(val isChanging: Boolean = false) : ActiveSheet
-    data object VaultUnlock : ActiveSheet
     data class ImageStudioTool(val mode: ImageEditMode) : ActiveSheet
     data object PrivacyPolicy : ActiveSheet
 }
@@ -348,8 +347,23 @@ sealed interface ActiveSheet {
 enum class ImageEditMode(val title: String, val subtitle: String) {
     TARGET_KB("Target KB Compressor", "Compress image to an exact target KB size"),
     PIXEL_COMPRESS("Pixel Compressor", "Scale pixel resolution & compression density"),
-    DIMENSION_RESIZE("Dimension Resizer", "Change exact width × height dimensions")
+    DIMENSION_RESIZE("Dimension Resizer", "Change exact width × height dimensions"),
+    CONVERT_FORMAT("Format Converter", "Convert photos between JPG, JPEG, PNG, WEBP & BMP")
 }
+
+@Immutable
+data class BrowserTabState(
+    val id: String,
+    val title: String = "Files",
+    val currentVolumeId: String = "internal",
+    val currentVolumeKind: StorageVolumeKind = StorageVolumeKind.INTERNAL,
+    val currentPath: String = "",
+    val pathBreadcrumbs: List<BreadcrumbItem> = emptyList(),
+    val activeCategoryFilter: FileCategory = FileCategory.ALL,
+    val directoryItems: List<FileItem> = emptyList(),
+    val sortOrder: SortOrder = SortOrder.NAME_ASC,
+    val searchQuery: String = ""
+)
 
 enum class VaultAuthType(val label: String) {
     NONE("Not Set"),
@@ -436,9 +450,12 @@ data class FileManagerUiState(
     val transferState: TransferTaskState? = null,
     val wifiServerRunning: Boolean = false,
     val wifiServerUrl: String = "",
-    val isStorageCardExpanded: Boolean = true,
+    val isStorageCardExpanded: Boolean = false,
     val isVaultUnlocked: Boolean = false,
+    val showVaultUnlock: Boolean = false,
     val vaultSettings: VaultSecuritySettings = VaultSecuritySettings(),
+    val browserTabs: List<BrowserTabState> = emptyList(),
+    val activeBrowserTabIndex: Int = 0,
     val showSettings: Boolean = false,
     val showAutomationOverlay: Boolean = false,
     val showGlobalSearch: Boolean = false,

@@ -146,43 +146,21 @@ fun ToolsScreen(
             }
         }
 
-        // Category 2: Image Edit Studio (Target KB Compressor, Pixel Compressor, Dimension Resizer)
+        // Category 2: Image Edit Studio (Single unified entry for Target KB, Pixel Scale, Dimensions & Format Converter)
         item(key = "cat_image_edit", contentType = "cat_header") {
             ToolsCategoryLabel("Image Edit Studio")
         }
 
-        item(key = "image_edit_tools", contentType = "grid") {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    ToolTile(
-                        title = "Target KB",
-                        subtitle = "Exact KB size",
-                        icon = Icons.Rounded.Compress,
-                        active = false,
-                        corner = corner,
-                        onClick = { onOpenImageTool(ImageEditMode.TARGET_KB) },
-                        modifier = Modifier.weight(1f)
-                    )
-                    ToolTile(
-                        title = "Pixel Scale",
-                        subtitle = "Pixel compressor",
-                        icon = Icons.Rounded.GridOn,
-                        active = false,
-                        corner = corner,
-                        onClick = { onOpenImageTool(ImageEditMode.PIXEL_COMPRESS) },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                ToolTile(
-                    title = "Dimension Resizer",
-                    subtitle = "Change exact Width × Height pixels with optional aspect lock",
-                    icon = Icons.Rounded.AspectRatio,
-                    active = false,
-                    corner = corner,
-                    onClick = { onOpenImageTool(ImageEditMode.DIMENSION_RESIZE) },
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
+        item(key = "image_edit_tools", contentType = "card") {
+            ToolTile(
+                title = "Image Edit",
+                subtitle = "Target KB • Pixel Scale • Dimension Resizer • Format Converter",
+                icon = Icons.Rounded.PhotoLibrary,
+                active = false,
+                corner = corner,
+                onClick = { onOpenImageTool(ImageEditMode.TARGET_KB) },
+                modifier = Modifier.fillMaxWidth()
+            )
         }
 
         // Category 3: File Cleaners & Utilities

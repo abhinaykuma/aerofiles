@@ -1,6 +1,5 @@
 package com.expressive.files.ui.components
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -94,6 +93,7 @@ import com.expressive.files.service.AudioTrackDetails
 import com.expressive.files.service.SyncedLyricLine
 import com.expressive.files.ui.motion.MotionSpecs
 import com.expressive.files.ui.motion.bouncyClick
+import com.expressive.files.ui.motion.predictiveBackGesture
 import com.expressive.files.ui.theme.ExpressiveRadius
 import com.expressive.files.ui.theme.LocalExpressiveCornerRadius
 import java.util.Locale
@@ -274,11 +274,6 @@ fun AudioNowPlayingScreen(
     var showQueueSheet by remember { mutableStateOf(false) }
     var showSyncedLyricsStage by remember(track.path) { mutableStateOf(false) }
 
-    BackHandler {
-        if (showSyncedLyricsStage) showSyncedLyricsStage = false
-        else onCollapse()
-    }
-
     val artworkBounce by animateFloatAsState(
         targetValue = if (audioState.isPlaying) 1f else 0.92f,
         animationSpec = MotionSpecs.bouncyPlaySpring(visibilityThreshold = 0.001f),
@@ -288,7 +283,11 @@ fun AudioNowPlayingScreen(
     Surface(
         modifier = Modifier
             .fillMaxSize()
-            .zIndex(56f),
+            .zIndex(56f)
+            .predictiveBackGesture {
+                if (showSyncedLyricsStage) showSyncedLyricsStage = false
+                else onCollapse()
+            },
         color = MaterialTheme.colorScheme.background,
         contentColor = MaterialTheme.colorScheme.onBackground
     ) {

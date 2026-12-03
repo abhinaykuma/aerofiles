@@ -21,6 +21,12 @@ import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.apache.commons.compress.archivers.sevenz.SevenZArchiveEntry
 import org.apache.commons.compress.archivers.sevenz.SevenZFile
@@ -71,6 +77,13 @@ class RealFileRepository(
 
     // Incremental in-memory PDF/text index: path -> (lastModifiedMillis, extractedLowerText)
     private val contentIndexCache = ConcurrentHashMap<String, Pair<Long, String>>()
+
+    // Warmed file-catalog cache to avoid redundant full MediaStore + 3500-file disk walks per keystroke
+    @Volatile
+    private var cachedSearchCandidates: List<FileItem> = emptyList()
+
+    @Volatile
+    private var cachedCandidatesAtMillis: Long = 0L
 
     @Volatile
     private var pdfBoxInitialized = false
@@ -492,13 +505,53 @@ class RealFileRepository(
      * In-depth Global Search invoked from Overview: scans filenames, folder paths, artist/album metadata,
      * and extracts readable content inside PDF, Word, PowerPoint, Excel, EPUB, lyrics, code, and text files.
      */
-    suspend fun deepGlobalSearch(
-        query: String,
+    suspend fun warmSearchIndex(
         bookmarks: Set<String>,
         colorTags: Map<String, ColorTag>
-    ): List<FileItem> = withContext(Dispatchers.IO) {
-        val needle = query.trim().lowercase()
-        if (needle.isBlank()) return@withContext emptyList()
+    ) = withContext(Dispatchers.IO) {
+        val candidates = collectSearchCandidates(bookmarks, colorTags, forceRefresh = true)
+        val sem = Semaphore(2)
+        val docsToWarm = candidates
+            .asSequence()
+            .filter { !it.isDirectory }
+            .filter { item ->
+                val ext = item.name.substringAfterLast('.', "").lowercase()
+                ext in SEARCHABLE_CONTENT_EXTS && item.sizeBytes <= 8L * 1024L * 1024L
+            }
+            .sortedByDescending { it.modifiedMillis }
+            .take(40)
+            .toList()
+
+        coroutineScope {
+            docsToWarm.map { item ->
+                async {
+                    sem.withPermit {
+                        ensureActive()
+                        val file = File(item.path)
+                        if (file.exists() && file.canRead()) {
+                            val cached = contentIndexCache[file.absolutePath]
+                            if (cached == null || cached.first != file.lastModified()) {
+                                val ext = item.name.substringAfterLast('.', "").lowercase()
+                                val extracted = extractSearchableText(file, ext)
+                                contentIndexCache[file.absolutePath] = file.lastModified() to extracted
+                            }
+                        }
+                    }
+                }
+            }.awaitAll()
+        }
+    }
+
+    private fun collectSearchCandidates(
+        bookmarks: Set<String>,
+        colorTags: Map<String, ColorTag>,
+        forceRefresh: Boolean = false
+    ): List<FileItem> {
+        val now = System.currentTimeMillis()
+        val existing = cachedSearchCandidates
+        if (!forceRefresh && existing.isNotEmpty() && (now - cachedCandidatesAtMillis) < 60_000L) {
+            return existing
+        }
 
         val candidates = LinkedHashMap<String, FileItem>()
         if (hasAnyReadableAccess()) {
@@ -514,10 +567,10 @@ class RealFileRepository(
 
         var walked = 0
         for (dirRoot in scanRoots) {
-            if (!dirRoot.exists() || !dirRoot.canRead() || walked >= 3500) continue
+            if (!dirRoot.exists() || !dirRoot.canRead() || walked >= 2500) continue
             val queue = ArrayDeque<File>()
             queue.add(dirRoot)
-            while (queue.isNotEmpty() && walked < 3500) {
+            while (queue.isNotEmpty() && walked < 2500) {
                 val node = queue.removeFirst()
                 val children = node.listFiles() ?: continue
                 for (child in children) {
@@ -527,42 +580,115 @@ class RealFileRepository(
                         child.absolutePath,
                         fileToItem(child, StorageVolumeKind.INTERNAL, bookmarks, colorTags)
                     )
-                    if (child.isDirectory && !child.name.startsWith(".") && walked < 3500) {
+                    if (child.isDirectory && !child.name.startsWith(".") && walked < 2500) {
                         queue.addLast(child)
                     }
                 }
             }
         }
+        val list = candidates.values.toList()
+        cachedSearchCandidates = list
+        cachedCandidatesAtMillis = System.currentTimeMillis()
+        return list
+    }
 
+    suspend fun deepGlobalSearch(
+        query: String,
+        bookmarks: Set<String>,
+        colorTags: Map<String, ColorTag>
+    ): List<FileItem> = deepGlobalSearchStreaming(
+        query = query,
+        bookmarks = bookmarks,
+        colorTags = colorTags,
+        onPartialResults = {}
+    )
+
+    suspend fun deepGlobalSearchStreaming(
+        query: String,
+        bookmarks: Set<String>,
+        colorTags: Map<String, ColorTag>,
+        onPartialResults: (List<FileItem>) -> Unit
+    ): List<FileItem> = withContext(Dispatchers.IO) {
+        val needle = query.trim().lowercase()
+        if (needle.isBlank()) return@withContext emptyList()
+
+        val candidates = collectSearchCandidates(bookmarks, colorTags)
         val nameMatches = mutableListOf<FileItem>()
-        val contentMatches = mutableListOf<FileItem>()
+        val cachedContentMatches = mutableListOf<FileItem>()
+        val uncachedDocs = mutableListOf<Pair<FileItem, String>>()
 
-        for (item in candidates.values) {
+        // Pass 1 (instant, <20ms): Filename, audio metadata, and already-cached text index
+        for (item in candidates) {
+            ensureActive()
             val inName = item.name.lowercase().contains(needle)
             val inMeta = item.artist?.lowercase()?.contains(needle) == true ||
                 item.album?.lowercase()?.contains(needle) == true
             if (inName || inMeta) {
                 nameMatches += item
-                if (nameMatches.size + contentMatches.size >= 80) break
                 continue
             }
-            if (!item.isDirectory) {
+            if (!item.isDirectory && item.sizeBytes <= 14L * 1024L * 1024L) {
                 val ext = item.name.substringAfterLast('.', "").lowercase()
                 if (ext in SEARCHABLE_CONTENT_EXTS) {
-                    val snippet = findContentSnippet(File(item.path), ext, needle)
-                    if (snippet != null) {
-                        contentMatches += item.copy(matchedSnippet = snippet)
-                        if (nameMatches.size + contentMatches.size >= 80) break
+                    val cached = contentIndexCache[item.path]
+                    if (cached != null && cached.first == item.modifiedMillis) {
+                        val snippet = extractSnippet(cached.second, needle)
+                        if (snippet != null) {
+                            cachedContentMatches += item.copy(matchedSnippet = snippet)
+                        }
+                    } else {
+                        uncachedDocs += (item to ext)
                     }
                 }
             }
         }
 
-        (contentMatches + nameMatches).take(80)
+        val initialResults = (cachedContentMatches + nameMatches).take(80)
+        onPartialResults(initialResults)
+
+        if (initialResults.size >= 40 || uncachedDocs.isEmpty()) {
+            return@withContext initialResults
+        }
+
+        // Pass 2 (bounded parallel IO): scan uncached documents sorted newest-first
+        val streamedContent = java.util.Collections.synchronizedList(mutableListOf<FileItem>())
+        val semaphore = Semaphore(4)
+        val prioritized = uncachedDocs.sortedByDescending { it.first.modifiedMillis }.take(120)
+
+        coroutineScope {
+            prioritized.map { (item, ext) ->
+                async {
+                    semaphore.withPermit {
+                        ensureActive()
+                        if (cachedContentMatches.size + streamedContent.size + nameMatches.size >= 80) return@async
+                        val snippet = findContentSnippet(File(item.path), ext, needle)
+                        if (snippet != null) {
+                            streamedContent.add(item.copy(matchedSnippet = snippet))
+                            val merged = synchronized(streamedContent) {
+                                (cachedContentMatches + streamedContent + nameMatches).take(80)
+                            }
+                            onPartialResults(merged)
+                        }
+                    }
+                }
+            }.awaitAll()
+        }
+
+        synchronized(streamedContent) {
+            (cachedContentMatches + streamedContent + nameMatches).take(80)
+        }
+    }
+
+    private fun extractSnippet(text: String, lowerNeedle: String): String? {
+        val idx = text.lowercase().indexOf(lowerNeedle)
+        if (idx < 0) return null
+        val start = (idx - 32).coerceAtLeast(0)
+        val end = (idx + lowerNeedle.length + 72).coerceAtMost(text.length)
+        return "Match: \"…${text.substring(start, end).replace('\n', ' ').replace(Regex("\\s+"), " ").trim()}…\""
     }
 
     private suspend fun findContentSnippet(file: File, ext: String, lowerNeedle: String): String? {
-        if (!file.exists() || !file.canRead() || file.length() > 30L * 1024L * 1024L) return null
+        if (!file.exists() || !file.canRead() || file.length() > 14L * 1024L * 1024L) return null
         val cached = contentIndexCache[file.absolutePath]
         val text = if (cached != null && cached.first == file.lastModified()) {
             cached.second
@@ -571,12 +697,7 @@ class RealFileRepository(
             contentIndexCache[file.absolutePath] = file.lastModified() to extracted
             extracted
         }
-
-        val idx = text.lowercase().indexOf(lowerNeedle)
-        if (idx < 0) return null
-        val start = (idx - 32).coerceAtLeast(0)
-        val end = (idx + lowerNeedle.length + 72).coerceAtMost(text.length)
-        return "Match: \"…${text.substring(start, end).replace('\n', ' ').replace(Regex("\\s+"), " ").trim()}…\""
+        return extractSnippet(text, lowerNeedle)
     }
 
     private suspend fun extractSearchableText(file: File, ext: String): String {
@@ -587,7 +708,7 @@ class RealFileRepository(
                     PDDocument.load(file).use { doc ->
                         PDFTextStripper().apply {
                             startPage = 1
-                            endPage = doc.numberOfPages.coerceAtMost(35)
+                            endPage = doc.numberOfPages.coerceAtMost(12)
                         }.getText(doc)
                     }
                 }

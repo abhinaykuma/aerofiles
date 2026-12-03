@@ -8,7 +8,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.Settings
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -73,8 +72,10 @@ import com.expressive.files.ui.components.FileActionSheets
 import com.expressive.files.ui.components.FloatingSelectionPill
 import com.expressive.files.ui.components.TransferProgressAndConflictOverlay
 import com.expressive.files.ui.components.UniversalFileViewerDialog
+import com.expressive.files.ui.components.VaultUnlockFullScreen
 import com.expressive.files.ui.motion.MotionSpecs
 import com.expressive.files.ui.motion.bouncyClick
+import com.expressive.files.ui.motion.predictiveBackGesture
 import com.expressive.files.ui.screens.AutomationScreen
 import com.expressive.files.ui.screens.BrowseScreen
 import com.expressive.files.ui.screens.GlobalSearchOverlay
@@ -280,8 +281,10 @@ fun FyloExpressiveApp(
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                viewModel.refreshAll()
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> viewModel.refreshAll(force = false)
+                Lifecycle.Event.ON_STOP -> viewModel.lockVault(silent = true)
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -305,13 +308,6 @@ fun FyloExpressiveApp(
         }
     }
 
-    BackHandler(
-        enabled = state.isSelectionMode ||
-            (state.currentDestination == AppDestination.BROWSE && state.pathBreadcrumbs.size > 1)
-    ) {
-        if (state.isSelectionMode) viewModel.clearSelection() else viewModel.navigateUp()
-    }
-
     val destinations = listOf(
         ExpressiveNavDestination(AppDestination.HOME, AppDestination.HOME.label, Icons.Rounded.Home, Icons.Outlined.Home),
         ExpressiveNavDestination(AppDestination.BROWSE, AppDestination.BROWSE.label, Icons.Rounded.Folder, Icons.Outlined.Folder),
@@ -324,7 +320,16 @@ fun FyloExpressiveApp(
         dynamicColor = state.appearance.dynamicColor,
         cornerRadiusDp = state.appearance.cornerRadiusDp
     ) {
-        Box(modifier = Modifier.fillMaxSize()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .predictiveBackGesture(
+                    enabled = state.isSelectionMode ||
+                        (state.currentDestination == AppDestination.BROWSE && state.pathBreadcrumbs.size > 1)
+                ) {
+                    if (state.isSelectionMode) viewModel.clearSelection() else viewModel.navigateUp()
+                }
+        ) {
             Scaffold(
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             containerColor = MaterialTheme.colorScheme.background,
@@ -478,7 +483,10 @@ fun FyloExpressiveApp(
                             onPasteClipboard = viewModel::pasteClipboard,
                             onUnlockVault = promptBiometricVault,
                             onPlayAudioQueue = viewModel::playAudioQueue,
-                            onShuffleAudioQueue = viewModel::shuffleAudioQueue
+                            onShuffleAudioQueue = viewModel::shuffleAudioQueue,
+                            onAddTab = viewModel::addBrowserTab,
+                            onSelectTab = viewModel::selectBrowserTab,
+                            onCloseTab = viewModel::closeBrowserTab
                         )
 
                         AppDestination.TOOLS -> ToolsScreen(
@@ -645,6 +653,19 @@ fun FyloExpressiveApp(
                     },
                     onSelectQueueIndex = viewModel::jumpAudioQueueIndex,
                     onRemoveQueueIndex = viewModel::removeAudioQueueIndex
+                )
+            }
+
+            AnimatedVisibility(
+                visible = state.showVaultUnlock,
+                enter = MotionSpecs.ExpressivePlayerEnter,
+                exit = MotionSpecs.ExpressivePlayerExit
+            ) {
+                VaultUnlockFullScreen(
+                    settings = state.vaultSettings,
+                    onVerifyCredential = viewModel::verifyAndUnlockVault,
+                    onTriggerBiometric = launchVaultBiometricPrompt,
+                    onCancel = viewModel::closeVaultUnlock
                 )
             }
 

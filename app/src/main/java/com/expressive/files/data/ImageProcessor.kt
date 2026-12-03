@@ -19,9 +19,11 @@ import java.io.File
 import java.io.FileOutputStream
 
 enum class ImageOutputFormat(val ext: String) {
-    PNG("png"),
     JPG("jpg"),
+    JPEG("jpeg"),
+    PNG("png"),
     WEBP("webp"),
+    BMP("bmp"),
     ICO("ico")
 }
 
@@ -122,17 +124,19 @@ object ImageProcessor {
 
             if (outputFormat == ImageOutputFormat.ICO) {
                 writeIcoFile(working, outFile)
+            } else if (outputFormat == ImageOutputFormat.BMP) {
+                FileOutputStream(outFile).use { fos -> fos.write(encodeBmpBytes(working)) }
             } else {
                 val compressFmt = when (outputFormat) {
                     ImageOutputFormat.PNG -> Bitmap.CompressFormat.PNG
-                    ImageOutputFormat.JPG -> Bitmap.CompressFormat.JPEG
+                    ImageOutputFormat.JPG, ImageOutputFormat.JPEG -> Bitmap.CompressFormat.JPEG
                     ImageOutputFormat.WEBP -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                         Bitmap.CompressFormat.WEBP_LOSSY
                     } else {
                         @Suppress("DEPRECATION")
                         Bitmap.CompressFormat.WEBP
                     }
-                    ImageOutputFormat.ICO -> Bitmap.CompressFormat.PNG
+                    ImageOutputFormat.ICO, ImageOutputFormat.BMP -> Bitmap.CompressFormat.PNG
                 }
                 FileOutputStream(outFile).use { fos ->
                     working.compress(compressFmt, 92, fos)
@@ -253,7 +257,8 @@ object ImageProcessor {
             }
 
             val finalBytes = bestBytes ?: encodeBitmap(working, fmt, 80)
-            val outFile = writeOutputImage(context, "${baseName}_${targetKb}kb", fmtExt(fmt), finalBytes)
+            val chosenExt = if (outputFormat == ImageOutputFormat.JPEG) "jpeg" else fmtExt(fmt)
+            val outFile = writeOutputImage(context, "${baseName}_${targetKb}kb", chosenExt, finalBytes)
             CompressedImageResult(
                 outputFile = outFile,
                 originalBytes = originalBytes,
@@ -284,8 +289,7 @@ object ImageProcessor {
             } else {
                 Bitmap.createScaledBitmap(original, targetW, targetH, true).also { original.recycle() }
             }
-            val fmt = resolveCompressFormat(outputFormat)
-            val encoded = encodeBitmap(scaled, fmt, quality.coerceIn(10, 100))
+            val encoded = encodeForFormat(scaled, outputFormat, quality.coerceIn(10, 100))
             val outFile = writeOutputImage(context, "${baseName}_${scalePercent}pct", outputFormat.ext, encoded)
             CompressedImageResult(
                 outputFile = outFile,
@@ -314,8 +318,7 @@ object ImageProcessor {
             val safeH = targetHeight.coerceIn(16, 8192)
             val resized = Bitmap.createScaledBitmap(original, safeW, safeH, true)
             if (resized != original) original.recycle()
-            val fmt = resolveCompressFormat(outputFormat)
-            val encoded = encodeBitmap(resized, fmt, quality.coerceIn(10, 100))
+            val encoded = encodeForFormat(resized, outputFormat, quality.coerceIn(10, 100))
             val outFile = writeOutputImage(context, "${baseName}_${safeW}x${safeH}", outputFormat.ext, encoded)
             CompressedImageResult(
                 outputFile = outFile,
@@ -323,6 +326,32 @@ object ImageProcessor {
                 outputBytes = outFile.length(),
                 width = safeW,
                 height = safeH
+            )
+        }
+    }
+
+    suspend fun convertPhotoFormat(
+        context: Context,
+        sourceUriOrPath: String,
+        outputFormat: ImageOutputFormat,
+        quality: Int = 94
+    ): Result<CompressedImageResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val (rawBytes, baseName) = readSourceBytesAndName(context, sourceUriOrPath)
+            val originalBytes = rawBytes.size.toLong()
+            val original = decodeOrientedBitmap(rawBytes)
+                ?: throw IllegalStateException("Unable to decode image")
+            val encoded = encodeForFormat(original, outputFormat, quality.coerceIn(15, 100))
+            val outFile = writeOutputImage(context, "${baseName}_converted", outputFormat.ext, encoded)
+            val w = original.width
+            val h = original.height
+            original.recycle()
+            CompressedImageResult(
+                outputFile = outFile,
+                originalBytes = originalBytes,
+                outputBytes = outFile.length(),
+                width = w,
+                height = h
             )
         }
     }
@@ -362,16 +391,87 @@ object ImageProcessor {
         return rotated
     }
 
+    private fun encodeForFormat(bitmap: Bitmap, fmt: ImageOutputFormat, quality: Int): ByteArray = when (fmt) {
+        ImageOutputFormat.BMP -> encodeBmpBytes(bitmap)
+        ImageOutputFormat.ICO -> encodeIcoBytes(bitmap)
+        else -> encodeBitmap(bitmap, resolveCompressFormat(fmt), quality)
+    }
+
+    private fun encodeIcoBytes(bitmap: Bitmap): ByteArray {
+        val iconBmp = Bitmap.createScaledBitmap(bitmap, 256, 256, true)
+        val pngBytes = encodeBitmap(iconBmp, Bitmap.CompressFormat.PNG, 100)
+        if (iconBmp != bitmap) iconBmp.recycle()
+        return ByteArrayOutputStream().use { fos ->
+            val header = ByteArray(22)
+            header[2] = 1
+            header[4] = 1
+            header[6] = 0
+            header[7] = 0
+            header[10] = 1
+            header[12] = 32
+            val size = pngBytes.size
+            header[14] = (size and 0xFF).toByte()
+            header[15] = ((size shr 8) and 0xFF).toByte()
+            header[16] = ((size shr 16) and 0xFF).toByte()
+            header[17] = ((size shr 24) and 0xFF).toByte()
+            header[18] = 22
+            fos.write(header)
+            fos.write(pngBytes)
+            fos.toByteArray()
+        }
+    }
+
+    private fun encodeBmpBytes(bitmap: Bitmap): ByteArray {
+        val w = bitmap.width
+        val h = bitmap.height
+        val rowBytes = ((w * 3 + 3) / 4) * 4
+        val imageSize = rowBytes * h
+        val fileSize = 54 + imageSize
+        val pixels = IntArray(w * h)
+        bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+        val out = ByteArray(fileSize)
+        out[0] = 'B'.code.toByte()
+        out[1] = 'M'.code.toByte()
+        writeLeInt(out, 2, fileSize)
+        writeLeInt(out, 10, 54)
+        writeLeInt(out, 14, 40)
+        writeLeInt(out, 18, w)
+        writeLeInt(out, 22, h)
+        out[26] = 1
+        out[28] = 24
+        writeLeInt(out, 34, imageSize)
+        var offset = 54
+        for (y in h - 1 downTo 0) {
+            val rowStart = y * w
+            for (x in 0 until w) {
+                val px = pixels[rowStart + x]
+                out[offset++] = (px and 0xFF).toByte()         // B
+                out[offset++] = ((px ushr 8) and 0xFF).toByte() // G
+                out[offset++] = ((px ushr 16) and 0xFF).toByte()// R
+            }
+            val pad = rowBytes - w * 3
+            repeat(pad) { out[offset++] = 0 }
+        }
+        return out
+    }
+
+    private fun writeLeInt(dst: ByteArray, pos: Int, v: Int) {
+        dst[pos] = (v and 0xFF).toByte()
+        dst[pos + 1] = ((v ushr 8) and 0xFF).toByte()
+        dst[pos + 2] = ((v ushr 16) and 0xFF).toByte()
+        dst[pos + 3] = ((v ushr 24) and 0xFF).toByte()
+    }
+
     private fun resolveCompressFormat(fmt: ImageOutputFormat): Bitmap.CompressFormat = when (fmt) {
         ImageOutputFormat.PNG -> Bitmap.CompressFormat.PNG
-        ImageOutputFormat.JPG -> Bitmap.CompressFormat.JPEG
+        ImageOutputFormat.JPG, ImageOutputFormat.JPEG -> Bitmap.CompressFormat.JPEG
         ImageOutputFormat.WEBP -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             Bitmap.CompressFormat.WEBP_LOSSY
         } else {
             @Suppress("DEPRECATION")
             Bitmap.CompressFormat.WEBP
         }
-        ImageOutputFormat.ICO -> Bitmap.CompressFormat.PNG
+        ImageOutputFormat.ICO, ImageOutputFormat.BMP -> Bitmap.CompressFormat.PNG
     }
 
     private fun resolveLossyFormat(fmt: ImageOutputFormat): Bitmap.CompressFormat =

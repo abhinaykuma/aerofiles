@@ -1,6 +1,5 @@
 package com.expressive.files.ui.screens
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -47,6 +46,7 @@ import com.expressive.files.ui.components.BouncyButton
 import com.expressive.files.ui.components.BouncyIconButton
 import com.expressive.files.ui.components.BouncySwitch
 import com.expressive.files.ui.motion.bouncyClick
+import com.expressive.files.ui.motion.predictiveBackGesture
 import com.expressive.files.ui.theme.LocalExpressiveCornerRadius
 
 /**
@@ -63,12 +63,12 @@ fun AutomationScreen(
     modifier: Modifier = Modifier
 ) {
     val corner = LocalExpressiveCornerRadius.current
-    BackHandler(onBack = onBack)
 
     Surface(
         modifier = modifier
             .fillMaxSize()
-            .zIndex(46f),
+            .zIndex(46f)
+            .predictiveBackGesture(onBack = onBack),
         color = MaterialTheme.colorScheme.background
     ) {
         LazyColumn(

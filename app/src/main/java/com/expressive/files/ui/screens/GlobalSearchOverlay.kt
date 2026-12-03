@@ -1,6 +1,5 @@
 package com.expressive.files.ui.screens
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,6 +43,7 @@ import com.expressive.files.data.FileManagerUiState
 import com.expressive.files.ui.components.BouncyIconButton
 import com.expressive.files.ui.components.FileThumbnailBox
 import com.expressive.files.ui.motion.bouncyClick
+import com.expressive.files.ui.motion.predictiveBackGesture
 import com.expressive.files.ui.theme.LocalExpressiveCornerRadius
 
 /**
@@ -59,12 +59,12 @@ fun GlobalSearchOverlay(
     onOpenDetails: (FileItem) -> Unit
 ) {
     val corner = LocalExpressiveCornerRadius.current
-    BackHandler(onBack = onClose)
 
     Surface(
         modifier = Modifier
             .fillMaxSize()
-            .zIndex(45f),
+            .zIndex(45f)
+            .predictiveBackGesture(onBack = onClose),
         color = MaterialTheme.colorScheme.background
     ) {
         Column(

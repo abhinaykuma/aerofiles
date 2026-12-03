@@ -13,10 +13,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -24,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Backspace
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Face
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Grid3x3
@@ -36,6 +40,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -47,6 +52,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -56,9 +62,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.expressive.files.data.VaultAuthType
 import com.expressive.files.data.VaultSecuritySettings
 import com.expressive.files.ui.motion.bouncyClick
+import com.expressive.files.ui.motion.predictiveBackGesture
 import kotlin.math.hypot
 
 @Composable
@@ -452,7 +461,7 @@ fun VaultSetupSheetContent(
 }
 
 @Composable
-fun VaultUnlockSheetContent(
+fun VaultUnlockFullScreen(
     settings: VaultSecuritySettings,
     onVerifyCredential: (String) -> Boolean,
     onTriggerBiometric: () -> Unit,
@@ -463,165 +472,249 @@ fun VaultUnlockSheetContent(
     var passwordVisible by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
-    Column(
+    val canvasBg = Color(0xFF07090F)
+    val padSurface = Color(0xFF141824)
+    val accentBlue = MaterialTheme.colorScheme.primary
+    val textPrimary = Color(0xFFF3F6FC)
+    val textMuted = Color(0xFF9BA4B5)
+
+    Surface(
+        color = canvasBg,
+        contentColor = textPrimary,
         modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
+            .fillMaxSize()
+            .zIndex(58f)
+            .predictiveBackGesture(onBack = onCancel)
     ) {
-        Box(
+        Column(
             modifier = Modifier
-                .size(52.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(MaterialTheme.colorScheme.tertiaryContainer),
-            contentAlignment = Alignment.Center
+                .fillMaxSize()
+                .systemBarsPadding()
+                .imePadding()
+                .padding(horizontal = 24.dp, vertical = 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceBetween
         ) {
-            Icon(
-                imageVector = Icons.Rounded.Lock,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onTertiaryContainer,
-                modifier = Modifier.size(26.dp)
-            )
-        }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = padSurface,
+                    contentColor = textPrimary,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .bouncyClick(pressedScale = 0.9f, onClick = onCancel)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Close Vault Unlock")
+                    }
+                }
+            }
 
-        Text("Unlock Private Vault", style = MaterialTheme.typography.titleLarge)
-        Text(
-            text = "Enter your ${settings.lockType.label}",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(64.dp)
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(padSurface),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Lock,
+                        contentDescription = null,
+                        tint = accentBlue,
+                        modifier = Modifier.size(30.dp)
+                    )
+                }
 
-        when (settings.lockType) {
-            VaultAuthType.PIN -> {
-                VaultPinDotsRow(length = enteredPin.length)
-                VaultPinPad(
-                    onDigit = { d ->
-                        errorMessage = null
-                        if (enteredPin.length < 8) {
-                            enteredPin += d
-                            if (enteredPin.length >= 4 && onVerifyCredential(enteredPin)) {
+                Text(
+                    text = "Private Vault",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = textPrimary
+                )
+                Text(
+                    text = "Enter your ${settings.lockType.label} to unlock",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = textMuted
+                )
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                when (settings.lockType) {
+                    VaultAuthType.PIN -> {
+                        VaultPinDotsRow(length = enteredPin.length, darkCanvas = true)
+                        Spacer(modifier = Modifier.height(8.dp))
+                        VaultPinPad(
+                            darkLarge = true,
+                            onDigit = { d ->
+                                errorMessage = null
+                                if (enteredPin.length < 8) {
+                                    enteredPin += d
+                                    if (enteredPin.length >= 4 && onVerifyCredential(enteredPin)) {
+                                        enteredPin = ""
+                                    }
+                                }
+                            },
+                            onBackspace = {
+                                errorMessage = null
+                                if (enteredPin.isNotEmpty()) enteredPin = enteredPin.dropLast(1)
+                            },
+                            onClear = {
+                                errorMessage = null
                                 enteredPin = ""
                             }
-                        }
-                    },
-                    onBackspace = {
-                        errorMessage = null
-                        if (enteredPin.isNotEmpty()) enteredPin = enteredPin.dropLast(1)
-                    },
-                    onClear = {
-                        errorMessage = null
-                        enteredPin = ""
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        BouncyButton(
+                            onClick = {
+                                if (!onVerifyCredential(enteredPin)) {
+                                    errorMessage = "Incorrect PIN"
+                                    enteredPin = ""
+                                }
+                            },
+                            enabled = enteredPin.length >= 4,
+                            text = "Unlock Vault",
+                            modifier = Modifier.fillMaxWidth()
+                        )
                     }
-                )
-                BouncyButton(
-                    onClick = {
-                        if (!onVerifyCredential(enteredPin)) {
-                            errorMessage = "Incorrect PIN"
-                            enteredPin = ""
-                        }
-                    },
-                    enabled = enteredPin.length >= 4,
-                    text = "Unlock",
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
 
-            VaultAuthType.PASSWORD -> {
-                OutlinedTextField(
-                    value = enteredPassword,
-                    onValueChange = {
-                        enteredPassword = it
-                        errorMessage = null
-                    },
-                    label = { Text("Vault password") },
-                    visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                    trailingIcon = {
-                        IconButton(onClick = { passwordVisible = !passwordVisible }) {
-                            Icon(
-                                imageVector = if (passwordVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                contentDescription = "Toggle password"
-                            )
-                        }
-                    },
-                    singleLine = true,
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                BouncyButton(
-                    onClick = {
-                        if (!onVerifyCredential(enteredPassword)) {
-                            errorMessage = "Incorrect password"
-                        }
-                    },
-                    enabled = enteredPassword.isNotBlank(),
-                    text = "Unlock Vault",
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-
-            VaultAuthType.PATTERN -> {
-                VaultPatternGrid(
-                    onPatternComplete = { seq ->
-                        val ok = onVerifyCredential(seq.joinToString(","))
-                        if (!ok) errorMessage = "Incorrect pattern. Try again."
+                    VaultAuthType.PASSWORD -> {
+                        OutlinedTextField(
+                            value = enteredPassword,
+                            onValueChange = {
+                                enteredPassword = it
+                                errorMessage = null
+                            },
+                            label = { Text("Vault password", color = textMuted) },
+                            visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                            trailingIcon = {
+                                IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                                    Icon(
+                                        imageVector = if (passwordVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                        contentDescription = "Toggle password",
+                                        tint = textMuted
+                                    )
+                                }
+                            },
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = textPrimary,
+                                unfocusedTextColor = textPrimary,
+                                focusedBorderColor = accentBlue,
+                                unfocusedBorderColor = Color(0xFF2B3245),
+                                focusedContainerColor = padSurface,
+                                unfocusedContainerColor = padSurface
+                            ),
+                            singleLine = true,
+                            shape = RoundedCornerShape(18.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        BouncyButton(
+                            onClick = {
+                                if (!onVerifyCredential(enteredPassword)) {
+                                    errorMessage = "Incorrect password"
+                                }
+                            },
+                            enabled = enteredPassword.isNotBlank(),
+                            text = "Unlock Vault",
+                            modifier = Modifier.fillMaxWidth()
+                        )
                     }
-                )
+
+                    VaultAuthType.PATTERN -> {
+                        VaultPatternGrid(
+                            darkCanvas = true,
+                            onPatternComplete = { seq ->
+                                val ok = onVerifyCredential(seq.joinToString(","))
+                                if (!ok) errorMessage = "Incorrect pattern. Try again."
+                            }
+                        )
+                    }
+
+                    VaultAuthType.NONE -> Unit
+                }
+
+                errorMessage?.let { msg ->
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
             }
 
-            VaultAuthType.NONE -> Unit
-        }
-
-        errorMessage?.let { msg ->
-            Text(
-                text = msg,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.error
-            )
-        }
-
-        if (settings.useFingerprint || settings.useFaceLock) {
-            val bioText = when {
-                settings.useFingerprint && settings.useFaceLock -> "Use Fingerprint / Face Lock"
-                settings.useFingerprint -> "Use Fingerprint"
-                else -> "Use Face Lock"
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                if (settings.useFingerprint || settings.useFaceLock) {
+                    val bioText = when {
+                        settings.useFingerprint && settings.useFaceLock -> "Use Fingerprint / Face Lock"
+                        settings.useFingerprint -> "Use Fingerprint"
+                        else -> "Use Face Lock"
+                    }
+                    BouncyButton(
+                        onClick = onTriggerBiometric,
+                        leadingIcon = if (settings.useFingerprint) Icons.Rounded.Fingerprint else Icons.Rounded.Face,
+                        text = bioText,
+                        containerColor = padSurface,
+                        contentColor = textPrimary,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             }
-            BouncyButton(
-                onClick = onTriggerBiometric,
-                leadingIcon = if (settings.useFingerprint) Icons.Rounded.Fingerprint else Icons.Rounded.Face,
-                text = bioText,
-                containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                modifier = Modifier.fillMaxWidth()
-            )
         }
-
-        BouncyButton(
-            onClick = onCancel,
-            text = "Cancel",
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            contentColor = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.fillMaxWidth()
-        )
     }
 }
 
 @Composable
-private fun VaultPinDotsRow(length: Int) {
+fun VaultUnlockSheetContent(
+    settings: VaultSecuritySettings,
+    onVerifyCredential: (String) -> Boolean,
+    onTriggerBiometric: () -> Unit,
+    onCancel: () -> Unit
+) {
+    VaultUnlockFullScreen(
+        settings = settings,
+        onVerifyCredential = onVerifyCredential,
+        onTriggerBiometric = onTriggerBiometric,
+        onCancel = onCancel
+    )
+}
+
+@Composable
+private fun VaultPinDotsRow(length: Int, darkCanvas: Boolean = false) {
     Row(
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.padding(vertical = 4.dp)
+        modifier = Modifier.padding(vertical = 6.dp)
     ) {
         val slots = length.coerceAtLeast(4).coerceAtMost(8)
         for (i in 0 until slots) {
             val filled = i < length
             Box(
                 modifier = Modifier
-                    .size(14.dp)
+                    .size(if (darkCanvas) 16.dp else 14.dp)
                     .clip(CircleShape)
-                    .background(if (filled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest)
-                    .border(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = if (filled) 1f else 0.35f), CircleShape)
+                    .background(
+                        if (filled) MaterialTheme.colorScheme.primary
+                        else if (darkCanvas) Color(0xFF1A2030)
+                        else MaterialTheme.colorScheme.surfaceContainerHighest
+                    )
+                    .border(
+                        1.8.dp,
+                        MaterialTheme.colorScheme.primary.copy(alpha = if (filled) 1f else 0.45f),
+                        CircleShape
+                    )
             )
         }
     }
@@ -629,6 +722,7 @@ private fun VaultPinDotsRow(length: Int) {
 
 @Composable
 private fun VaultPinPad(
+    darkLarge: Boolean = false,
     onDigit: (String) -> Unit,
     onBackspace: () -> Unit,
     onClear: () -> Unit
@@ -639,23 +733,31 @@ private fun VaultPinPad(
         listOf("7", "8", "9"),
         listOf("CLR", "0", "DEL")
     )
+    val btnColor = if (darkLarge) Color(0xFF141926) else MaterialTheme.colorScheme.surfaceContainerHigh
+    val actionColor = if (darkLarge) Color(0xFF1D2436) else MaterialTheme.colorScheme.surfaceContainerHighest
+    val contentCol = if (darkLarge) Color(0xFFF3F6FC) else MaterialTheme.colorScheme.onSurface
+    val btnWidth = if (darkLarge) 92.dp else 76.dp
+    val btnHeight = if (darkLarge) 72.dp else 52.dp
+    val rowGap = if (darkLarge) 14.dp else 10.dp
+
     Column(
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(if (darkLarge) 12.dp else 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier.fillMaxWidth()
     ) {
         rows.forEach { row ->
             Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(rowGap),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 row.forEach { key ->
+                    val isUtility = key == "CLR" || key == "DEL"
                     Surface(
                         shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        color = if (isUtility) actionColor else btnColor,
+                        contentColor = contentCol,
                         modifier = Modifier
-                            .size(width = 76.dp, height = 52.dp)
+                            .size(width = btnWidth, height = btnHeight)
                             .clip(CircleShape)
                             .bouncyClick(pressedScale = 0.88f) {
                                 when (key) {
@@ -667,9 +769,21 @@ private fun VaultPinPad(
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             when (key) {
-                                "CLR" -> Text("Clear", style = MaterialTheme.typography.labelMedium)
-                                "DEL" -> Icon(Icons.AutoMirrored.Rounded.Backspace, contentDescription = "Backspace", modifier = Modifier.size(20.dp))
-                                else -> Text(key, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                                "CLR" -> Text(
+                                    "Clear",
+                                    style = if (darkLarge) MaterialTheme.typography.titleSmall else MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                "DEL" -> Icon(
+                                    Icons.AutoMirrored.Rounded.Backspace,
+                                    contentDescription = "Backspace",
+                                    modifier = Modifier.size(if (darkLarge) 24.dp else 20.dp)
+                                )
+                                else -> Text(
+                                    key,
+                                    fontSize = if (darkLarge) 26.sp else 18.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
                             }
                         }
                     }
@@ -681,6 +795,7 @@ private fun VaultPinPad(
 
 @Composable
 private fun VaultPatternGrid(
+    darkCanvas: Boolean = false,
     onPatternComplete: (List<Int>) -> Unit
 ) {
     val haptic = LocalHapticFeedback.current
@@ -688,15 +803,15 @@ private fun VaultPatternGrid(
     var dragPos by remember { mutableStateOf<Offset?>(null) }
 
     val primaryColor = MaterialTheme.colorScheme.primary
-    val trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
+    val trackColor = if (darkCanvas) Color(0xFF283044) else MaterialTheme.colorScheme.surfaceContainerHighest
     val activeDotFill = MaterialTheme.colorScheme.primaryContainer
 
     Box(
         modifier = Modifier
-            .fillMaxWidth(0.74f)
+            .fillMaxWidth(if (darkCanvas) 0.84f else 0.74f)
             .aspectRatio(1f)
-            .clip(RoundedCornerShape(20.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+            .clip(RoundedCornerShape(24.dp))
+            .background(if (darkCanvas) Color(0xFF141926) else MaterialTheme.colorScheme.surfaceContainerLow)
             .pointerInput(Unit) {
                 val centers = Array(9) { idx ->
                     val col = idx % 3

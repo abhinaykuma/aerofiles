@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Transform
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -81,7 +82,7 @@ fun ImageStudioToolSheetContent(
     val scope = rememberCoroutineScope()
 
     var activeMode by remember(initialMode) { mutableStateOf(initialMode) }
-    var selectedSource by remember { mutableStateOf(recentImages.firstOrNull()?.path) }
+    var selectedSource by remember { mutableStateOf<String?>(null) }
     var sourceInfo by remember { mutableStateOf<ImageSourceInfo?>(null) }
     var isProcessing by remember { mutableStateOf(false) }
     var resultInfo by remember { mutableStateOf<CompressedImageResult?>(null) }
@@ -98,6 +99,9 @@ fun ImageStudioToolSheetContent(
     var widthText by remember { mutableStateOf("1080") }
     var heightText by remember { mutableStateOf("1080") }
     var lockAspect by remember { mutableStateOf(true) }
+
+    // Mode 4: Format Converter state
+    var convertQuality by remember { mutableFloatStateOf(94f) }
 
     val imagePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
@@ -130,7 +134,7 @@ fun ImageStudioToolSheetContent(
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
-        // Switch between the 3 Image Edit modes
+        // Mode Switcher
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(ImageEditMode.entries, key = { it.name }) { mode ->
                 BouncyFilterChip(
@@ -138,117 +142,147 @@ fun ImageStudioToolSheetContent(
                     onClick = {
                         activeMode = mode
                         resultInfo = null
+                        if (mode == ImageEditMode.TARGET_KB &&
+                            outputFormat !in listOf(ImageOutputFormat.JPG, ImageOutputFormat.JPEG, ImageOutputFormat.WEBP)
+                        ) {
+                            outputFormat = ImageOutputFormat.JPG
+                        }
                     },
                     label = when (mode) {
                         ImageEditMode.TARGET_KB -> "Target KB"
                         ImageEditMode.PIXEL_COMPRESS -> "Pixel Scale"
                         ImageEditMode.DIMENSION_RESIZE -> "Dimensions"
+                        ImageEditMode.CONVERT_FORMAT -> "Convert Format"
                     },
                     leadingIcon = when (mode) {
                         ImageEditMode.TARGET_KB -> Icons.Rounded.Compress
                         ImageEditMode.PIXEL_COMPRESS -> Icons.Rounded.GridOn
                         ImageEditMode.DIMENSION_RESIZE -> Icons.Rounded.AspectRatio
+                        ImageEditMode.CONVERT_FORMAT -> Icons.Rounded.Transform
                     }
                 )
             }
         }
 
-        // Source Image Picker + Recent Thumbnails
-        BouncyButton(
-            onClick = { imagePicker.launch("image/*") },
-            leadingIcon = Icons.Rounded.PhotoLibrary,
-            text = if (selectedSource == null) "Pick Image from Device" else "Pick Different Image",
-            containerColor = MaterialTheme.colorScheme.secondaryContainer,
-            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+        // Section 1: Source Image (no auto image suggestion by default)
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
             modifier = Modifier.fillMaxWidth()
-        )
-
-        if (recentImages.isNotEmpty()) {
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(vertical = 2.dp)
-            ) {
-                items(recentImages.take(10), key = { "pick_img_${it.path}" }) { img ->
-                    val isSel = selectedSource == img.path
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "1. Source Photo",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                BouncyButton(
+                    onClick = { imagePicker.launch("image/*") },
+                    leadingIcon = Icons.Rounded.PhotoLibrary,
+                    text = if (selectedSource == null) "Pick Image from Device" else "Choose Different Photo",
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                sourceInfo?.let { info ->
                     Surface(
                         shape = RoundedCornerShape(14.dp),
                         color = MaterialTheme.colorScheme.surfaceContainer,
-                        modifier = Modifier
-                            .then(
-                                if (isSel) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(14.dp))
-                                else Modifier
-                            )
-                            .bouncyClick(pressedScale = 0.92f) {
-                                selectedSource = img.path
-                                resultInfo = null
-                            }
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Box(modifier = Modifier.padding(4.dp)) {
-                            FileThumbnailBox(file = img, size = 54.dp, decodeSizePx = 128)
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = info.displayName,
+                                style = MaterialTheme.typography.titleSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${info.width} × ${info.height} px • ${formatFileSize(info.sizeBytes)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }
             }
         }
 
-        sourceInfo?.let { info ->
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = info.displayName,
-                        style = MaterialTheme.typography.titleSmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "Original: ${info.width} × ${info.height} px • ${formatFileSize(info.sizeBytes)}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
+        // Section 2: Output Format
+        val availableFormats = if (activeMode == ImageEditMode.TARGET_KB) {
+            listOf(ImageOutputFormat.JPG, ImageOutputFormat.JPEG, ImageOutputFormat.WEBP)
+        } else {
+            listOf(
+                ImageOutputFormat.JPG,
+                ImageOutputFormat.JPEG,
+                ImageOutputFormat.PNG,
+                ImageOutputFormat.WEBP,
+                ImageOutputFormat.BMP
+            )
         }
-
-        // Format Chips
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf(ImageOutputFormat.JPG, ImageOutputFormat.WEBP, ImageOutputFormat.PNG).forEach { fmt ->
-                if (activeMode == ImageEditMode.TARGET_KB && fmt == ImageOutputFormat.PNG) return@forEach
-                BouncyFilterChip(
-                    selected = outputFormat == fmt,
-                    onClick = { outputFormat = fmt },
-                    label = fmt.ext.uppercase()
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "2. Output Format",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary
                 )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    availableFormats.forEach { fmt ->
+                        BouncyFilterChip(
+                            selected = outputFormat == fmt,
+                            onClick = { outputFormat = fmt },
+                            label = fmt.ext.uppercase()
+                        )
+                    }
+                }
             }
         }
 
         when (activeMode) {
             ImageEditMode.TARGET_KB -> {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    listOf(25, 50, 100, 200, 500).forEach { preset ->
-                        BouncyFilterChip(
-                            selected = targetKbText == preset.toString(),
-                            onClick = { targetKbText = preset.toString() },
-                            label = "$preset KB"
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = "3. Target File Size",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf(25, 50, 100, 200, 500).forEach { preset ->
+                                BouncyFilterChip(
+                                    selected = targetKbText == preset.toString(),
+                                    onClick = { targetKbText = preset.toString() },
+                                    label = "$preset KB"
+                                )
+                            }
+                        }
+                        OutlinedTextField(
+                            value = targetKbText,
+                            onValueChange = { raw -> targetKbText = raw.filter { it.isDigit() }.take(6) },
+                            label = { Text("Exact target size (KB)") },
+                            suffix = { Text("KB") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.fillMaxWidth()
                         )
                     }
                 }
-                OutlinedTextField(
-                    value = targetKbText,
-                    onValueChange = { raw -> targetKbText = raw.filter { it.isDigit() }.take(6) },
-                    label = { Text("Exact target size (KB)") },
-                    suffix = { Text("KB") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth()
-                )
                 BouncyButton(
                     onClick = {
                         val src = selectedSource ?: return@BouncyButton
@@ -413,6 +447,63 @@ fun ImageStudioToolSheetContent(
                     },
                     enabled = selectedSource != null && !isProcessing,
                     text = if (isProcessing) "Resizing…" else "Resize to ${wVal} × ${hVal} px",
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            ImageEditMode.CONVERT_FORMAT -> {
+                val supportsQuality = outputFormat in listOf(
+                    ImageOutputFormat.JPG,
+                    ImageOutputFormat.JPEG,
+                    ImageOutputFormat.WEBP
+                )
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "3. Conversion Settings",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        if (supportsQuality) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("Output Quality", style = MaterialTheme.typography.titleSmall)
+                                Text("${convertQuality.toInt()}%", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                            }
+                            Slider(
+                                value = convertQuality,
+                                onValueChange = { convertQuality = it },
+                                valueRange = 30f..100f
+                            )
+                        } else {
+                            Text(
+                                text = "Lossless ${outputFormat.ext.uppercase()} conversion preserves full pixel detail.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+                BouncyButton(
+                    onClick = {
+                        val src = selectedSource ?: return@BouncyButton
+                        isProcessing = true
+                        scope.launch {
+                            ImageProcessor.convertPhotoFormat(
+                                context = context,
+                                sourceUriOrPath = src,
+                                outputFormat = outputFormat,
+                                quality = convertQuality.toInt()
+                            ).onSuccess { res -> resultInfo = res }
+                                .onFailure { onStatusMessage("Format conversion failed: ${it.message}") }
+                            isProcessing = false
+                        }
+                    },
+                    enabled = selectedSource != null && !isProcessing,
+                    text = if (isProcessing) "Converting…" else "Convert Photo to ${outputFormat.ext.uppercase()}",
                     modifier = Modifier.fillMaxWidth()
                 )
             }

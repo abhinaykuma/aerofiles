@@ -39,6 +39,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.automirrored.rounded.ViewList
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -97,6 +98,22 @@ import com.expressive.files.ui.motion.photoGridDragSelect
 import com.expressive.files.ui.motion.photoListDragSelect
 import com.expressive.files.ui.theme.LocalExpressiveCornerRadius
 
+private val FILES_BROWSER_CATEGORIES = listOf(
+    FileCategory.ALL,
+    FileCategory.IMAGES,
+    FileCategory.VIDEOS,
+    FileCategory.AUDIO,
+    FileCategory.DOCUMENTS,
+    FileCategory.PDFS,
+    FileCategory.WORD,
+    FileCategory.PPT,
+    FileCategory.EXCEL,
+    FileCategory.EBOOKS,
+    FileCategory.APKS,
+    FileCategory.ARCHIVES,
+    FileCategory.DOWNLOADS
+)
+
 @Composable
 fun BrowseScreen(
     state: FileManagerUiState,
@@ -120,6 +137,9 @@ fun BrowseScreen(
     onUnlockVault: () -> Unit,
     onPlayAudioQueue: (List<FileItem>, Int) -> Unit,
     onShuffleAudioQueue: (List<FileItem>) -> Unit,
+    onAddTab: () -> Unit = {},
+    onSelectTab: (Int) -> Unit = {},
+    onCloseTab: (Int) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val corner = LocalExpressiveCornerRadius.current
@@ -249,44 +269,131 @@ fun BrowseScreen(
             )
         }
 
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(8.dp))
 
-        // Volumes row (only real mounted volumes)
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            items(state.volumes, key = { it.id }) { vol ->
-                BouncyFilterChip(
-                    selected = state.currentVolumeId == vol.id,
-                    onClick = { onSelectVolume(vol) },
-                    label = vol.label
-                )
+        // Multi-Tab Strip (Copy/Cut in one tab, switch tab, Paste in another)
+        if (state.browserTabs.isNotEmpty()) {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                itemsIndexed(state.browserTabs, key = { _, tab -> tab.id }) { idx, tab ->
+                    val isActive = idx == state.activeBrowserTabIndex
+                    Surface(
+                        shape = CircleShape,
+                        color = if (isActive) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerLow
+                        },
+                        contentColor = if (isActive) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .bouncyClick(pressedScale = 0.94f) { onSelectTab(idx) }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(
+                                start = 14.dp,
+                                end = if (state.browserTabs.size > 1) 8.dp else 14.dp,
+                                top = 7.dp,
+                                bottom = 7.dp
+                            ),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = tab.title,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (state.browserTabs.size > 1) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (isActive) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.14f)
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainerHighest
+                                    },
+                                    modifier = Modifier
+                                        .size(20.dp)
+                                        .clip(CircleShape)
+                                        .bouncyClick(pressedScale = 0.85f) { onCloseTab(idx) }
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            Icons.Rounded.Close,
+                                            contentDescription = "Close tab",
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                item(key = "add_browser_tab") {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .bouncyClick(pressedScale = 0.92f, onClick = onAddTab)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(Icons.Rounded.Add, contentDescription = "New tab", modifier = Modifier.size(16.dp))
+                            Text("Tab", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
             }
         }
 
-        // Category + Color Tag chips
+        // Physical volumes switcher only when external storage (SD/USB) is mounted — no Private Vault or Recycle Bin suggestions at top
+        val switchableVolumes = remember(state.volumes) {
+            state.volumes.filter {
+                it.kind == StorageVolumeKind.INTERNAL || it.kind == StorageVolumeKind.REMOVABLE
+            }
+        }
+        if (switchableVolumes.size > 1) {
+            Spacer(modifier = Modifier.height(8.dp))
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(switchableVolumes, key = { it.id }) { vol ->
+                    BouncyFilterChip(
+                        selected = state.currentVolumeId == vol.id,
+                        onClick = { onSelectVolume(vol) },
+                        label = vol.label
+                    )
+                }
+            }
+        }
+
+        // Focused category chips: All, Images, Videos, Audio, Documents, PDFs, Word, PPT, Excel, Ebooks, APKs, Archives, Downloads
         if (state.currentVolumeKind == StorageVolumeKind.INTERNAL && state.searchQuery.isBlank()) {
             Spacer(modifier = Modifier.height(8.dp))
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(FileCategory.entries, key = { it.name }) { category ->
+                items(FILES_BROWSER_CATEGORIES, key = { it.name }) { category ->
                     BouncyFilterChip(
                         selected = state.activeCategoryFilter == category,
                         onClick = { onSelectCategoryFilter(category) },
                         label = category.label
-                    )
-                }
-                items(ColorTag.entries, key = { "tag_${it.name}" }) { tag ->
-                    BouncyFilterChip(
-                        selected = state.activeColorTagFilter == tag,
-                        onClick = {
-                            onSelectColorTagFilter(if (state.activeColorTagFilter == tag) null else tag)
-                        },
-                        label = tag.label,
-                        dotColor = Color(tag.colorHex)
                     )
                 }
             }

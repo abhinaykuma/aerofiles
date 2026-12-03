@@ -313,13 +313,6 @@ fun FileActionSheets(
                     onCancel = onDismiss
                 )
 
-                is ActiveSheet.VaultUnlock -> VaultUnlockSheetContent(
-                    settings = vaultSettings,
-                    onVerifyCredential = onVerifyVaultCredential,
-                    onTriggerBiometric = onTriggerVaultBiometric,
-                    onCancel = onDismiss
-                )
-
                 is ActiveSheet.ImageStudioTool -> ImageStudioToolSheetContent(
                     initialMode = activeSheet.mode,
                     recentImages = recentImages,

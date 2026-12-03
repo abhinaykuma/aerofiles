@@ -1,6 +1,5 @@
 package com.expressive.files.ui.screens
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -60,6 +59,7 @@ import com.expressive.files.ui.components.BouncyIconButton
 import com.expressive.files.ui.components.BouncySwitch
 import com.expressive.files.ui.motion.MotionSpecs
 import com.expressive.files.ui.motion.bouncyClick
+import com.expressive.files.ui.motion.predictiveBackGesture
 import com.expressive.files.ui.theme.LocalExpressiveCornerRadius
 import com.expressive.files.ui.theme.ThemeMode
 
@@ -90,12 +90,11 @@ fun SettingsScreen(
     val corner = LocalExpressiveCornerRadius.current
     var messagingExpanded by remember { mutableStateOf(false) }
 
-    BackHandler(onBack = onBack)
-
     Surface(
         modifier = modifier
             .fillMaxSize()
-            .zIndex(44f),
+            .zIndex(44f)
+            .predictiveBackGesture(onBack = onBack),
         color = MaterialTheme.colorScheme.background
     ) {
         LazyColumn(

@@ -15,6 +15,7 @@ import com.expressive.files.data.ApkToolsRepository
 import com.expressive.files.data.AppDestination
 import com.expressive.files.data.AppUpdateUiState
 import com.expressive.files.data.BreadcrumbItem
+import com.expressive.files.data.BrowserTabState
 import com.expressive.files.data.BurstPhotoGroup
 import com.expressive.files.data.CategoryBucket
 import com.expressive.files.data.CategoryUiState
@@ -71,6 +72,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     private var listJob: Job? = null
     private var globalSearchJob: Job? = null
+    private var lastFullRefreshAtMillis: Long = 0L
     private var wifiServer: WifiTransferServer? = null
     private var unregisterMediaObserver: (() -> Unit)? = null
 
@@ -117,12 +119,23 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     private fun createInitialState(): FileManagerUiState {
         val internalRoot = Environment.getExternalStorageDirectory().absolutePath
         val downloadsPath = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).absolutePath
+        val crumbs = buildBreadcrumbs(internalRoot, internalRoot)
+        val firstTab = BrowserTabState(
+            id = "tab_1",
+            title = "Internal",
+            currentVolumeId = "internal",
+            currentVolumeKind = StorageVolumeKind.INTERNAL,
+            currentPath = internalRoot,
+            pathBreadcrumbs = crumbs
+        )
         return FileManagerUiState(
             hasAllFilesAccess = repository.hasAllFilesAccess(),
             hasMediaAccess = repository.hasAnyReadableAccess(),
             currentPath = internalRoot,
-            pathBreadcrumbs = buildBreadcrumbs(internalRoot, internalRoot),
-            secondaryPath = downloadsPath
+            pathBreadcrumbs = crumbs,
+            secondaryPath = downloadsPath,
+            browserTabs = listOf(firstTab),
+            activeBrowserTabIndex = 0
         )
     }
 
@@ -191,7 +204,15 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    fun refreshAll() {
+    fun refreshAll() = refreshAll(force = true)
+
+    fun refreshAll(force: Boolean) {
+        val now = System.currentTimeMillis()
+        if (!force && lastFullRefreshAtMillis > 0L && (now - lastFullRefreshAtMillis) < 3000L) {
+            return
+        }
+        lastFullRefreshAtMillis = now
+
         val allAccess = repository.hasAllFilesAccess()
         val mediaAccess = repository.hasAnyReadableAccess()
         val shizukuRunning = shizukuBridge.isShizukuRunning()
@@ -226,11 +247,28 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             )
             reloadCurrentList()
             if (_uiState.value.isDualPane) reloadSecondaryPane()
+            viewModelScope.launch {
+                val latest = _uiState.value
+                repository.warmSearchIndex(latest.bookmarks, latest.colorTags)
+            }
         }
     }
 
     fun selectDestination(destination: AppDestination) {
-        _uiState.update { it.copy(currentDestination = destination, selectedPaths = emptySet()) }
+        val leavingVault = destination != AppDestination.BROWSE &&
+            (_uiState.value.isVaultUnlocked || _uiState.value.currentVolumeKind == StorageVolumeKind.VAULT)
+        _uiState.update { s ->
+            val lockedState = if (leavingVault) {
+                s.copy(
+                    isVaultUnlocked = false,
+                    showVaultUnlock = false,
+                    directoryItems = if (s.currentVolumeKind == StorageVolumeKind.VAULT) emptyList() else s.directoryItems
+                )
+            } else {
+                s
+            }
+            lockedState.copy(currentDestination = destination, selectedPaths = emptySet())
+        }
         if (destination == AppDestination.BROWSE) reloadCurrentList()
     }
 
@@ -239,6 +277,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             requireBiometricUnlock()
             return
         }
+        val leavingVault = volume.kind != StorageVolumeKind.VAULT && _uiState.value.isVaultUnlocked
         _uiState.update {
             it.copy(
                 currentDestination = AppDestination.BROWSE,
@@ -249,8 +288,10 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 activeCategoryFilter = FileCategory.ALL,
                 activeColorTagFilter = null,
                 searchQuery = "",
-                selectedPaths = emptySet()
-            )
+                selectedPaths = emptySet(),
+                isVaultUnlocked = if (leavingVault) false else it.isVaultUnlocked,
+                showVaultUnlock = false
+            ).syncActiveTab()
         }
         reloadCurrentList()
     }
@@ -296,11 +337,155 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 selectedPaths = emptySet(),
                 categoryStates = updatedCategoryStates,
                 directoryItems = if (category != FileCategory.ALL) cachedSorted else state.directoryItems,
-                isLoading = category != FileCategory.ALL && cachedRaw == null
-            )
+                isLoading = category != FileCategory.ALL && cachedRaw == null,
+                isVaultUnlocked = if (jumpToBrowser && state.currentVolumeKind == StorageVolumeKind.INTERNAL) {
+                    false
+                } else {
+                    state.isVaultUnlocked && state.currentVolumeKind == StorageVolumeKind.VAULT
+                }
+            ).syncActiveTab()
         }
 
         reloadCurrentList(silent = cachedRaw != null)
+    }
+
+    fun addBrowserTab() {
+        val internalRoot = Environment.getExternalStorageDirectory().absolutePath
+        val crumbs = buildBreadcrumbs(internalRoot, internalRoot)
+        _uiState.update { state ->
+            val synced = state.syncActiveTab()
+            val newIndex = synced.browserTabs.size
+            val newTab = BrowserTabState(
+                id = "tab_${System.currentTimeMillis()}_${newIndex + 1}",
+                title = "Internal",
+                currentVolumeId = "internal",
+                currentVolumeKind = StorageVolumeKind.INTERNAL,
+                currentPath = internalRoot,
+                pathBreadcrumbs = crumbs
+            )
+            synced.copy(
+                browserTabs = synced.browserTabs + newTab,
+                activeBrowserTabIndex = newIndex,
+                currentVolumeId = newTab.currentVolumeId,
+                currentVolumeKind = newTab.currentVolumeKind,
+                currentPath = newTab.currentPath,
+                pathBreadcrumbs = newTab.pathBreadcrumbs,
+                activeCategoryFilter = newTab.activeCategoryFilter,
+                sortOrder = newTab.sortOrder,
+                searchQuery = "",
+                activeColorTagFilter = null,
+                selectedPaths = emptySet(),
+                directoryItems = emptyList(),
+                isVaultUnlocked = false,
+                showVaultUnlock = false
+            )
+        }
+        reloadCurrentList()
+    }
+
+    fun selectBrowserTab(index: Int) {
+        val current = _uiState.value
+        if (index == current.activeBrowserTabIndex || index !in current.browserTabs.indices) return
+        _uiState.update { state ->
+            val synced = state.syncActiveTab()
+            val target = synced.browserTabs[index]
+            val leavingVault = synced.currentVolumeKind == StorageVolumeKind.VAULT &&
+                target.currentVolumeKind != StorageVolumeKind.VAULT
+            synced.copy(
+                activeBrowserTabIndex = index,
+                currentVolumeId = target.currentVolumeId,
+                currentVolumeKind = target.currentVolumeKind,
+                currentPath = target.currentPath,
+                pathBreadcrumbs = target.pathBreadcrumbs,
+                activeCategoryFilter = target.activeCategoryFilter,
+                sortOrder = target.sortOrder,
+                searchQuery = target.searchQuery,
+                activeColorTagFilter = null,
+                selectedPaths = emptySet(),
+                directoryItems = if (target.currentVolumeKind == StorageVolumeKind.VAULT && !synced.isVaultUnlocked) {
+                    emptyList()
+                } else {
+                    target.directoryItems
+                },
+                isVaultUnlocked = if (leavingVault || target.currentVolumeKind == StorageVolumeKind.VAULT) {
+                    false
+                } else {
+                    synced.isVaultUnlocked
+                },
+                showVaultUnlock = false
+            )
+        }
+        reloadCurrentList(silent = true)
+    }
+
+    fun closeBrowserTab(index: Int) {
+        val current = _uiState.value
+        if (current.browserTabs.size <= 1 || index !in current.browserTabs.indices) return
+        var needsReload = false
+        _uiState.update { state ->
+            val synced = state.syncActiveTab()
+            val updatedTabs = synced.browserTabs.toMutableList().apply { removeAt(index) }
+            val nextIdx = when {
+                index == synced.activeBrowserTabIndex -> {
+                    needsReload = true
+                    index.coerceAtMost(updatedTabs.lastIndex)
+                }
+                index < synced.activeBrowserTabIndex -> synced.activeBrowserTabIndex - 1
+                else -> synced.activeBrowserTabIndex
+            }.coerceIn(0, updatedTabs.lastIndex)
+
+            val activeTab = updatedTabs[nextIdx]
+            synced.copy(
+                browserTabs = updatedTabs,
+                activeBrowserTabIndex = nextIdx,
+                currentVolumeId = activeTab.currentVolumeId,
+                currentVolumeKind = activeTab.currentVolumeKind,
+                currentPath = activeTab.currentPath,
+                pathBreadcrumbs = activeTab.pathBreadcrumbs,
+                activeCategoryFilter = activeTab.activeCategoryFilter,
+                sortOrder = activeTab.sortOrder,
+                searchQuery = activeTab.searchQuery,
+                selectedPaths = emptySet(),
+                directoryItems = if (index == state.activeBrowserTabIndex) activeTab.directoryItems else state.directoryItems,
+                isVaultUnlocked = if (activeTab.currentVolumeKind == StorageVolumeKind.VAULT) {
+                    false
+                } else {
+                    synced.isVaultUnlocked && state.currentVolumeKind == StorageVolumeKind.VAULT
+                },
+                showVaultUnlock = false
+            )
+        }
+        if (needsReload) reloadCurrentList(silent = true)
+    }
+
+    private fun FileManagerUiState.syncActiveTab(
+        itemsOverride: List<FileItem>? = null
+    ): FileManagerUiState {
+        if (browserTabs.isEmpty() || activeBrowserTabIndex !in browserTabs.indices) return this
+        val resolvedItems = itemsOverride ?: directoryItems
+        val tabTitle = when {
+            currentVolumeKind == StorageVolumeKind.VAULT -> "Private Vault"
+            activeCategoryFilter != FileCategory.ALL -> activeCategoryFilter.label
+            else -> pathBreadcrumbs.lastOrNull()?.label ?: currentPath.substringAfterLast('/').ifBlank { "Files" }
+        }
+        val safeItems = if (currentVolumeKind == StorageVolumeKind.VAULT && !isVaultUnlocked) {
+            emptyList()
+        } else {
+            resolvedItems
+        }
+        val updatedTab = browserTabs[activeBrowserTabIndex].copy(
+            title = tabTitle,
+            currentVolumeId = currentVolumeId,
+            currentVolumeKind = currentVolumeKind,
+            currentPath = currentPath,
+            pathBreadcrumbs = pathBreadcrumbs,
+            activeCategoryFilter = activeCategoryFilter,
+            directoryItems = safeItems,
+            sortOrder = sortOrder,
+            searchQuery = searchQuery
+        )
+        val newTabs = browserTabs.toMutableList().apply { set(activeBrowserTabIndex, updatedTab) }
+        return copy(browserTabs = newTabs)
     }
 
     fun setColorTagFilter(tag: ColorTag?) {
@@ -324,7 +509,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                     activeColorTagFilter = null,
                     searchQuery = "",
                     selectedPaths = emptySet()
-                )
+                ).syncActiveTab()
             }
             reloadCurrentList()
         } else {
@@ -419,7 +604,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 pathBreadcrumbs = buildBreadcrumbs(targetPath, volRoot),
                 activeCategoryFilter = FileCategory.ALL,
                 selectedPaths = emptySet()
-            )
+            ).syncActiveTab()
         }
         reloadCurrentList()
     }
@@ -432,7 +617,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun updateSearchQuery(query: String) {
-        _uiState.update { it.copy(searchQuery = query) }
+        _uiState.update { it.copy(searchQuery = query).syncActiveTab() }
         reloadCurrentList()
     }
 
@@ -442,7 +627,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun setSortOrder(order: SortOrder) {
-        _uiState.update { it.copy(sortOrder = order, activeSheet = ActiveSheet.None) }
+        _uiState.update { it.copy(sortOrder = order, activeSheet = ActiveSheet.None).syncActiveTab() }
         reloadCurrentList()
     }
 
@@ -786,7 +971,11 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun openVaultUnlock() {
-        _uiState.update { it.copy(activeSheet = ActiveSheet.VaultUnlock) }
+        _uiState.update { it.copy(showVaultUnlock = true, activeSheet = ActiveSheet.None) }
+    }
+
+    fun closeVaultUnlock() {
+        _uiState.update { it.copy(showVaultUnlock = false) }
     }
 
     fun saveVaultConfiguration(
@@ -825,11 +1014,8 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         _uiState.update {
             it.copy(
                 isVaultUnlocked = true,
-                activeSheet = if (it.activeSheet is ActiveSheet.VaultUnlock || it.activeSheet is ActiveSheet.VaultSetup) {
-                    ActiveSheet.None
-                } else {
-                    it.activeSheet
-                },
+                showVaultUnlock = false,
+                activeSheet = if (it.activeSheet is ActiveSheet.VaultSetup) ActiveSheet.None else it.activeSheet,
                 currentDestination = AppDestination.BROWSE,
                 currentVolumeId = vaultVol?.id ?: "vault",
                 currentVolumeKind = StorageVolumeKind.VAULT,
@@ -837,15 +1023,29 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 pathBreadcrumbs = listOf(BreadcrumbItem(vaultPath, "Private Vault")),
                 activeCategoryFilter = FileCategory.ALL,
                 statusBanner = "Private Vault unlocked"
-            )
+            ).syncActiveTab()
         }
         reloadCurrentList()
     }
 
-    fun lockVault() {
-        _uiState.update { it.copy(isVaultUnlocked = false, statusBanner = "Private Vault locked") }
-        if (_uiState.value.currentVolumeKind == StorageVolumeKind.VAULT) {
-            _uiState.update { it.copy(directoryItems = emptyList()) }
+    fun lockVault() = lockVault(silent = false)
+
+    fun lockVault(silent: Boolean) {
+        val wasUnlockedOrInVault = _uiState.value.isVaultUnlocked ||
+            _uiState.value.showVaultUnlock ||
+            _uiState.value.currentVolumeKind == StorageVolumeKind.VAULT
+        if (!wasUnlockedOrInVault) return
+        _uiState.update { s ->
+            val sanitizedTabs = s.browserTabs.map { tab ->
+                if (tab.currentVolumeKind == StorageVolumeKind.VAULT) tab.copy(directoryItems = emptyList()) else tab
+            }
+            s.copy(
+                isVaultUnlocked = false,
+                showVaultUnlock = false,
+                directoryItems = if (s.currentVolumeKind == StorageVolumeKind.VAULT) emptyList() else s.directoryItems,
+                browserTabs = sanitizedTabs,
+                statusBanner = if (silent) s.statusBanner else "Private Vault locked"
+            )
         }
     }
 
@@ -916,18 +1116,21 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun openPathInBrowser(targetPath: String) {
         val vol = _uiState.value.volumes.firstOrNull { targetPath.startsWith(it.rootPath) }
+        val volKind = vol?.kind ?: StorageVolumeKind.INTERNAL
         val volRoot = vol?.rootPath ?: Environment.getExternalStorageDirectory().absolutePath
         val resolved = if (File(targetPath).isDirectory) targetPath else (File(targetPath).parent ?: volRoot)
         _uiState.update {
             it.copy(
                 currentDestination = AppDestination.BROWSE,
                 currentVolumeId = vol?.id ?: "internal",
-                currentVolumeKind = vol?.kind ?: StorageVolumeKind.INTERNAL,
+                currentVolumeKind = volKind,
                 currentPath = resolved,
                 pathBreadcrumbs = buildBreadcrumbs(resolved, volRoot),
                 activeCategoryFilter = FileCategory.ALL,
-                selectedPaths = emptySet()
-            )
+                selectedPaths = emptySet(),
+                isVaultUnlocked = if (volKind != StorageVolumeKind.VAULT) false else it.isVaultUnlocked,
+                showVaultUnlock = false
+            ).syncActiveTab()
         }
         reloadCurrentList()
     }
@@ -1264,13 +1467,18 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             return
         }
         globalSearchJob = viewModelScope.launch {
-            delay(220L)
+            delay(120L)
             _uiState.update { it.copy(isGlobalSearching = true) }
             val current = _uiState.value
-            val results = repository.deepGlobalSearch(
+            val results = repository.deepGlobalSearchStreaming(
                 query = query,
                 bookmarks = current.bookmarks,
-                colorTags = current.colorTags
+                colorTags = current.colorTags,
+                onPartialResults = { partial ->
+                    if (_uiState.value.globalSearchQuery == query) {
+                        _uiState.update { it.copy(globalSearchResults = partial) }
+                    }
+                }
             )
             if (_uiState.value.globalSearchQuery == query) {
                 _uiState.update { it.copy(globalSearchResults = results, isGlobalSearching = false) }
@@ -1531,7 +1739,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                         categoryStates = updatedCategoryStates,
                         isLoading = false,
                         isSearchingPdfContent = false
-                    )
+                    ).syncActiveTab(itemsOverride = filteredByTag)
                 } else {
                     current.copy(categoryStates = updatedCategoryStates)
                 }
