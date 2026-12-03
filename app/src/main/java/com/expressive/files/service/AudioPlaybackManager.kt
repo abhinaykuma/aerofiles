@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Environment
 import android.util.LruCache
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
@@ -43,6 +44,12 @@ data class AudioPaletteColors(
 )
 
 @Immutable
+data class SyncedLyricLine(
+    val timeMs: Long,
+    val text: String
+)
+
+@Immutable
 data class AudioTrackDetails(
     val path: String = "",
     val title: String = "",
@@ -51,6 +58,7 @@ data class AudioTrackDetails(
     val bitrateKbps: String = "",
     val sampleRateHz: String = "",
     val lyrics: String? = null,
+    val syncedLyrics: List<SyncedLyricLine> = emptyList(),
     val artwork: Bitmap? = null,
     val palette: AudioPaletteColors = AudioPaletteColors()
 )
@@ -396,7 +404,7 @@ class AudioPlaybackManager(
             runCatching { mmr.release() }
         }
 
-        val lyrics = findLyricsForFile(File(track.path))
+        val (plainLyrics, syncedLines) = extractLyricsForAudio(File(track.path), title, artist)
         val palette = bitmap?.let { extractTonalPalette(it) } ?: AudioPaletteColors()
 
         return AudioTrackDetails(
@@ -406,7 +414,8 @@ class AudioPlaybackManager(
             album = album?.takeIf { it.isNotBlank() } ?: track.parentPath.substringAfterLast('/').ifBlank { "Music" },
             bitrateKbps = bitrateKbps,
             sampleRateHz = sampleRateHz,
-            lyrics = lyrics,
+            lyrics = plainLyrics,
+            syncedLyrics = syncedLines,
             artwork = bitmap,
             palette = palette
         )
@@ -457,20 +466,93 @@ class AudioPlaybackManager(
         )
     }
 
-    private fun findLyricsForFile(audioFile: File): String? {
-        if (!audioFile.exists()) return null
-        val lrcFile = File(audioFile.parentFile, "${audioFile.nameWithoutExtension}.lrc")
-        if (lrcFile.exists() && lrcFile.canRead()) {
-            val raw = runCatching { lrcFile.readText() }.getOrNull()
-            if (!raw.isNullOrBlank()) {
-                val cleaned = raw.lines()
-                    .map { it.replace(Regex("\\[\\d{1,2}:\\d{2}(?:\\.\\d{1,3})?\\]"), "").trim() }
-                    .filter { it.isNotBlank() && !it.startsWith("[") }
-                    .joinToString("\n")
-                if (cleaned.isNotBlank()) return cleaned
+    private fun extractLyricsForAudio(
+        audioFile: File,
+        title: String,
+        artist: String?
+    ): Pair<String?, List<SyncedLyricLine>> {
+        val candidateNames = buildList {
+            add("${audioFile.nameWithoutExtension}.lrc")
+            if (title.isNotBlank()) {
+                add("$title.lrc")
+                if (!artist.isNullOrBlank()) {
+                    add("$artist - $title.lrc")
+                    add("${artist}_$title.lrc")
+                }
+            }
+        }.distinctBy { it.lowercase() }
+
+        val root = Environment.getExternalStorageDirectory()
+        val searchDirs = buildList {
+            audioFile.parentFile?.let { add(it) }
+            add(File(root, "Lyrics"))
+            add(File(root, "Music/Lyrics"))
+            add(File(root, "Music"))
+            add(File(root, "Download"))
+            add(File(root, "Downloads"))
+        }.distinctBy { it.absolutePath }
+
+        var lrcRaw: String? = null
+        for (dir in searchDirs) {
+            if (!dir.exists() || !dir.isDirectory) continue
+            for (cand in candidateNames) {
+                val direct = File(dir, cand)
+                if (direct.exists() && direct.canRead()) {
+                    lrcRaw = runCatching { direct.readText() }.getOrNull()
+                    if (!lrcRaw.isNullOrBlank()) break
+                }
+            }
+            if (!lrcRaw.isNullOrBlank()) break
+            val matchedInDir = dir.listFiles()?.firstOrNull { f ->
+                f.isFile && f.extension.equals("lrc", ignoreCase = true) &&
+                    candidateNames.any { it.equals(f.name, ignoreCase = true) }
+            }
+            if (matchedInDir != null && matchedInDir.canRead()) {
+                lrcRaw = runCatching { matchedInDir.readText() }.getOrNull()
+                if (!lrcRaw.isNullOrBlank()) break
             }
         }
-        return extractEmbeddedId3Lyrics(audioFile)
+
+        val rawText = lrcRaw ?: if (audioFile.exists()) extractEmbeddedId3Lyrics(audioFile) else null
+        if (rawText.isNullOrBlank()) return null to emptyList()
+
+        val lrcRegex = Regex("\\[(\\d{1,2}):(\\d{2})(?:\\.(\\d{1,3}))?\\]")
+        val synced = mutableListOf<SyncedLyricLine>()
+        val plainLines = mutableListOf<String>()
+
+        rawText.lines().forEach { line ->
+            val matches = lrcRegex.findAll(line).toList()
+            val cleanText = line.replace(lrcRegex, "").trim()
+            if (matches.isNotEmpty()) {
+                if (cleanText.isNotBlank()) {
+                    plainLines += cleanText
+                    matches.forEach { m ->
+                        val min = m.groupValues[1].toLongOrNull() ?: 0L
+                        val sec = m.groupValues[2].toLongOrNull() ?: 0L
+                        val fracRaw = m.groupValues[3]
+                        val msPart = when (fracRaw.length) {
+                            0 -> 0L
+                            1 -> (fracRaw.toLongOrNull() ?: 0L) * 100L
+                            2 -> (fracRaw.toLongOrNull() ?: 0L) * 10L
+                            else -> (fracRaw.take(3).toLongOrNull() ?: 0L)
+                        }
+                        synced += SyncedLyricLine(
+                            timeMs = (min * 60_000L) + (sec * 1_000L) + msPart,
+                            text = cleanText
+                        )
+                    }
+                }
+            } else {
+                val trimmed = line.trim()
+                if (trimmed.isNotBlank() && !trimmed.startsWith("[")) {
+                    plainLines += trimmed
+                }
+            }
+        }
+
+        val sortedSynced = synced.sortedBy { it.timeMs }
+        val plain = plainLines.joinToString("\n").ifBlank { rawText.trim().takeIf { it.isNotBlank() } }
+        return plain to sortedSynced
     }
 
     private fun extractEmbeddedId3Lyrics(file: File): String? = runCatching {

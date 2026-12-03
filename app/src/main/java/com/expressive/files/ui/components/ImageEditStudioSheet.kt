@@ -1,0 +1,515 @@
+package com.expressive.files.ui.components
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AspectRatio
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Compress
+import androidx.compose.material.icons.rounded.GridOn
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.LinkOff
+import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.expressive.files.data.CompressedImageResult
+import com.expressive.files.data.FileCategory
+import com.expressive.files.data.FileItem
+import com.expressive.files.data.FileOpener
+import com.expressive.files.data.ImageEditMode
+import com.expressive.files.data.ImageOutputFormat
+import com.expressive.files.data.ImageProcessor
+import com.expressive.files.data.ImageSourceInfo
+import com.expressive.files.data.StorageVolumeKind
+import com.expressive.files.data.formatFileSize
+import com.expressive.files.ui.motion.bouncyClick
+import kotlinx.coroutines.launch
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ImageStudioToolSheetContent(
+    initialMode: ImageEditMode,
+    recentImages: List<FileItem>,
+    onDone: (String) -> Unit,
+    onStatusMessage: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var activeMode by remember(initialMode) { mutableStateOf(initialMode) }
+    var selectedSource by remember { mutableStateOf(recentImages.firstOrNull()?.path) }
+    var sourceInfo by remember { mutableStateOf<ImageSourceInfo?>(null) }
+    var isProcessing by remember { mutableStateOf(false) }
+    var resultInfo by remember { mutableStateOf<CompressedImageResult?>(null) }
+    var outputFormat by remember { mutableStateOf(ImageOutputFormat.JPG) }
+
+    // Mode 1: Target KB Compressor state
+    var targetKbText by remember { mutableStateOf("150") }
+
+    // Mode 2: Pixel Compressor state
+    var pixelScalePct by remember { mutableFloatStateOf(60f) }
+    var pixelQuality by remember { mutableFloatStateOf(80f) }
+
+    // Mode 3: Dimension Resizer state
+    var widthText by remember { mutableStateOf("1080") }
+    var heightText by remember { mutableStateOf("1080") }
+    var lockAspect by remember { mutableStateOf(true) }
+
+    val imagePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            selectedSource = uri.toString()
+            resultInfo = null
+        }
+    }
+
+    LaunchedEffect(selectedSource) {
+        val src = selectedSource ?: return@LaunchedEffect
+        ImageProcessor.inspectImageSource(context, src).onSuccess { info ->
+            sourceInfo = info
+            widthText = info.width.toString()
+            heightText = info.height.toString()
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text(text = activeMode.title, style = MaterialTheme.typography.titleLarge)
+        Text(
+            text = activeMode.subtitle,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
+        // Switch between the 3 Image Edit modes
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(ImageEditMode.entries, key = { it.name }) { mode ->
+                BouncyFilterChip(
+                    selected = activeMode == mode,
+                    onClick = {
+                        activeMode = mode
+                        resultInfo = null
+                    },
+                    label = when (mode) {
+                        ImageEditMode.TARGET_KB -> "Target KB"
+                        ImageEditMode.PIXEL_COMPRESS -> "Pixel Scale"
+                        ImageEditMode.DIMENSION_RESIZE -> "Dimensions"
+                    },
+                    leadingIcon = when (mode) {
+                        ImageEditMode.TARGET_KB -> Icons.Rounded.Compress
+                        ImageEditMode.PIXEL_COMPRESS -> Icons.Rounded.GridOn
+                        ImageEditMode.DIMENSION_RESIZE -> Icons.Rounded.AspectRatio
+                    }
+                )
+            }
+        }
+
+        // Source Image Picker + Recent Thumbnails
+        BouncyButton(
+            onClick = { imagePicker.launch("image/*") },
+            leadingIcon = Icons.Rounded.PhotoLibrary,
+            text = if (selectedSource == null) "Pick Image from Device" else "Pick Different Image",
+            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        if (recentImages.isNotEmpty()) {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(vertical = 2.dp)
+            ) {
+                items(recentImages.take(10), key = { "pick_img_${it.path}" }) { img ->
+                    val isSel = selectedSource == img.path
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        modifier = Modifier
+                            .then(
+                                if (isSel) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(14.dp))
+                                else Modifier
+                            )
+                            .bouncyClick(pressedScale = 0.92f) {
+                                selectedSource = img.path
+                                resultInfo = null
+                            }
+                    ) {
+                        Box(modifier = Modifier.padding(4.dp)) {
+                            FileThumbnailBox(file = img, size = 54.dp, decodeSizePx = 128)
+                        }
+                    }
+                }
+            }
+        }
+
+        sourceInfo?.let { info ->
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = info.displayName,
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "Original: ${info.width} × ${info.height} px • ${formatFileSize(info.sizeBytes)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        // Format Chips
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(ImageOutputFormat.JPG, ImageOutputFormat.WEBP, ImageOutputFormat.PNG).forEach { fmt ->
+                if (activeMode == ImageEditMode.TARGET_KB && fmt == ImageOutputFormat.PNG) return@forEach
+                BouncyFilterChip(
+                    selected = outputFormat == fmt,
+                    onClick = { outputFormat = fmt },
+                    label = fmt.ext.uppercase()
+                )
+            }
+        }
+
+        when (activeMode) {
+            ImageEditMode.TARGET_KB -> {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(25, 50, 100, 200, 500).forEach { preset ->
+                        BouncyFilterChip(
+                            selected = targetKbText == preset.toString(),
+                            onClick = { targetKbText = preset.toString() },
+                            label = "$preset KB"
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = targetKbText,
+                    onValueChange = { raw -> targetKbText = raw.filter { it.isDigit() }.take(6) },
+                    label = { Text("Exact target size (KB)") },
+                    suffix = { Text("KB") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                BouncyButton(
+                    onClick = {
+                        val src = selectedSource ?: return@BouncyButton
+                        val kb = targetKbText.toIntOrNull()?.coerceAtLeast(5) ?: 100
+                        isProcessing = true
+                        scope.launch {
+                            ImageProcessor.compressToTargetKb(context, src, kb, outputFormat)
+                                .onSuccess { res -> resultInfo = res }
+                                .onFailure { onStatusMessage("Compress failed: ${it.message}") }
+                            isProcessing = false
+                        }
+                    },
+                    enabled = selectedSource != null && !isProcessing,
+                    text = if (isProcessing) "Compressing…" else "Compress to ${targetKbText.ifBlank { "100" }} KB",
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            ImageEditMode.PIXEL_COMPRESS -> {
+                val srcW = sourceInfo?.width ?: 1000
+                val srcH = sourceInfo?.height ?: 1000
+                val estW = (srcW * (pixelScalePct / 100f)).toInt().coerceAtLeast(16)
+                val estH = (srcH * (pixelScalePct / 100f)).toInt().coerceAtLeast(16)
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainer)
+                        .padding(14.dp)
+                ) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Pixel Resolution Scale", style = MaterialTheme.typography.titleSmall)
+                        Text("${pixelScalePct.toInt()}% ($estW × $estH)", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                    }
+                    Slider(
+                        value = pixelScalePct,
+                        onValueChange = { pixelScalePct = it },
+                        valueRange = 15f..100f
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Compression Quality", style = MaterialTheme.typography.titleSmall)
+                        Text("${pixelQuality.toInt()}%", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                    }
+                    Slider(
+                        value = pixelQuality,
+                        onValueChange = { pixelQuality = it },
+                        valueRange = 20f..100f
+                    )
+                }
+
+                BouncyButton(
+                    onClick = {
+                        val src = selectedSource ?: return@BouncyButton
+                        isProcessing = true
+                        scope.launch {
+                            ImageProcessor.compressPixels(
+                                context = context,
+                                sourceUriOrPath = src,
+                                scalePercent = pixelScalePct.toInt(),
+                                quality = pixelQuality.toInt(),
+                                outputFormat = outputFormat
+                            ).onSuccess { res -> resultInfo = res }
+                                .onFailure { onStatusMessage("Pixel compress failed: ${it.message}") }
+                            isProcessing = false
+                        }
+                    },
+                    enabled = selectedSource != null && !isProcessing,
+                    text = if (isProcessing) "Processing…" else "Compress Pixels (${pixelScalePct.toInt()}%)",
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            ImageEditMode.DIMENSION_RESIZE -> {
+                val origW = (sourceInfo?.width ?: 1080).coerceAtLeast(1)
+                val origH = (sourceInfo?.height ?: 1080).coerceAtLeast(1)
+                val ratio = origH.toFloat() / origW.toFloat()
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(1920 to 1080, 1280 to 720, 1024 to 1024, 800 to 600).forEach { (pw, ph) ->
+                        BouncyFilterChip(
+                            selected = widthText == pw.toString() && heightText == ph.toString(),
+                            onClick = {
+                                lockAspect = false
+                                widthText = pw.toString()
+                                heightText = ph.toString()
+                            },
+                            label = "${pw}×${ph}"
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = widthText,
+                        onValueChange = { raw ->
+                            val clean = raw.filter { it.isDigit() }.take(5)
+                            widthText = clean
+                            if (lockAspect) {
+                                clean.toIntOrNull()?.let { w ->
+                                    heightText = (w * ratio).toInt().coerceAtLeast(16).toString()
+                                }
+                            }
+                        },
+                        label = { Text("Width (px)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = heightText,
+                        onValueChange = { raw ->
+                            val clean = raw.filter { it.isDigit() }.take(5)
+                            heightText = clean
+                            if (lockAspect) {
+                                clean.toIntOrNull()?.let { h ->
+                                    widthText = (h / ratio).toInt().coerceAtLeast(16).toString()
+                                }
+                            }
+                        },
+                        label = { Text("Height (px)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                BouncyFilterChip(
+                    selected = lockAspect,
+                    onClick = { lockAspect = !lockAspect },
+                    label = if (lockAspect) "Aspect Ratio Locked" else "Free Aspect Ratio",
+                    leadingIcon = if (lockAspect) Icons.Rounded.Link else Icons.Rounded.LinkOff
+                )
+
+                val wVal = widthText.toIntOrNull() ?: origW
+                val hVal = heightText.toIntOrNull() ?: origH
+                BouncyButton(
+                    onClick = {
+                        val src = selectedSource ?: return@BouncyButton
+                        isProcessing = true
+                        scope.launch {
+                            ImageProcessor.resizeDimensions(
+                                context = context,
+                                sourceUriOrPath = src,
+                                targetWidth = wVal,
+                                targetHeight = hVal,
+                                outputFormat = outputFormat
+                            ).onSuccess { res -> resultInfo = res }
+                                .onFailure { onStatusMessage("Resize failed: ${it.message}") }
+                            isProcessing = false
+                        }
+                    },
+                    enabled = selectedSource != null && !isProcessing,
+                    text = if (isProcessing) "Resizing…" else "Resize to ${wVal} × ${hVal} px",
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+
+        resultInfo?.let { res ->
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Rounded.CheckCircle, contentDescription = null)
+                        Text("Saved to Pictures/AeroFiles", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    }
+                    Text(
+                        text = "${res.outputFile.name}\n${res.width} × ${res.height} px • ${formatFileSize(res.originalBytes)} → ${formatFileSize(res.outputBytes)}",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        BouncyButton(
+                            onClick = {
+                                val outItem = FileItem(
+                                    id = res.outputFile.absolutePath,
+                                    name = res.outputFile.name,
+                                    path = res.outputFile.absolutePath,
+                                    parentPath = res.outputFile.parent.orEmpty(),
+                                    volumeKind = StorageVolumeKind.INTERNAL,
+                                    isDirectory = false,
+                                    category = FileCategory.IMAGES,
+                                    extension = res.outputFile.extension,
+                                    mimeCategory = "image",
+                                    sizeBytes = res.outputBytes,
+                                    formattedSize = formatFileSize(res.outputBytes),
+                                    modifiedMillis = res.outputFile.lastModified(),
+                                    formattedDate = "Just now",
+                                    mimeType = "image/${res.outputFile.extension}"
+                                )
+                                FileOpener.shareFile(context, outItem)
+                            },
+                            leadingIcon = Icons.Rounded.Share,
+                            text = "Share",
+                            containerColor = MaterialTheme.colorScheme.surface,
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f)
+                        )
+                        BouncyButton(
+                            onClick = { onDone("Saved ${res.outputFile.name} (${formatFileSize(res.outputBytes)})") },
+                            text = "Done",
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun PrivacyPolicySheetContent(onClose: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text("Privacy Policy", style = MaterialTheme.typography.titleLarge)
+        Text(
+            text = "All your files and personal data stay 100% on your device.",
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.primary
+        )
+
+        listOf(
+            "Local-Only Storage & Indexing" to "All directory browsing, smart categorisation, deep document search (PDF, Word, PPT, Excel, text), image compression, and automation rules run strictly on your device. Zero files or filenames are ever uploaded.",
+            "Encrypted Private Vault" to "Vault files use local AES256-GCM encryption (AndroidX Security) and salted SHA-256 lock verification with allowBackup=\"false\". Your PIN, Password, Pattern, and biometric flags never leave your phone.",
+            "Optional Network Features Only" to "Network connections happen only when you start Wi-Fi PC Transfer on your local Wi-Fi, connect to your own SMB/FTP/WebDAV server, or check GitHub Releases for AeroFiles updates.",
+            "Zero Ads, Trackers, or Telemetry" to "AeroFiles contains zero analytics SDKs, zero ad networks, and zero background data harvesting."
+        ).forEach { (heading, body) ->
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(heading, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Text(body, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+
+        BouncyButton(
+            onClick = onClose,
+            text = "Close",
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
+}

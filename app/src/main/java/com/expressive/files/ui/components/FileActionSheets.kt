@@ -78,6 +78,7 @@ import com.expressive.files.data.ColorTag
 import com.expressive.files.data.DuplicateGroup
 import com.expressive.files.data.FileCategory
 import com.expressive.files.data.FileItem
+import com.expressive.files.data.ImageEditMode
 import com.expressive.files.data.formatFileSize
 import com.expressive.files.data.ImageOutputFormat
 import com.expressive.files.data.ImageProcessor
@@ -114,6 +115,7 @@ fun FileActionSheets(
     duplicateGroups: List<DuplicateGroup>,
     burstGroups: List<BurstPhotoGroup>,
     installedApps: List<InstalledAppInfo>,
+    recentImages: List<FileItem>,
     wifiServerRunning: Boolean,
     wifiServerUrl: String,
     updateState: AppUpdateUiState,
@@ -317,6 +319,19 @@ fun FileActionSheets(
                     onTriggerBiometric = onTriggerVaultBiometric,
                     onCancel = onDismiss
                 )
+
+                is ActiveSheet.ImageStudioTool -> ImageStudioToolSheetContent(
+                    initialMode = activeSheet.mode,
+                    recentImages = recentImages,
+                    onDone = { msg ->
+                        onStatusMessage(msg)
+                        onRefreshAll()
+                        onDismiss()
+                    },
+                    onStatusMessage = onStatusMessage
+                )
+
+                is ActiveSheet.PrivacyPolicy -> PrivacyPolicySheetContent(onClose = onDismiss)
 
                 ActiveSheet.None -> Unit
             }

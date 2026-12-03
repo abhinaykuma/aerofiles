@@ -7,7 +7,6 @@ import kotlinx.serialization.Serializable
 enum class AppDestination(val label: String) {
     HOME("Overview"),
     BROWSE("Files"),
-    AUTOMATION("Janitor"),
     TOOLS("Tools")
 }
 
@@ -342,6 +341,14 @@ sealed interface ActiveSheet {
     data object AppUpdate : ActiveSheet
     data class VaultSetup(val isChanging: Boolean = false) : ActiveSheet
     data object VaultUnlock : ActiveSheet
+    data class ImageStudioTool(val mode: ImageEditMode) : ActiveSheet
+    data object PrivacyPolicy : ActiveSheet
+}
+
+enum class ImageEditMode(val title: String, val subtitle: String) {
+    TARGET_KB("Target KB Compressor", "Compress image to an exact target KB size"),
+    PIXEL_COMPRESS("Pixel Compressor", "Scale pixel resolution & compression density"),
+    DIMENSION_RESIZE("Dimension Resizer", "Change exact width × height dimensions")
 }
 
 enum class VaultAuthType(val label: String) {
@@ -432,6 +439,12 @@ data class FileManagerUiState(
     val isStorageCardExpanded: Boolean = true,
     val isVaultUnlocked: Boolean = false,
     val vaultSettings: VaultSecuritySettings = VaultSecuritySettings(),
+    val showSettings: Boolean = false,
+    val showAutomationOverlay: Boolean = false,
+    val showGlobalSearch: Boolean = false,
+    val globalSearchQuery: String = "",
+    val globalSearchResults: List<FileItem> = emptyList(),
+    val isGlobalSearching: Boolean = false,
     val appearance: AppearanceSettings = AppearanceSettings(),
     val activeSheet: ActiveSheet = ActiveSheet.None,
     val activeViewer: ActiveViewer = ActiveViewer.None,

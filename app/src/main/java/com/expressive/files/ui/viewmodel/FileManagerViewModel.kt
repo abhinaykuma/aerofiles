@@ -70,6 +70,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     val audioTrackDetails: StateFlow<AudioTrackDetails?> = audioPlayer.trackDetails
 
     private var listJob: Job? = null
+    private var globalSearchJob: Job? = null
     private var wifiServer: WifiTransferServer? = null
     private var unregisterMediaObserver: (() -> Unit)? = null
 
@@ -1222,6 +1223,58 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             it.copy(
                 activeSheet = if (it.activeSheet is ActiveSheet.AppUpdate) ActiveSheet.None else it.activeSheet
             )
+        }
+    }
+
+    fun openSettings() {
+        _uiState.update { it.copy(showSettings = true) }
+    }
+
+    fun closeSettings() {
+        _uiState.update { it.copy(showSettings = false, showAutomationOverlay = false) }
+    }
+
+    fun openAutomationOverlay() {
+        _uiState.update { it.copy(showAutomationOverlay = true) }
+    }
+
+    fun closeAutomationOverlay() {
+        _uiState.update { it.copy(showAutomationOverlay = false) }
+    }
+
+    fun openGlobalSearch() {
+        _uiState.update { it.copy(showGlobalSearch = true) }
+    }
+
+    fun closeGlobalSearch() {
+        globalSearchJob?.cancel()
+        _uiState.update {
+            it.copy(
+                showGlobalSearch = false,
+                isGlobalSearching = false
+            )
+        }
+    }
+
+    fun updateGlobalSearchQuery(query: String) {
+        _uiState.update { it.copy(globalSearchQuery = query) }
+        globalSearchJob?.cancel()
+        if (query.isBlank()) {
+            _uiState.update { it.copy(globalSearchResults = emptyList(), isGlobalSearching = false) }
+            return
+        }
+        globalSearchJob = viewModelScope.launch {
+            delay(220L)
+            _uiState.update { it.copy(isGlobalSearching = true) }
+            val current = _uiState.value
+            val results = repository.deepGlobalSearch(
+                query = query,
+                bookmarks = current.bookmarks,
+                colorTags = current.colorTags
+            )
+            if (_uiState.value.globalSearchQuery == query) {
+                _uiState.update { it.copy(globalSearchResults = results, isGlobalSearching = false) }
+            }
         }
     }
 

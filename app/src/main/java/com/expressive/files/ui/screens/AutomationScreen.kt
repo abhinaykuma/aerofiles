@@ -1,5 +1,6 @@
 package com.expressive.files.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -19,6 +21,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.CleaningServices
@@ -37,6 +40,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import com.expressive.files.data.FileManagerUiState
 import com.expressive.files.data.JanitorRule
 import com.expressive.files.ui.components.BouncyButton
@@ -51,6 +55,7 @@ import com.expressive.files.ui.theme.LocalExpressiveCornerRadius
 @Composable
 fun AutomationScreen(
     state: FileManagerUiState,
+    onBack: () -> Unit,
     onToggleRule: (String) -> Unit,
     onEditRule: (JanitorRule?) -> Unit,
     onDeleteRule: (String) -> Unit,
@@ -58,39 +63,52 @@ fun AutomationScreen(
     modifier: Modifier = Modifier
 ) {
     val corner = LocalExpressiveCornerRadius.current
+    BackHandler(onBack = onBack)
 
-    LazyColumn(
+    Surface(
         modifier = modifier
             .fillMaxSize()
-            .statusBarsPadding(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 128.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .zIndex(46f),
+        color = MaterialTheme.colorScheme.background
     ) {
-        item(key = "janitor_header", contentType = "header") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Automation",
-                        style = MaterialTheme.typography.headlineMedium
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 48.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            item(key = "janitor_header", contentType = "header") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    BouncyIconButton(
+                        onClick = onBack,
+                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "Back to Settings"
                     )
-                    Text(
-                        text = "Scheduled WorkManager file hygiene every 12h",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Automation",
+                            style = MaterialTheme.typography.headlineMedium
+                        )
+                        Text(
+                            text = "Scheduled WorkManager file hygiene every 12h",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    BouncyIconButton(
+                        onClick = { onEditRule(null) },
+                        icon = Icons.Rounded.Add,
+                        contentDescription = "New Rule",
+                        active = true
                     )
                 }
-                BouncyIconButton(
-                    onClick = { onEditRule(null) },
-                    icon = Icons.Rounded.Add,
-                    contentDescription = "New Janitor Rule",
-                    active = true
-                )
             }
-        }
 
         item(key = "run_now_card", contentType = "banner") {
             Surface(
@@ -295,5 +313,6 @@ fun AutomationScreen(
                 }
             }
         }
+    }
     }
 }

@@ -61,6 +61,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.expressive.files.data.ActiveSheet
 import com.expressive.files.data.AppDestination
 import com.expressive.files.data.ClipboardMode
+import com.expressive.files.data.FileCategory
 import com.expressive.files.data.FileOpener
 import com.expressive.files.data.StorageVolumeKind
 import com.expressive.files.ui.components.AudioMiniPlayerBar
@@ -76,7 +77,9 @@ import com.expressive.files.ui.motion.MotionSpecs
 import com.expressive.files.ui.motion.bouncyClick
 import com.expressive.files.ui.screens.AutomationScreen
 import com.expressive.files.ui.screens.BrowseScreen
+import com.expressive.files.ui.screens.GlobalSearchOverlay
 import com.expressive.files.ui.screens.HomeScreen
+import com.expressive.files.ui.screens.SettingsScreen
 import com.expressive.files.ui.screens.ToolsScreen
 import rikka.shizuku.Shizuku
 import com.expressive.files.ui.theme.BouncyFileManagerTheme
@@ -312,7 +315,6 @@ fun FyloExpressiveApp(
     val destinations = listOf(
         ExpressiveNavDestination(AppDestination.HOME, AppDestination.HOME.label, Icons.Rounded.Home, Icons.Outlined.Home),
         ExpressiveNavDestination(AppDestination.BROWSE, AppDestination.BROWSE.label, Icons.Rounded.Folder, Icons.Outlined.Folder),
-        ExpressiveNavDestination(AppDestination.AUTOMATION, AppDestination.AUTOMATION.label, Icons.Rounded.AutoFixHigh, Icons.Outlined.AutoFixHigh),
         ExpressiveNavDestination(AppDestination.TOOLS, AppDestination.TOOLS.label, Icons.Rounded.Build, Icons.Outlined.Build)
     )
 
@@ -430,6 +432,7 @@ fun FyloExpressiveApp(
                         AppDestination.HOME -> HomeScreen(
                             state = state,
                             onRequestPermission = { viewModel.openSheet(ActiveSheet.PermissionOnboarding) },
+                            onOpenSearch = viewModel::openGlobalSearch,
                             onRefresh = viewModel::refreshAll,
                             onCycleTheme = { systemDark ->
                                 val next = when (state.appearance.themeMode) {
@@ -439,6 +442,7 @@ fun FyloExpressiveApp(
                                 }
                                 viewModel.setThemeMode(next)
                             },
+                            onOpenSettings = viewModel::openSettings,
                             onToggleStorageExpanded = viewModel::toggleStorageCardExpanded,
                             onOpenVolume = { vol -> viewModel.openVolume(vol, promptBiometricVault) },
                             onOpenCategory = viewModel::openCategoryInBrowser,
@@ -477,28 +481,16 @@ fun FyloExpressiveApp(
                             onShuffleAudioQueue = viewModel::shuffleAudioQueue
                         )
 
-                        AppDestination.AUTOMATION -> AutomationScreen(
-                            state = state,
-                            onToggleRule = viewModel::toggleJanitorRule,
-                            onEditRule = { rule -> viewModel.openSheet(ActiveSheet.JanitorRuleEditor(rule)) },
-                            onDeleteRule = viewModel::deleteJanitorRule,
-                            onRunJanitorNow = viewModel::runJanitorNow
-                        )
-
                         AppDestination.TOOLS -> ToolsScreen(
                             state = state,
                             onRescan = viewModel::refreshAll,
                             onLaunchDocumentScanner = launchDocumentScanner,
-                            onToggleMessagingGroup = viewModel::toggleMessagingGroup,
-                            onCleanMessagingClutter = viewModel::cleanSelectedMessagingClutter,
+                            onOpenImageTool = { mode -> viewModel.openSheet(ActiveSheet.ImageStudioTool(mode)) },
                             onToggleCleanupSelection = viewModel::toggleCleanupSuggestion,
                             onRunCleanup = viewModel::runSelectedCleanup,
-                            onOpenWifiTransfer = { viewModel.openSheet(ActiveSheet.WifiTransfer) },
-                            onOpenNetworkBrowser = { viewModel.openSheet(ActiveSheet.NetworkBrowser) },
                             onOpenApkInspector = viewModel::openApkInspector,
                             onOpenDuplicateFinder = viewModel::openDuplicateFinder,
                             onOpenBurstCleaner = viewModel::openBurstCleaner,
-                            onRequestShizukuPermission = viewModel::requestShizukuPermission,
                             onOpenVault = {
                                 val vault = state.volumes.firstOrNull { it.kind == StorageVolumeKind.VAULT }
                                 if (vault != null) viewModel.openVolume(vault, promptBiometricVault)
@@ -515,13 +507,7 @@ fun FyloExpressiveApp(
                                 }
                             },
                             onLockVault = viewModel::lockVault,
-                            onSetThemeMode = viewModel::setThemeMode,
-                            onSetAmoledBlack = viewModel::setAmoledBlack,
-                            onSetDynamicColor = viewModel::setDynamicColor,
-                            onSetCornerRadius = viewModel::setCornerRadius,
-                            onSetNavBarFloating = viewModel::setNavBarFloating,
-                            onCheckForUpdates = { viewModel.checkForUpdates(userInitiated = true) },
-                            onOpenUpdateSheet = { viewModel.openSheet(ActiveSheet.AppUpdate) }
+                            onOpenPrivacyPolicy = { viewModel.openSheet(ActiveSheet.PrivacyPolicy) }
                         )
                     }
                 }
@@ -562,6 +548,68 @@ fun FyloExpressiveApp(
                 )
             }
         }
+
+            AnimatedVisibility(
+                visible = state.showGlobalSearch,
+                enter = MotionSpecs.PopEnter,
+                exit = MotionSpecs.PopExit
+            ) {
+                GlobalSearchOverlay(
+                    state = state,
+                    onQueryChange = viewModel::updateGlobalSearchQuery,
+                    onClose = viewModel::closeGlobalSearch,
+                    onOpenFile = { file ->
+                        if (file.isDirectory) {
+                            viewModel.closeGlobalSearch()
+                            viewModel.openPathInBrowser(file.path)
+                        } else {
+                            viewModel.closeGlobalSearch()
+                            viewModel.openFileViewer(file)
+                        }
+                    },
+                    onOpenDetails = { file -> viewModel.openSheet(ActiveSheet.FileDetails(file)) }
+                )
+            }
+
+            AnimatedVisibility(
+                visible = state.showSettings,
+                enter = MotionSpecs.ExpressivePlayerEnter,
+                exit = MotionSpecs.ExpressivePlayerExit
+            ) {
+                SettingsScreen(
+                    state = state,
+                    onBack = viewModel::closeSettings,
+                    onOpenAutomation = viewModel::openAutomationOverlay,
+                    onToggleMessagingGroup = viewModel::toggleMessagingGroup,
+                    onCleanMessagingClutter = viewModel::cleanSelectedMessagingClutter,
+                    onOpenWifiTransfer = { viewModel.openSheet(ActiveSheet.WifiTransfer) },
+                    onOpenNetworkBrowser = { viewModel.openSheet(ActiveSheet.NetworkBrowser) },
+                    onRequestShizukuPermission = viewModel::requestShizukuPermission,
+                    onSetThemeMode = viewModel::setThemeMode,
+                    onSetAmoledBlack = viewModel::setAmoledBlack,
+                    onSetDynamicColor = viewModel::setDynamicColor,
+                    onSetCornerRadius = viewModel::setCornerRadius,
+                    onSetNavBarFloating = viewModel::setNavBarFloating,
+                    onCheckForUpdates = { viewModel.checkForUpdates(userInitiated = true) },
+                    onOpenUpdateSheet = { viewModel.openSheet(ActiveSheet.AppUpdate) },
+                    onOpenPrivacyPolicy = { viewModel.openSheet(ActiveSheet.PrivacyPolicy) }
+                )
+            }
+
+            AnimatedVisibility(
+                visible = state.showAutomationOverlay,
+                enter = MotionSpecs.ExpressivePlayerEnter,
+                exit = MotionSpecs.ExpressivePlayerExit
+            ) {
+                AutomationScreen(
+                    state = state,
+                    onBack = viewModel::closeAutomationOverlay,
+                    onToggleRule = viewModel::toggleJanitorRule,
+                    onEditRule = { rule -> viewModel.openSheet(ActiveSheet.JanitorRuleEditor(rule)) },
+                    onDeleteRule = viewModel::deleteJanitorRule,
+                    onRunJanitorNow = viewModel::runJanitorNow
+                )
+            }
 
             UniversalFileViewerDialog(
                 viewer = state.activeViewer,
@@ -607,6 +655,8 @@ fun FyloExpressiveApp(
             duplicateGroups = state.duplicateGroups,
             burstGroups = state.burstGroups,
             installedApps = state.installedApps,
+            recentImages = (state.categoryStates[FileCategory.IMAGES]?.items ?: state.recentFiles)
+                .filter { it.category == FileCategory.IMAGES },
             wifiServerRunning = state.wifiServerRunning,
             wifiServerUrl = state.wifiServerUrl,
             updateState = state.updateState,

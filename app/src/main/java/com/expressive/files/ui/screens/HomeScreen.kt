@@ -51,6 +51,8 @@ import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.SdStorage
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Slideshow
 import androidx.compose.material.icons.rounded.SwapHoriz
@@ -95,8 +97,10 @@ import com.expressive.files.ui.theme.ThemeMode
 fun HomeScreen(
     state: FileManagerUiState,
     onRequestPermission: () -> Unit,
+    onOpenSearch: () -> Unit,
     onRefresh: () -> Unit,
     onCycleTheme: (Boolean) -> Unit,
+    onOpenSettings: () -> Unit,
     onToggleStorageExpanded: () -> Unit,
     onOpenVolume: (StorageVolumeInfo) -> Unit,
     onOpenCategory: (FileCategory) -> Unit,
@@ -147,17 +151,31 @@ fun HomeScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    BouncyIconButton(
+                        onClick = onOpenSearch,
+                        icon = Icons.Rounded.Search,
+                        contentDescription = "Deep content search",
+                        size = 38.dp
+                    )
                     BouncyIconButton(
                         onClick = onRefresh,
                         icon = Icons.Rounded.Refresh,
-                        contentDescription = "Refresh storage"
+                        contentDescription = "Refresh storage",
+                        size = 38.dp
                     )
                     BouncyIconButton(
                         onClick = { onCycleTheme(systemDark) },
                         icon = if (effectiveDark) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
                         contentDescription = "Toggle Light/Dark theme",
-                        active = effectiveDark
+                        active = effectiveDark,
+                        size = 38.dp
+                    )
+                    BouncyIconButton(
+                        onClick = onOpenSettings,
+                        icon = Icons.Rounded.Settings,
+                        contentDescription = "Settings",
+                        size = 38.dp
                     )
                 }
             }

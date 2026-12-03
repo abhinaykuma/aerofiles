@@ -16,6 +16,7 @@ import android.provider.MediaStore
 import androidx.core.content.ContextCompat
 import androidx.security.crypto.EncryptedFile
 import androidx.security.crypto.MasterKey
+import com.expressive.files.ui.components.PowerPointParser
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.text.PDFTextStripper
@@ -468,13 +469,15 @@ class RealFileRepository(
 
         val matches = mutableListOf<FileItem>()
         for (item in candidates.values) {
-            if (item.name.lowercase().contains(needle)) {
+            val artistMatch = item.artist?.lowercase()?.contains(needle) == true
+            val albumMatch = item.album?.lowercase()?.contains(needle) == true
+            if (item.name.lowercase().contains(needle) || artistMatch || albumMatch) {
                 matches += item
                 continue
             }
             if (searchInsidePdfAndText && !item.isDirectory) {
                 val ext = item.name.substringAfterLast('.', "").lowercase()
-                if (ext == "pdf" || ext in setOf("txt", "md", "csv", "log", "json")) {
+                if (ext in SEARCHABLE_CONTENT_EXTS) {
                     val snippet = findContentSnippet(File(item.path), ext, needle)
                     if (snippet != null) {
                         matches += item.copy(matchedSnippet = snippet)
@@ -485,29 +488,86 @@ class RealFileRepository(
         sortItems(matches, sortOrder)
     }
 
-    private fun findContentSnippet(file: File, ext: String, lowerNeedle: String): String? {
+    /**
+     * In-depth Global Search invoked from Overview: scans filenames, folder paths, artist/album metadata,
+     * and extracts readable content inside PDF, Word, PowerPoint, Excel, EPUB, lyrics, code, and text files.
+     */
+    suspend fun deepGlobalSearch(
+        query: String,
+        bookmarks: Set<String>,
+        colorTags: Map<String, ColorTag>
+    ): List<FileItem> = withContext(Dispatchers.IO) {
+        val needle = query.trim().lowercase()
+        if (needle.isBlank()) return@withContext emptyList()
+
+        val candidates = LinkedHashMap<String, FileItem>()
+        if (hasAnyReadableAccess()) {
+            queryAllMediaStoreFiles(bookmarks, colorTags).forEach { candidates[it.path] = it }
+        }
+
+        val root = Environment.getExternalStorageDirectory()
+        val scanRoots = listOf(
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS),
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+            root
+        ).distinctBy { it.absolutePath }
+
+        var walked = 0
+        for (dirRoot in scanRoots) {
+            if (!dirRoot.exists() || !dirRoot.canRead() || walked >= 3500) continue
+            val queue = ArrayDeque<File>()
+            queue.add(dirRoot)
+            while (queue.isNotEmpty() && walked < 3500) {
+                val node = queue.removeFirst()
+                val children = node.listFiles() ?: continue
+                for (child in children) {
+                    if (child.name == "Android" && child.parentFile == root) continue
+                    walked++
+                    candidates.putIfAbsent(
+                        child.absolutePath,
+                        fileToItem(child, StorageVolumeKind.INTERNAL, bookmarks, colorTags)
+                    )
+                    if (child.isDirectory && !child.name.startsWith(".") && walked < 3500) {
+                        queue.addLast(child)
+                    }
+                }
+            }
+        }
+
+        val nameMatches = mutableListOf<FileItem>()
+        val contentMatches = mutableListOf<FileItem>()
+
+        for (item in candidates.values) {
+            val inName = item.name.lowercase().contains(needle)
+            val inMeta = item.artist?.lowercase()?.contains(needle) == true ||
+                item.album?.lowercase()?.contains(needle) == true
+            if (inName || inMeta) {
+                nameMatches += item
+                if (nameMatches.size + contentMatches.size >= 80) break
+                continue
+            }
+            if (!item.isDirectory) {
+                val ext = item.name.substringAfterLast('.', "").lowercase()
+                if (ext in SEARCHABLE_CONTENT_EXTS) {
+                    val snippet = findContentSnippet(File(item.path), ext, needle)
+                    if (snippet != null) {
+                        contentMatches += item.copy(matchedSnippet = snippet)
+                        if (nameMatches.size + contentMatches.size >= 80) break
+                    }
+                }
+            }
+        }
+
+        (contentMatches + nameMatches).take(80)
+    }
+
+    private suspend fun findContentSnippet(file: File, ext: String, lowerNeedle: String): String? {
         if (!file.exists() || !file.canRead() || file.length() > 30L * 1024L * 1024L) return null
         val cached = contentIndexCache[file.absolutePath]
         val text = if (cached != null && cached.first == file.lastModified()) {
             cached.second
         } else {
-            val extracted = runCatching {
-                if (ext == "pdf") {
-                    ensurePdfBox()
-                    PDDocument.load(file).use { doc ->
-                        PDFTextStripper().apply {
-                            startPage = 1
-                            endPage = doc.numberOfPages.coerceAtMost(25)
-                        }.getText(doc)
-                    }
-                } else {
-                    file.inputStream().bufferedReader().use { reader ->
-                        val buf = CharArray(128_000)
-                        val n = reader.read(buf)
-                        if (n > 0) String(buf, 0, n) else ""
-                    }
-                }
-            }.getOrDefault("")
+            val extracted = extractSearchableText(file, ext)
             contentIndexCache[file.absolutePath] = file.lastModified() to extracted
             extracted
         }
@@ -515,8 +575,81 @@ class RealFileRepository(
         val idx = text.lowercase().indexOf(lowerNeedle)
         if (idx < 0) return null
         val start = (idx - 32).coerceAtLeast(0)
-        val end = (idx + lowerNeedle.length + 64).coerceAtMost(text.length)
-        return "…${text.substring(start, end).replace('\n', ' ').trim()}…"
+        val end = (idx + lowerNeedle.length + 72).coerceAtMost(text.length)
+        return "Match: \"…${text.substring(start, end).replace('\n', ' ').replace(Regex("\\s+"), " ").trim()}…\""
+    }
+
+    private suspend fun extractSearchableText(file: File, ext: String): String {
+        return runCatching {
+            when (ext) {
+                "pdf" -> {
+                    ensurePdfBox()
+                    PDDocument.load(file).use { doc ->
+                        PDFTextStripper().apply {
+                            startPage = 1
+                            endPage = doc.numberOfPages.coerceAtMost(35)
+                        }.getText(doc)
+                    }
+                }
+                "doc", "docx" -> {
+                    OfficeDocumentEngine.loadWordParagraphs(file.absolutePath)
+                        .getOrNull()
+                        ?.joinToString("\n") { it.text }
+                        .orEmpty()
+                }
+                "ppt", "pptx" -> {
+                    val deck = PowerPointParser.parsePresentation(file.absolutePath)
+                    deck.slides.joinToString("\n") { s ->
+                        buildString {
+                            if (s.title.isNotBlank()) appendLine(s.title)
+                            s.bodyBlocks.forEach { appendLine(it.text) }
+                            if (s.speakerNotes.isNotBlank()) appendLine(s.speakerNotes)
+                        }
+                    }
+                }
+                "xls", "xlsx" -> {
+                    val sheet = OfficeDocumentEngine.loadSpreadsheet(file.absolutePath).getOrNull()
+                    sheet?.rows?.joinToString("\n") { r -> r.joinToString(" ") }.orEmpty()
+                }
+                "epub" -> {
+                    extractEpubPlainText(file)
+                }
+                else -> {
+                    file.inputStream().bufferedReader().use { reader ->
+                        val buf = CharArray(160_000)
+                        val n = reader.read(buf)
+                        if (n > 0) String(buf, 0, n) else ""
+                    }
+                }
+            }
+        }.getOrDefault("")
+    }
+
+    private fun extractEpubPlainText(file: File): String {
+        val sb = StringBuilder()
+        runCatching {
+            ZipArchiveInputStream(BufferedInputStream(FileInputStream(file))).use { zis ->
+                var entry: ZipArchiveEntry? = zis.nextZipEntry
+                while (entry != null && sb.length < 180_000) {
+                    val name = entry.name.lowercase()
+                    if (!entry.isDirectory && (name.endsWith(".xhtml") || name.endsWith(".html") || name.endsWith(".htm") || name.endsWith(".txt"))) {
+                        val chunk = zis.readBytes().toString(Charsets.UTF_8)
+                            .replace(Regex("<[^>]+>"), " ")
+                        sb.append(chunk).append('\n')
+                    }
+                    entry = zis.nextZipEntry
+                }
+            }
+        }
+        return sb.toString()
+    }
+
+    private companion object {
+        val SEARCHABLE_CONTENT_EXTS = setOf(
+            "pdf", "doc", "docx", "ppt", "pptx", "xls", "xlsx", "epub",
+            "txt", "md", "csv", "tsv", "log", "json", "xml", "html", "htm",
+            "lrc", "srt", "kt", "java", "py", "js", "ts", "css", "yaml", "yml", "ini", "conf"
+        )
     }
 
     private fun querySingleMediaStoreUri(

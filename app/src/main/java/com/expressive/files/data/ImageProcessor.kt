@@ -1,11 +1,16 @@
 package com.expressive.files.data
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.Paint
+import android.media.MediaScannerConnection
+import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import androidx.exifinterface.media.ExifInterface
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -19,6 +24,22 @@ enum class ImageOutputFormat(val ext: String) {
     WEBP("webp"),
     ICO("ico")
 }
+
+data class ImageSourceInfo(
+    val sourceUriOrPath: String,
+    val displayName: String,
+    val width: Int,
+    val height: Int,
+    val sizeBytes: Long
+)
+
+data class CompressedImageResult(
+    val outputFile: File,
+    val originalBytes: Long,
+    val outputBytes: Long,
+    val width: Int,
+    val height: Int
+)
 
 /**
  * Real Image Processing pipeline:
@@ -166,5 +187,216 @@ object ImageProcessor {
             }
             renamed
         }
+    }
+
+    suspend fun inspectImageSource(context: Context, sourceUriOrPath: String): Result<ImageSourceInfo> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val (bytes, name) = readSourceBytesAndName(context, sourceUriOrPath)
+                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+                ImageSourceInfo(
+                    sourceUriOrPath = sourceUriOrPath,
+                    displayName = name,
+                    width = opts.outWidth.coerceAtLeast(1),
+                    height = opts.outHeight.coerceAtLeast(1),
+                    sizeBytes = bytes.size.toLong()
+                )
+            }
+        }
+
+    suspend fun compressToTargetKb(
+        context: Context,
+        sourceUriOrPath: String,
+        targetKb: Int,
+        outputFormat: ImageOutputFormat = ImageOutputFormat.JPG
+    ): Result<CompressedImageResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val (rawBytes, baseName) = readSourceBytesAndName(context, sourceUriOrPath)
+            val originalBytes = rawBytes.size.toLong()
+            val targetBytes = (targetKb.coerceAtLeast(5)) * 1024L
+            var working = decodeOrientedBitmap(rawBytes)
+                ?: throw IllegalStateException("Unable to decode image")
+
+            val fmt = resolveLossyFormat(outputFormat)
+            var bestBytes: ByteArray? = null
+            var attempts = 0
+            while (attempts < 8) {
+                var low = 12
+                var high = 96
+                var localBest: ByteArray? = null
+                while (low <= high) {
+                    val mid = (low + high) / 2
+                    val encoded = encodeBitmap(working, fmt, mid)
+                    if (encoded.size <= targetBytes) {
+                        localBest = encoded
+                        low = mid + 1
+                    } else {
+                        high = mid - 1
+                    }
+                }
+                if (localBest != null) {
+                    bestBytes = localBest
+                    break
+                }
+                val minAt10 = encodeBitmap(working, fmt, 10)
+                bestBytes = minAt10
+                if (minAt10.size <= targetBytes || working.width <= 120 || working.height <= 120) {
+                    break
+                }
+                val nextW = (working.width * 0.80f).toInt().coerceAtLeast(96)
+                val nextH = (working.height * 0.80f).toInt().coerceAtLeast(96)
+                val scaled = Bitmap.createScaledBitmap(working, nextW, nextH, true)
+                if (scaled != working) working.recycle()
+                working = scaled
+                attempts++
+            }
+
+            val finalBytes = bestBytes ?: encodeBitmap(working, fmt, 80)
+            val outFile = writeOutputImage(context, "${baseName}_${targetKb}kb", fmtExt(fmt), finalBytes)
+            CompressedImageResult(
+                outputFile = outFile,
+                originalBytes = originalBytes,
+                outputBytes = outFile.length(),
+                width = working.width,
+                height = working.height
+            )
+        }
+    }
+
+    suspend fun compressPixels(
+        context: Context,
+        sourceUriOrPath: String,
+        scalePercent: Int,
+        quality: Int,
+        outputFormat: ImageOutputFormat = ImageOutputFormat.JPG
+    ): Result<CompressedImageResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val (rawBytes, baseName) = readSourceBytesAndName(context, sourceUriOrPath)
+            val originalBytes = rawBytes.size.toLong()
+            val original = decodeOrientedBitmap(rawBytes)
+                ?: throw IllegalStateException("Unable to decode image")
+            val factor = (scalePercent.coerceIn(10, 100) / 100f)
+            val targetW = (original.width * factor).toInt().coerceAtLeast(16)
+            val targetH = (original.height * factor).toInt().coerceAtLeast(16)
+            val scaled = if (targetW == original.width && targetH == original.height) {
+                original
+            } else {
+                Bitmap.createScaledBitmap(original, targetW, targetH, true).also { original.recycle() }
+            }
+            val fmt = resolveCompressFormat(outputFormat)
+            val encoded = encodeBitmap(scaled, fmt, quality.coerceIn(10, 100))
+            val outFile = writeOutputImage(context, "${baseName}_${scalePercent}pct", outputFormat.ext, encoded)
+            CompressedImageResult(
+                outputFile = outFile,
+                originalBytes = originalBytes,
+                outputBytes = outFile.length(),
+                width = scaled.width,
+                height = scaled.height
+            )
+        }
+    }
+
+    suspend fun resizeDimensions(
+        context: Context,
+        sourceUriOrPath: String,
+        targetWidth: Int,
+        targetHeight: Int,
+        quality: Int = 92,
+        outputFormat: ImageOutputFormat = ImageOutputFormat.JPG
+    ): Result<CompressedImageResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val (rawBytes, baseName) = readSourceBytesAndName(context, sourceUriOrPath)
+            val originalBytes = rawBytes.size.toLong()
+            val original = decodeOrientedBitmap(rawBytes)
+                ?: throw IllegalStateException("Unable to decode image")
+            val safeW = targetWidth.coerceIn(16, 8192)
+            val safeH = targetHeight.coerceIn(16, 8192)
+            val resized = Bitmap.createScaledBitmap(original, safeW, safeH, true)
+            if (resized != original) original.recycle()
+            val fmt = resolveCompressFormat(outputFormat)
+            val encoded = encodeBitmap(resized, fmt, quality.coerceIn(10, 100))
+            val outFile = writeOutputImage(context, "${baseName}_${safeW}x${safeH}", outputFormat.ext, encoded)
+            CompressedImageResult(
+                outputFile = outFile,
+                originalBytes = originalBytes,
+                outputBytes = outFile.length(),
+                width = safeW,
+                height = safeH
+            )
+        }
+    }
+
+    private fun readSourceBytesAndName(context: Context, sourceUriOrPath: String): Pair<ByteArray, String> {
+        return if (sourceUriOrPath.startsWith("content://")) {
+            val uri = Uri.parse(sourceUriOrPath)
+            val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                ?: throw IllegalStateException("Cannot read selected image")
+            val rawName = uri.lastPathSegment?.substringAfterLast('/')?.substringBeforeLast('.') ?: "image"
+            bytes to rawName.replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "image" }
+        } else {
+            val f = File(sourceUriOrPath)
+            if (!f.exists()) throw IllegalStateException("Image file not found")
+            f.readBytes() to f.nameWithoutExtension
+        }
+    }
+
+    private fun decodeOrientedBitmap(rawBytes: ByteArray): Bitmap? {
+        val base = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size) ?: return null
+        val orientation = runCatching {
+            ExifInterface(rawBytes.inputStream()).getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL
+            )
+        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+        val degrees = when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+            ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+            ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+            else -> 0f
+        }
+        if (degrees == 0f) return base
+        val matrix = Matrix().apply { postRotate(degrees) }
+        val rotated = Bitmap.createBitmap(base, 0, 0, base.width, base.height, matrix, true)
+        if (rotated != base) base.recycle()
+        return rotated
+    }
+
+    private fun resolveCompressFormat(fmt: ImageOutputFormat): Bitmap.CompressFormat = when (fmt) {
+        ImageOutputFormat.PNG -> Bitmap.CompressFormat.PNG
+        ImageOutputFormat.JPG -> Bitmap.CompressFormat.JPEG
+        ImageOutputFormat.WEBP -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Bitmap.CompressFormat.WEBP_LOSSY
+        } else {
+            @Suppress("DEPRECATION")
+            Bitmap.CompressFormat.WEBP
+        }
+        ImageOutputFormat.ICO -> Bitmap.CompressFormat.PNG
+    }
+
+    private fun resolveLossyFormat(fmt: ImageOutputFormat): Bitmap.CompressFormat =
+        if (fmt == ImageOutputFormat.WEBP) resolveCompressFormat(ImageOutputFormat.WEBP)
+        else Bitmap.CompressFormat.JPEG
+
+    private fun fmtExt(fmt: Bitmap.CompressFormat): String = when (fmt) {
+        Bitmap.CompressFormat.JPEG -> "jpg"
+        Bitmap.CompressFormat.PNG -> "png"
+        else -> "webp"
+    }
+
+    private fun encodeBitmap(bitmap: Bitmap, fmt: Bitmap.CompressFormat, quality: Int): ByteArray {
+        return ByteArrayOutputStream().use { baos ->
+            bitmap.compress(fmt, quality, baos)
+            baos.toByteArray()
+        }
+    }
+
+    private fun writeOutputImage(context: Context, base: String, ext: String, bytes: ByteArray): File {
+        val pictures = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES)
+        val outDir = File(pictures, "AeroFiles").apply { mkdirs() }
+        val outFile = File(outDir, "${base}_${System.currentTimeMillis() % 100000}.$ext")
+        FileOutputStream(outFile).use { it.write(bytes) }
+        MediaScannerConnection.scanFile(context, arrayOf(outFile.absolutePath), null, null)
+        return outFile
     }
 }
