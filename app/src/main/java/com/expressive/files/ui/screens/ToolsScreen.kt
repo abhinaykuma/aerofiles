@@ -20,12 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Android
-import androidx.compose.material.icons.rounded.AspectRatio
-import androidx.compose.material.icons.rounded.CleaningServices
-import androidx.compose.material.icons.rounded.Compress
-import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DocumentScanner
-import androidx.compose.material.icons.rounded.GridOn
 import androidx.compose.material.icons.rounded.LocalCafe
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
@@ -53,11 +48,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.expressive.files.data.FileManagerUiState
 import com.expressive.files.data.ImageEditMode
-import com.expressive.files.data.formatFileSize
 import com.expressive.files.ui.components.BouncyButton
-import com.expressive.files.ui.components.BouncyExpandableCard
 import com.expressive.files.ui.components.BouncyIconButton
-import com.expressive.files.ui.components.BouncySwitch
 import com.expressive.files.ui.motion.bouncyClick
 import com.expressive.files.ui.theme.LocalExpressiveCornerRadius
 
@@ -75,11 +67,7 @@ fun ToolsScreen(
     onRescan: () -> Unit,
     onLaunchDocumentScanner: () -> Unit,
     onOpenImageTool: (ImageEditMode) -> Unit,
-    onToggleCleanupSelection: (String) -> Unit,
-    onRunCleanup: () -> Unit,
     onOpenApkInspector: () -> Unit,
-    onOpenDuplicateFinder: () -> Unit,
-    onOpenBurstCleaner: () -> Unit,
     onOpenVault: () -> Unit,
     onOpenVaultSettings: () -> Unit,
     onLockVault: () -> Unit,
@@ -88,7 +76,6 @@ fun ToolsScreen(
 ) {
     val corner = LocalExpressiveCornerRadius.current
     val uriHandler = LocalUriHandler.current
-    var cleanerExpanded by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = modifier
@@ -106,7 +93,7 @@ fun ToolsScreen(
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Tools & Studio", style = MaterialTheme.typography.headlineMedium)
                     Text(
-                        text = "Categorized scanners, image editors, cleaners & vault",
+                        text = "Scanner, Image Edit, APK Inspector & Vault",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -163,107 +150,26 @@ fun ToolsScreen(
             )
         }
 
-        // Category 3: File Cleaners & Utilities
-        item(key = "cat_cleaners", contentType = "cat_header") {
-            ToolsCategoryLabel("File Utilities & Cleaners")
+        // Category 3: APK Utility (Cleaners moved to Settings)
+        item(key = "cat_utilities", contentType = "cat_header") {
+            ToolsCategoryLabel("Utilities")
         }
 
-        item(key = "utility_grid", contentType = "grid") {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    ToolTile(
-                        title = "APK Inspector",
-                        subtitle = "Export & signatures",
-                        icon = Icons.Rounded.Android,
-                        active = false,
-                        corner = corner,
-                        onClick = onOpenApkInspector,
-                        modifier = Modifier.weight(1f)
-                    )
-                    ToolTile(
-                        title = "Exact Duplicates",
-                        subtitle = "SHA-256 matcher",
-                        icon = Icons.Rounded.ContentCopy,
-                        active = false,
-                        corner = corner,
-                        onClick = onOpenDuplicateFinder,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                ToolTile(
-                    title = "Burst Cleaner",
-                    subtitle = "dHash similar photos",
-                    icon = Icons.Rounded.PhotoLibrary,
-                    active = false,
-                    corner = corner,
-                    onClick = onOpenBurstCleaner,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
+        item(key = "apk_inspector_tool", contentType = "card") {
+            ToolTile(
+                title = "APK Inspector",
+                subtitle = "Inspect packages, verify signatures & export APKs",
+                icon = Icons.Rounded.Android,
+                active = false,
+                corner = corner,
+                onClick = onOpenApkInspector,
+                modifier = Modifier.fillMaxWidth()
+            )
         }
 
-        item(key = "storage_cleaner", contentType = "expandable") {
-            BouncyExpandableCard(
-                expanded = cleanerExpanded,
-                onToggleExpand = { cleanerExpanded = !cleanerExpanded },
-                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                header = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier.size(42.dp).clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.primaryContainer),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(Icons.Rounded.CleaningServices, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
-                        }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column {
-                            Text("System Clutter & Large Files", style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                text = if (state.cleanupSuggestions.isEmpty()) "No residual APKs or empty folders"
-                                else "${formatFileSize(state.selectedCleanupBytes)} ready to clean",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-            ) {
-                if (state.cleanupSuggestions.isEmpty()) {
-                    Text("Everything looks clean.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        state.cleanupSuggestions.forEach { item ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceContainer)
-                                    .bouncyClick { onToggleCleanupSelection(item.id) }
-                                    .padding(14.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(item.title, style = MaterialTheme.typography.titleSmall)
-                                    Text("${item.subtitle} • ${item.sizeLabel}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                                BouncySwitch(checked = item.selected, onCheckedChange = { onToggleCleanupSelection(item.id) })
-                            }
-                        }
-                        BouncyButton(
-                            onClick = onRunCleanup,
-                            enabled = state.selectedCleanupBytes > 0L,
-                            leadingIcon = Icons.Rounded.CleaningServices,
-                            text = "Move ${formatFileSize(state.selectedCleanupBytes)} to Bin",
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                }
-            }
-        }
-
-        // Category 4: Security & Vault
+        // Category 4: Vault
         item(key = "cat_security", contentType = "cat_header") {
-            ToolsCategoryLabel("Security & Vault")
+            ToolsCategoryLabel("Security")
         }
 
         item(key = "vault_card", contentType = "vault") {
@@ -297,7 +203,7 @@ fun ToolsScreen(
                     }
                     Spacer(modifier = Modifier.width(14.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Private AES-256 Vault", style = MaterialTheme.typography.titleMedium)
+                        Text("Vault", style = MaterialTheme.typography.titleMedium)
                         Text(text = lockSubtitle, style = MaterialTheme.typography.bodyMedium)
                     }
                     BouncyIconButton(

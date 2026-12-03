@@ -190,7 +190,7 @@ class RealFileRepository(
         val vaultBytes = vaultFiles.sumOf { it.length() }
         volumes += StorageVolumeInfo(
             id = "vault",
-            label = "Private Vault",
+            label = "Vault",
             kind = StorageVolumeKind.VAULT,
             rootPath = vaultDir.absolutePath,
             totalBytes = intFree.coerceAtLeast(vaultBytes),
@@ -202,19 +202,19 @@ class RealFileRepository(
             itemCount = vaultFiles.size
         )
 
-        // Managed Recycle Bin (.trash)
+        // Managed Bin (.trash)
         val trashFiles = trashDir.listFiles().orEmpty()
         val trashBytes = trashFiles.sumOf { directorySize(it) }
         volumes += StorageVolumeInfo(
             id = "trash",
-            label = "Recycle Bin",
+            label = "Bin",
             kind = StorageVolumeKind.TRASH,
             rootPath = trashDir.absolutePath,
             totalBytes = intFree.coerceAtLeast(trashBytes),
             usedBytes = trashBytes,
             freeBytes = intFree,
             usedLabel = formatFileSize(trashBytes),
-            totalLabel = "Managed Trash",
+            totalLabel = "Bin",
             freeLabel = "${trashFiles.size} items",
             itemCount = trashFiles.size
         )

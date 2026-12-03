@@ -222,7 +222,7 @@ fun AutomationScreen(
                                 text = if (rule.destinationFolderPath.isNotBlank()) {
                                     "To: ${rule.destinationFolderPath}"
                                 } else {
-                                    "Action: Move to Recycle Bin"
+                                    "Action: Move to Bin"
                                 },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,

@@ -58,19 +58,25 @@ import kotlinx.coroutines.delay
 import kotlin.coroutines.cancellation.CancellationException
 
 /**
- * Standardized Material 3 Expressive spring physics (PixelPlayer-inspired).
+ * Standardized Material 3 Expressive Motion Scheme (Spatial vs Effects spring physics).
  * Zero tween() or linear animations are used anywhere in the app.
  */
 object MotionSpecs {
-    const val STANDARD_DAMPING: Float = Spring.DampingRatioLowBouncy // 0.75f
-    const val STANDARD_STIFFNESS: Float = Spring.StiffnessMediumLow // 400f
-    const val PRESS_DAMPING: Float = Spring.DampingRatioMediumBouncy // 0.5f
-    const val CLICK_STIFFNESS: Float = Spring.StiffnessMedium        // 1500f
+    const val STANDARD_DAMPING: Float = 0.65f
+    const val STANDARD_STIFFNESS: Float = 480f
+    const val PRESS_DAMPING: Float = 0.48f
+    const val CLICK_STIFFNESS: Float = 1750f
     const val PRESSED_SCALE: Float = 0.92f
 
     fun <T> expressiveSpring(visibilityThreshold: T? = null): SpringSpec<T> = spring(
         dampingRatio = STANDARD_DAMPING,
         stiffness = STANDARD_STIFFNESS,
+        visibilityThreshold = visibilityThreshold
+    )
+
+    fun <T> effectsSpring(visibilityThreshold: T? = null): SpringSpec<T> = spring(
+        dampingRatio = Spring.DampingRatioNoBouncy,
+        stiffness = 720f,
         visibilityThreshold = visibilityThreshold
     )
 
@@ -81,26 +87,26 @@ object MotionSpecs {
     )
 
     fun <T> smoothBouncySpring(visibilityThreshold: T? = null): SpringSpec<T> = spring(
-        dampingRatio = 0.75f,
-        stiffness = 400f,
+        dampingRatio = 0.68f,
+        stiffness = 460f,
         visibilityThreshold = visibilityThreshold
     )
 
     fun <T> contentSizeSpring(visibilityThreshold: T? = null): SpringSpec<T> = spring(
-        dampingRatio = 0.72f,
-        stiffness = 380f,
+        dampingRatio = 0.66f,
+        stiffness = 440f,
         visibilityThreshold = visibilityThreshold
     )
 
-    fun dpSpring(): SpringSpec<Dp> = smoothBouncySpring(visibilityThreshold = Dp.VisibilityThreshold)
+    fun dpSpring(): SpringSpec<Dp> = expressiveSpring(visibilityThreshold = Dp.VisibilityThreshold)
 
     fun intOffsetSpring(): SpringSpec<IntOffset> =
-        smoothBouncySpring(visibilityThreshold = IntOffset.VisibilityThreshold)
+        expressiveSpring(visibilityThreshold = IntOffset.VisibilityThreshold)
 
     fun intSizeSpring(): SpringSpec<IntSize> =
         contentSizeSpring(visibilityThreshold = IntSize.VisibilityThreshold)
 
-    fun colorSpring(): SpringSpec<Color> = smoothBouncySpring()
+    fun colorSpring(): SpringSpec<Color> = effectsSpring()
 
     val BouncyEnter: EnterTransition =
         fadeIn(animationSpec = smoothBouncySpring()) +

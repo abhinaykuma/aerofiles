@@ -243,24 +243,26 @@ fun BouncyFab(
     val isPressed by interactionSource.collectIsPressedAsState()
 
     val cornerRadius by animateDpAsState(
-        targetValue = if (isPressed) 14.dp else 28.dp,
+        targetValue = if (isPressed) 16.dp else 29.dp,
         animationSpec = MotionSpecs.dpSpring(),
         label = "fabCornerMorph"
     )
 
     val iconRotation by animateFloatAsState(
-        targetValue = if (isPressed) 10f else 0f,
-        animationSpec = MotionSpecs.smoothBouncySpring(visibilityThreshold = 0.1f),
+        targetValue = if (isPressed) 12f else 0f,
+        animationSpec = MotionSpecs.expressiveSpring(visibilityThreshold = 0.1f),
         label = "fabIconTilt"
     )
 
     val shape = RoundedCornerShape(cornerRadius)
+    val isCircularIconOnly = !expanded || label == null
 
     Surface(
         modifier = modifier
+            .then(if (isCircularIconOnly) Modifier.size(58.dp) else Modifier)
             .clip(shape)
             .bouncyClick(
-                pressedScale = 0.91f,
+                pressedScale = 0.89f,
                 role = Role.Button,
                 interactionSource = interactionSource,
                 onClick = onClick
@@ -268,24 +270,34 @@ fun BouncyFab(
         shape = shape,
         color = containerColor,
         contentColor = contentColor,
-        tonalElevation = 0.dp,
-        shadowElevation = 0.dp
+        tonalElevation = 2.dp,
+        shadowElevation = 4.dp
     ) {
-        Row(
-            modifier = Modifier.padding(
-                horizontal = if (expanded && label != null) 20.dp else 18.dp,
-                vertical = 16.dp
-            ),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = contentDescription,
-                modifier = Modifier
-                    .size(24.dp)
-                    .graphicsLayer { rotationZ = iconRotation }
-            )
-            if (expanded && label != null) {
+        if (isCircularIconOnly) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = contentDescription,
+                    modifier = Modifier
+                        .size(24.dp)
+                        .graphicsLayer { rotationZ = iconRotation }
+                )
+            }
+        } else {
+            Row(
+                modifier = Modifier.padding(
+                    horizontal = 20.dp,
+                    vertical = 16.dp
+                ),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = contentDescription,
+                    modifier = Modifier
+                        .size(24.dp)
+                        .graphicsLayer { rotationZ = iconRotation }
+                )
                 Spacer(modifier = Modifier.width(10.dp))
                 Text(
                     text = label,
@@ -316,7 +328,7 @@ fun BouncyIconButton(
         targetValue = when {
             isPressed -> 12.dp
             active -> 16.dp
-            else -> 24.dp
+            else -> size / 2
         },
         animationSpec = MotionSpecs.dpSpring(),
         label = "iconBtnCorner"
@@ -636,27 +648,32 @@ fun <T> ExpressiveNavigationBar(
     ) {
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            color = MaterialTheme.colorScheme.surfaceContainer,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
             shape = containerShape,
-            tonalElevation = if (floating) 3.dp else 0.dp,
-            shadowElevation = if (floating) 6.dp else 0.dp
+            border = if (floating) {
+                BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f))
+            } else {
+                null
+            },
+            tonalElevation = if (floating) 4.dp else 0.dp,
+            shadowElevation = if (floating) 8.dp else 0.dp
         ) {
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
                     .then(if (!floating) Modifier.navigationBarsPadding() else Modifier)
                     .padding(horizontal = 12.dp, vertical = 10.dp)
-                    .height(60.dp)
+                    .height(62.dp)
             ) {
                 val itemWidth = maxWidth / destinations.size.coerceAtLeast(1)
-                val pillWidth = (itemWidth - 12.dp).coerceAtLeast(52.dp)
+                val pillWidth = (itemWidth - 10.dp).coerceAtLeast(56.dp)
                 val targetPillXPx = with(density) {
                     (itemWidth * selectedIndex + (itemWidth - pillWidth) / 2f).toPx()
                 }
 
                 val animatedPillXPx by animateFloatAsState(
                     targetValue = targetPillXPx,
-                    animationSpec = MotionSpecs.smoothBouncySpring(visibilityThreshold = 0.5f),
+                    animationSpec = MotionSpecs.expressiveSpring(visibilityThreshold = 0.5f),
                     label = "navPillX"
                 )
 

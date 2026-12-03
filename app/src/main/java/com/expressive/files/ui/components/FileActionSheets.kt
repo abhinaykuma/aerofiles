@@ -509,7 +509,7 @@ private fun FileDetailsSheetContent(
                 BouncyButton(
                     onClick = onTrash,
                     leadingIcon = Icons.Rounded.DeleteOutline,
-                    text = "Recycle Bin",
+                    text = "Bin",
                     containerColor = MaterialTheme.colorScheme.errorContainer,
                     contentColor = MaterialTheme.colorScheme.onErrorContainer,
                     modifier = Modifier.weight(1f)

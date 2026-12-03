@@ -464,7 +464,8 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         if (browserTabs.isEmpty() || activeBrowserTabIndex !in browserTabs.indices) return this
         val resolvedItems = itemsOverride ?: directoryItems
         val tabTitle = when {
-            currentVolumeKind == StorageVolumeKind.VAULT -> "Private Vault"
+            currentVolumeKind == StorageVolumeKind.VAULT -> "Vault"
+            currentVolumeKind == StorageVolumeKind.TRASH -> "Bin"
             activeCategoryFilter != FileCategory.ALL -> activeCategoryFilter.label
             else -> pathBreadcrumbs.lastOrNull()?.label ?: currentPath.substringAfterLast('/').ifBlank { "Files" }
         }
@@ -866,7 +867,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                     statusBanner = res.fold(
                         onSuccess = { n ->
                             if (state.currentVolumeKind == StorageVolumeKind.TRASH) "Shredded $n item(s)"
-                            else "Moved $n item(s) to Recycle Bin"
+                            else "Moved $n item(s) to Bin"
                         },
                         onFailure = { e -> "Delete failed: ${e.message}" }
                     )
@@ -884,7 +885,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                     activeSheet = ActiveSheet.None,
                     activeViewer = ActiveViewer.None,
                     statusBanner = res.fold(
-                        onSuccess = { "Moved \"${file.name}\" to Recycle Bin" },
+                        onSuccess = { "Moved \"${file.name}\" to Bin" },
                         onFailure = { e -> "Trash failed: ${e.message}" }
                     )
                 )
@@ -957,7 +958,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                     activeSheet = ActiveSheet.None,
                     activeViewer = ActiveViewer.None,
                     statusBanner = res.fold(
-                        onSuccess = { "Encrypted \"${file.name}\" into Private Vault" },
+                        onSuccess = { "Encrypted \"${file.name}\" into Vault" },
                         onFailure = { e -> "Encryption failed: ${e.message}" }
                     )
                 )
@@ -1020,9 +1021,9 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 currentVolumeId = vaultVol?.id ?: "vault",
                 currentVolumeKind = StorageVolumeKind.VAULT,
                 currentPath = vaultPath,
-                pathBreadcrumbs = listOf(BreadcrumbItem(vaultPath, "Private Vault")),
+                pathBreadcrumbs = listOf(BreadcrumbItem(vaultPath, "Vault")),
                 activeCategoryFilter = FileCategory.ALL,
-                statusBanner = "Private Vault unlocked"
+                statusBanner = "Vault unlocked"
             ).syncActiveTab()
         }
         reloadCurrentList()
@@ -1044,7 +1045,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 showVaultUnlock = false,
                 directoryItems = if (s.currentVolumeKind == StorageVolumeKind.VAULT) emptyList() else s.directoryItems,
                 browserTabs = sanitizedTabs,
-                statusBanner = if (silent) s.statusBanner else "Private Vault locked"
+                statusBanner = if (silent) s.statusBanner else "Vault locked"
             )
         }
     }
@@ -1105,7 +1106,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 it.copy(
                     burstGroups = updated,
                     statusBanner = res.fold(
-                        onSuccess = { n -> "Moved $n burst shot(s) to Recycle Bin" },
+                        onSuccess = { n -> "Moved $n burst shot(s) to Bin" },
                         onFailure = { e -> "Burst cleanup failed: ${e.message}" }
                     )
                 )
@@ -1159,7 +1160,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 it.copy(
                     duplicateGroups = updatedGroups,
                     statusBanner = res.fold(
-                        onSuccess = { n -> "Moved $n duplicate(s) to Recycle Bin" },
+                        onSuccess = { n -> "Moved $n duplicate(s) to Bin" },
                         onFailure = { e -> "Failed: ${e.message}" }
                     )
                 )
@@ -1188,7 +1189,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             _uiState.update {
                 it.copy(
                     statusBanner = res.fold(
-                        onSuccess = { n -> "Moved $n clutter items (${formatFileSize(bytes)}) to Recycle Bin" },
+                        onSuccess = { n -> "Moved $n clutter items (${formatFileSize(bytes)}) to Bin" },
                         onFailure = { e -> "Cleanup failed: ${e.message}" }
                     )
                 )
@@ -1504,6 +1505,17 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         }
         val order = shuffled.map { it.category }
         _uiState.update { it.copy(categoryBuckets = shuffled, categoryOrder = order) }
+        viewModelScope.launch { dataStore.saveCategoryOrder(order) }
+    }
+
+    fun swapSmartCategories(fromIndex: Int, toIndex: Int) {
+        val current = _uiState.value.categoryBuckets.toMutableList()
+        if (fromIndex !in current.indices || toIndex !in current.indices || fromIndex == toIndex) return
+        val tmp = current[fromIndex]
+        current[fromIndex] = current[toIndex]
+        current[toIndex] = tmp
+        val order = current.map { it.category }
+        _uiState.update { it.copy(categoryBuckets = current, categoryOrder = order) }
         viewModelScope.launch { dataStore.saveCategoryOrder(order) }
     }
 

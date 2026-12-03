@@ -24,9 +24,11 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.CleaningServices
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.Lan
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Policy
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Shield
@@ -74,6 +76,10 @@ fun SettingsScreen(
     onOpenAutomation: () -> Unit,
     onToggleMessagingGroup: (String) -> Unit,
     onCleanMessagingClutter: () -> Unit,
+    onToggleCleanupSelection: (String) -> Unit,
+    onRunCleanup: () -> Unit,
+    onOpenDuplicateFinder: () -> Unit,
+    onOpenBurstCleaner: () -> Unit,
     onOpenWifiTransfer: () -> Unit,
     onOpenNetworkBrowser: () -> Unit,
     onRequestShizukuPermission: () -> Unit,
@@ -89,6 +95,7 @@ fun SettingsScreen(
 ) {
     val corner = LocalExpressiveCornerRadius.current
     var messagingExpanded by remember { mutableStateOf(false) }
+    var cleanerExpanded by remember { mutableStateOf(false) }
 
     Surface(
         modifier = modifier
@@ -234,7 +241,121 @@ fun SettingsScreen(
                                 onClick = onCleanMessagingClutter,
                                 enabled = state.selectedMessagingBytes > 0L,
                                 leadingIcon = Icons.Rounded.CleaningServices,
-                                text = "Clean ${formatFileSize(state.selectedMessagingBytes)} to Recycle Bin",
+                                text = "Clean ${formatFileSize(state.selectedMessagingBytes)} to Bin",
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                }
+            }
+
+            item(key = "cleaners_pair", contentType = "grid") {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Surface(
+                        shape = RoundedCornerShape(corner),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(corner))
+                            .bouncyClick(onClick = onOpenDuplicateFinder)
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                            }
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text("Exact Duplicates", style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("SHA-256 matcher", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(corner),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(corner))
+                            .bouncyClick(onClick = onOpenBurstCleaner)
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                            }
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text("Burst Cleaner", style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("Similar photo finder", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+
+            item(key = "storage_cleaner", contentType = "expandable") {
+                BouncyExpandableCard(
+                    expanded = cleanerExpanded,
+                    onToggleExpand = { cleanerExpanded = !cleanerExpanded },
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    header = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(42.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(MaterialTheme.colorScheme.primaryContainer),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Rounded.CleaningServices, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column {
+                                Text("System Clutter & Large Files", style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    text = if (state.cleanupSuggestions.isEmpty()) "No residual APKs or empty folders"
+                                    else "${formatFileSize(state.selectedCleanupBytes)} ready to clean",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                ) {
+                    if (state.cleanupSuggestions.isEmpty()) {
+                        Text("Everything looks clean.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            state.cleanupSuggestions.forEach { item ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceContainer)
+                                        .bouncyClick { onToggleCleanupSelection(item.id) }
+                                        .padding(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(item.title, style = MaterialTheme.typography.titleSmall)
+                                        Text("${item.subtitle} • ${item.sizeLabel}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    BouncySwitch(checked = item.selected, onCheckedChange = { onToggleCleanupSelection(item.id) })
+                                }
+                            }
+                            BouncyButton(
+                                onClick = onRunCleanup,
+                                enabled = state.selectedCleanupBytes > 0L,
+                                leadingIcon = Icons.Rounded.CleaningServices,
+                                text = "Move ${formatFileSize(state.selectedCleanupBytes)} to Bin",
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }

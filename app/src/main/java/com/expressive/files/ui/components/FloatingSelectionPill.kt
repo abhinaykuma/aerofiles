@@ -178,7 +178,7 @@ fun FloatingSelectionPill(
                     item(key = "act_delete") {
                         PillActionButton(
                             icon = Icons.Rounded.DeleteOutline,
-                            label = "Delete to Recycle Bin",
+                            label = "Delete to Bin",
                             isDestructive = true,
                             onClick = onDelete
                         )

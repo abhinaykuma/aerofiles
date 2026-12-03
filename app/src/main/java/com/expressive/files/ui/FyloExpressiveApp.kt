@@ -320,6 +320,11 @@ fun FyloExpressiveApp(
         dynamicColor = state.appearance.dynamicColor,
         cornerRadiusDp = state.appearance.cornerRadiusDp
     ) {
+        val showNewFolderFab = !state.isSelectionMode &&
+            state.currentDestination == AppDestination.BROWSE &&
+            !(state.currentVolumeKind == StorageVolumeKind.VAULT && !state.isVaultUnlocked) &&
+            state.hasAllFilesAccess
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -407,18 +412,14 @@ fun FyloExpressiveApp(
             },
             floatingActionButton = {
                 AnimatedVisibility(
-                    visible = !state.isSelectionMode &&
-                        state.currentDestination == AppDestination.BROWSE &&
-                        !(state.currentVolumeKind == StorageVolumeKind.VAULT && !state.isVaultUnlocked) &&
-                        state.hasAllFilesAccess,
+                    visible = showNewFolderFab,
                     enter = MotionSpecs.PopEnter,
                     exit = MotionSpecs.PopExit
                 ) {
                     BouncyFab(
                         onClick = { viewModel.openSheet(ActiveSheet.CreateFolder) },
                         icon = Icons.Rounded.CreateNewFolder,
-                        contentDescription = "New Folder",
-                        label = "New Folder"
+                        contentDescription = "New Folder"
                     )
                 }
             }
@@ -452,7 +453,7 @@ fun FyloExpressiveApp(
                             onOpenVolume = { vol -> viewModel.openVolume(vol, promptBiometricVault) },
                             onOpenCategory = viewModel::openCategoryInBrowser,
                             onShuffleCategories = viewModel::shuffleSmartCategories,
-                            onMoveCategory = viewModel::moveSmartCategory,
+                            onSwapCategories = viewModel::swapSmartCategories,
                             onResetCategoryOrder = viewModel::resetSmartCategoryOrder,
                             onOpenAutoOrganize = { viewModel.openSheet(ActiveSheet.AutoOrganize) },
                             onOpenDuplicates = viewModel::openDuplicateFinder,
@@ -494,11 +495,7 @@ fun FyloExpressiveApp(
                             onRescan = viewModel::refreshAll,
                             onLaunchDocumentScanner = launchDocumentScanner,
                             onOpenImageTool = { mode -> viewModel.openSheet(ActiveSheet.ImageStudioTool(mode)) },
-                            onToggleCleanupSelection = viewModel::toggleCleanupSuggestion,
-                            onRunCleanup = viewModel::runSelectedCleanup,
                             onOpenApkInspector = viewModel::openApkInspector,
-                            onOpenDuplicateFinder = viewModel::openDuplicateFinder,
-                            onOpenBurstCleaner = viewModel::openBurstCleaner,
                             onOpenVault = {
                                 val vault = state.volumes.firstOrNull { it.kind == StorageVolumeKind.VAULT }
                                 if (vault != null) viewModel.openVolume(vault, promptBiometricVault)
@@ -510,7 +507,7 @@ fun FyloExpressiveApp(
                                 } else if (state.isVaultUnlocked) {
                                     viewModel.openVaultSetup(isChanging = true)
                                 } else {
-                                    viewModel.showStatus("Unlock Private Vault first to change lock settings")
+                                    viewModel.showStatus("Unlock Vault first to change lock settings")
                                     promptBiometricVault()
                                 }
                             },
@@ -526,7 +523,11 @@ fun FyloExpressiveApp(
                     exit = MotionSpecs.BouncyExit,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(horizontal = 20.dp, vertical = 14.dp)
+                        .padding(
+                            start = 16.dp,
+                            end = if (showNewFolderFab) 86.dp else 16.dp,
+                            bottom = 14.dp
+                        )
                 ) {
                     Surface(
                         shape = CircleShape,
@@ -590,6 +591,10 @@ fun FyloExpressiveApp(
                     onOpenAutomation = viewModel::openAutomationOverlay,
                     onToggleMessagingGroup = viewModel::toggleMessagingGroup,
                     onCleanMessagingClutter = viewModel::cleanSelectedMessagingClutter,
+                    onToggleCleanupSelection = viewModel::toggleCleanupSuggestion,
+                    onRunCleanup = viewModel::runSelectedCleanup,
+                    onOpenDuplicateFinder = viewModel::openDuplicateFinder,
+                    onOpenBurstCleaner = viewModel::openBurstCleaner,
                     onOpenWifiTransfer = { viewModel.openSheet(ActiveSheet.WifiTransfer) },
                     onOpenNetworkBrowser = { viewModel.openSheet(ActiveSheet.NetworkBrowser) },
                     onRequestShizukuPermission = viewModel::requestShizukuPermission,

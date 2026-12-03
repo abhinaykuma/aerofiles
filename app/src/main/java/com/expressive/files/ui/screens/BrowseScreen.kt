@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -293,27 +294,30 @@ fun BrowseScreen(
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
                         modifier = Modifier
+                            .defaultMinSize(minWidth = 136.dp)
                             .clip(CircleShape)
                             .bouncyClick(pressedScale = 0.94f) { onSelectTab(idx) }
                     ) {
                         Row(
                             modifier = Modifier.padding(
-                                start = 14.dp,
-                                end = if (state.browserTabs.size > 1) 8.dp else 14.dp,
-                                top = 7.dp,
-                                bottom = 7.dp
+                                start = 18.dp,
+                                end = if (state.browserTabs.size > 1) 10.dp else 18.dp,
+                                top = 10.dp,
+                                bottom = 10.dp
                             ),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
                                 text = tab.title,
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
                             )
                             if (state.browserTabs.size > 1) {
+                                Spacer(modifier = Modifier.width(12.dp))
                                 Surface(
                                     shape = CircleShape,
                                     color = if (isActive) {
@@ -322,7 +326,7 @@ fun BrowseScreen(
                                         MaterialTheme.colorScheme.surfaceContainerHighest
                                     },
                                     modifier = Modifier
-                                        .size(20.dp)
+                                        .size(24.dp)
                                         .clip(CircleShape)
                                         .bouncyClick(pressedScale = 0.85f) { onCloseTab(idx) }
                                 ) {
@@ -330,7 +334,7 @@ fun BrowseScreen(
                                         Icon(
                                             Icons.Rounded.Close,
                                             contentDescription = "Close tab",
-                                            modifier = Modifier.size(13.dp)
+                                            modifier = Modifier.size(14.dp)
                                         )
                                     }
                                 }
@@ -348,12 +352,12 @@ fun BrowseScreen(
                             .bouncyClick(pressedScale = 0.92f, onClick = onAddTab)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Icon(Icons.Rounded.Add, contentDescription = "New tab", modifier = Modifier.size(16.dp))
-                            Text("Tab", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                            Icon(Icons.Rounded.Add, contentDescription = "New tab", modifier = Modifier.size(18.dp))
+                            Text("Tab", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -565,13 +569,13 @@ fun BrowseScreen(
                         Spacer(modifier = Modifier.height(16.dp))
                         val vs = state.vaultSettings
                         Text(
-                            text = if (vs.isConfigured) "Private Vault Locked" else "Set Up Private Vault",
+                            text = if (vs.isConfigured) "Vault Locked" else "Set Up Vault",
                             style = MaterialTheme.typography.titleLarge
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
                             text = if (vs.isConfigured) {
-                                "Files inside the Vault are AES256-GCM encrypted. Unlock with ${vs.lockType.label}."
+                                "Files inside Vault are AES256-GCM encrypted. Unlock with ${vs.lockType.label}."
                             } else {
                                 "Create a PIN, Password, or Pattern lock to protect AES256-GCM encrypted files."
                             },
@@ -582,7 +586,7 @@ fun BrowseScreen(
                         BouncyButton(
                             onClick = onUnlockVault,
                             leadingIcon = Icons.Rounded.Lock,
-                            text = if (vs.isConfigured) "Unlock Private Vault" else "Create Vault Lock"
+                            text = if (vs.isConfigured) "Unlock Vault" else "Create Vault Lock"
                         )
                     }
                 }

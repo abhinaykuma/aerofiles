@@ -15,7 +15,7 @@ enum class StorageVolumeKind(val label: String) {
     INTERNAL("Internal"),
     REMOVABLE("Removable"),
     VAULT("Vault"),
-    TRASH("Recycle Bin")
+    TRASH("Bin")
 }
 
 @Serializable
@@ -213,7 +213,7 @@ data class RemoteEntry(
 @Serializable
 enum class JanitorActionType(val label: String) {
     MOVE_TO_FOLDER("Move to folder"),
-    MOVE_TO_TRASH("Move to Recycle Bin")
+    MOVE_TO_TRASH("Move to Bin")
 }
 
 @Serializable

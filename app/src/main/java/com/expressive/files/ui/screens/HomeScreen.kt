@@ -1,9 +1,11 @@
 package com.expressive.files.ui.screens
 
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,9 +32,6 @@ import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Book
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.ChevronLeft
-import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DarkMode
@@ -55,7 +54,6 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Slideshow
-import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material.icons.rounded.VideoFile
 import androidx.compose.material3.Icon
@@ -64,17 +62,30 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import com.expressive.files.data.CategoryBucket
 import com.expressive.files.data.FileCategory
 import com.expressive.files.data.FileItem
@@ -105,7 +116,7 @@ fun HomeScreen(
     onOpenVolume: (StorageVolumeInfo) -> Unit,
     onOpenCategory: (FileCategory) -> Unit,
     onShuffleCategories: () -> Unit,
-    onMoveCategory: (FileCategory, Int) -> Unit,
+    onSwapCategories: (Int, Int) -> Unit,
     onResetCategoryOrder: () -> Unit,
     onOpenAutoOrganize: () -> Unit,
     onOpenDuplicates: () -> Unit,
@@ -122,7 +133,7 @@ fun HomeScreen(
         ThemeMode.LIGHT -> false
     }
     val corner = LocalExpressiveCornerRadius.current
-    var arrangeCategories by remember { mutableStateOf(false) }
+    val haptic = LocalHapticFeedback.current
 
     LazyColumn(
         modifier = modifier
@@ -142,14 +153,16 @@ fun HomeScreen(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "AeroFiles",
-                        style = MaterialTheme.typography.headlineMedium,
+                        style = MaterialTheme.typography.displaySmall,
                         color = MaterialTheme.colorScheme.onBackground
                     )
-                    Text(
-                        text = if (state.hasAllFilesAccess) "Real-time device storage" else "Storage access needed",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    if (!state.hasAllFilesAccess) {
+                        Text(
+                            text = "Storage access needed",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     BouncyIconButton(
@@ -370,12 +383,18 @@ fun HomeScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text(
-                    text = "Smart Categories",
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.weight(1f)
-                )
-                if (arrangeCategories && state.categoryOrder.isNotEmpty()) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Categories",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    Text(
+                        text = "Hold & drag a card onto another to swap",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+                    )
+                }
+                if (state.categoryOrder.isNotEmpty()) {
                     BouncyIconButton(
                         onClick = onResetCategoryOrder,
                         icon = Icons.Rounded.RestartAlt,
@@ -389,47 +408,125 @@ fun HomeScreen(
                     contentDescription = "Shuffle categories",
                     size = 34.dp
                 )
-                BouncyIconButton(
-                    onClick = { arrangeCategories = !arrangeCategories },
-                    icon = if (arrangeCategories) Icons.Rounded.Check else Icons.Rounded.SwapHoriz,
-                    contentDescription = if (arrangeCategories) "Done arranging" else "Reorder categories",
-                    active = arrangeCategories,
-                    size = 34.dp
-                )
             }
         }
 
-        val bucketRows = state.categoryBuckets.chunked(3)
-        items(
-            items = bucketRows,
-            key = { row -> row.joinToString("_") { it.category.name } },
-            contentType = { "category_row" }
-        ) { rowItems ->
-            Row(
+        item(key = "categories_grid", contentType = "category_grid") {
+            val buckets = state.categoryBuckets
+            val latestBuckets by rememberUpdatedState(buckets)
+            val tileRects = remember { mutableStateMapOf<Int, Rect>() }
+            var gridCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+            var draggedIdx by remember { mutableStateOf<Int?>(null) }
+            var targetIdx by remember { mutableStateOf<Int?>(null) }
+            var dragOffset by remember { mutableStateOf(Offset.Zero) }
+
+            val bucketRows = buckets.chunked(3)
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .animateContentSize(animationSpec = MotionSpecs.intSizeSpring()),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    .onGloballyPositioned { gridCoords = it }
+                    .pointerInput(buckets.size) {
+                        detectDragGesturesAfterLongPress(
+                            onDragStart = { startPos ->
+                                val hitIdx = tileRects.entries.firstOrNull { (_, r) -> r.contains(startPos) }?.key
+                                if (hitIdx != null && hitIdx in latestBuckets.indices) {
+                                    draggedIdx = hitIdx
+                                    targetIdx = hitIdx
+                                    dragOffset = Offset.Zero
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                }
+                            },
+                            onDrag = { change, dragAmount ->
+                                val active = draggedIdx ?: return@detectDragGesturesAfterLongPress
+                                change.consume()
+                                dragOffset += dragAmount
+                                val originRect = tileRects[active] ?: return@detectDragGesturesAfterLongPress
+                                val fingerCenter = originRect.center + dragOffset
+                                val hit = tileRects.entries.firstOrNull { (_, r) -> r.contains(fingerCenter) }?.key
+                                if (hit != null && hit != targetIdx && hit in latestBuckets.indices) {
+                                    targetIdx = hit
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                            },
+                            onDragCancel = {
+                                draggedIdx = null
+                                targetIdx = null
+                                dragOffset = Offset.Zero
+                            },
+                            onDragEnd = {
+                                val from = draggedIdx
+                                val to = targetIdx
+                                if (from != null && to != null && from != to) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onSwapCategories(from, to)
+                                }
+                                draggedIdx = null
+                                targetIdx = null
+                                dragOffset = Offset.Zero
+                            }
+                        )
+                    }
             ) {
-                rowItems.forEach { bucket ->
-                    val globalIndex = state.categoryBuckets.indexOfFirst { it.category == bucket.category }
-                    CategoryBucketTile(
-                        bucket = bucket,
-                        corner = corner,
-                        arrangeMode = arrangeCategories,
-                        canMoveBack = globalIndex > 0,
-                        canMoveForward = globalIndex in 0 until state.categoryBuckets.lastIndex,
-                        onMoveBack = { onMoveCategory(bucket.category, -1) },
-                        onMoveForward = { onMoveCategory(bucket.category, 1) },
-                        onClick = {
-                            if (arrangeCategories) onMoveCategory(bucket.category, 1)
-                            else onOpenCategory(bucket.category)
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                repeat(3 - rowItems.size) {
-                    Spacer(modifier = Modifier.weight(1f))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .animateContentSize(animationSpec = MotionSpecs.intSizeSpring()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    bucketRows.forEachIndexed { rowIdx, rowItems ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            rowItems.forEachIndexed { colIdx, bucket ->
+                                val globalIdx = rowIdx * 3 + colIdx
+                                val isDragged = draggedIdx == globalIdx
+                                val isDropTarget = draggedIdx != null && targetIdx == globalIdx && !isDragged
+                                val tileScale by animateFloatAsState(
+                                    targetValue = when {
+                                        isDragged -> 1.07f
+                                        isDropTarget -> 0.93f
+                                        else -> 1f
+                                    },
+                                    animationSpec = MotionSpecs.expressiveSpring(visibilityThreshold = 0.002f),
+                                    label = "catScale_${bucket.category.name}"
+                                )
+
+                                CategoryBucketTile(
+                                    bucket = bucket,
+                                    corner = corner,
+                                    isDragged = isDragged,
+                                    isDropTarget = isDropTarget,
+                                    onClick = { onOpenCategory(bucket.category) },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .zIndex(if (isDragged) 12f else 0f)
+                                        .onGloballyPositioned { coords ->
+                                            val parent = gridCoords
+                                            if (parent != null && parent.isAttached && coords.isAttached) {
+                                                val topLeft = parent.localPositionOf(coords, Offset.Zero)
+                                                tileRects[globalIdx] = Rect(
+                                                    topLeft,
+                                                    Size(coords.size.width.toFloat(), coords.size.height.toFloat())
+                                                )
+                                            }
+                                        }
+                                        .graphicsLayer {
+                                            scaleX = tileScale
+                                            scaleY = tileScale
+                                            if (isDragged) {
+                                                translationX = dragOffset.x
+                                                translationY = dragOffset.y
+                                                rotationZ = -1.8f
+                                            }
+                                        }
+                                )
+                            }
+                            repeat(3 - rowItems.size) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -534,26 +631,41 @@ private fun VolumeCard(
 private fun CategoryBucketTile(
     bucket: CategoryBucket,
     corner: androidx.compose.ui.unit.Dp,
-    arrangeMode: Boolean = false,
-    canMoveBack: Boolean = false,
-    canMoveForward: Boolean = false,
-    onMoveBack: () -> Unit = {},
-    onMoveForward: () -> Unit = {},
+    isDragged: Boolean = false,
+    isDropTarget: Boolean = false,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val shape = RoundedCornerShape(corner)
     val accent = categoryAccent(bucket.category)
+    val cardColor by animateColorAsState(
+        targetValue = when {
+            isDragged -> MaterialTheme.colorScheme.surfaceContainerHigh
+            isDropTarget -> MaterialTheme.colorScheme.primaryContainer
+            else -> MaterialTheme.colorScheme.surfaceContainerLow
+        },
+        animationSpec = MotionSpecs.effectsSpring(),
+        label = "catCardBg_${bucket.category.name}"
+    )
     Surface(
         modifier = modifier
             .clip(shape)
             .then(
-                if (arrangeMode) Modifier.border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f), shape)
-                else Modifier
+                if (isDragged || isDropTarget) {
+                    Modifier.border(
+                        width = if (isDragged) 2.dp else 1.5.dp,
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = if (isDragged) 0.9f else 0.7f),
+                        shape = shape
+                    )
+                } else {
+                    Modifier
+                }
             )
             .bouncyClick(onClick = onClick),
         shape = shape,
-        color = MaterialTheme.colorScheme.surfaceContainerLow
+        color = cardColor,
+        tonalElevation = if (isDragged) 6.dp else 0.dp,
+        shadowElevation = if (isDragged) 10.dp else 0.dp
     ) {
         Column(modifier = Modifier.padding(13.dp)) {
             Box(
@@ -573,50 +685,6 @@ private fun CategoryBucketTile(
             Spacer(modifier = Modifier.height(8.dp))
             Text(bucket.label, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text("${bucket.itemCount} • ${bucket.sizeLabel}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            AnimatedVisibility(visible = arrangeMode) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = if (canMoveBack) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainer,
-                        modifier = Modifier
-                            .size(26.dp)
-                            .clip(CircleShape)
-                            .bouncyClick(enabled = canMoveBack, pressedScale = 0.85f, onClick = onMoveBack)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.ChevronLeft,
-                                contentDescription = "Move earlier",
-                                tint = if (canMoveBack) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    }
-                    Surface(
-                        shape = CircleShape,
-                        color = if (canMoveForward) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainer,
-                        modifier = Modifier
-                            .size(26.dp)
-                            .clip(CircleShape)
-                            .bouncyClick(enabled = canMoveForward, pressedScale = 0.85f, onClick = onMoveForward)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.ChevronRight,
-                                contentDescription = "Move later",
-                                tint = if (canMoveForward) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    }
-                }
-            }
         }
     }
 }

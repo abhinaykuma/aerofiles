@@ -535,7 +535,7 @@ fun VaultUnlockFullScreen(
                 }
 
                 Text(
-                    text = "Private Vault",
+                    text = "Vault",
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold,
                     color = textPrimary
