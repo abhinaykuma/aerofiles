@@ -97,15 +97,32 @@ object UpdateChecker {
                 var apkName = ""
                 var apkSize = 0L
                 if (assets != null) {
+                    var fallbackUrl = ""
+                    var fallbackName = ""
+                    var fallbackSize = 0L
                     for (i in 0 until assets.length()) {
                         val asset = assets.optJSONObject(i) ?: continue
                         val name = asset.optString("name", "")
-                        if (name.endsWith(".apk", ignoreCase = true)) {
-                            apkUrl = asset.optString("browser_download_url", "")
+                        if (!name.endsWith(".apk", ignoreCase = true)) continue
+                        val lower = name.lowercase()
+                        val url = asset.optString("browser_download_url", "")
+                        val size = asset.optLong("size", 0L)
+                        val isFossAsset = "foss" in lower || "fdroid" in lower
+                        if (!isFossAsset) {
+                            apkUrl = url
                             apkName = name
-                            apkSize = asset.optLong("size", 0L)
+                            apkSize = size
                             break
+                        } else if (fallbackUrl.isEmpty()) {
+                            fallbackUrl = url
+                            fallbackName = name
+                            fallbackSize = size
                         }
+                    }
+                    if (apkUrl.isEmpty()) {
+                        apkUrl = fallbackUrl
+                        apkName = fallbackName
+                        apkSize = fallbackSize
                     }
                 }
 

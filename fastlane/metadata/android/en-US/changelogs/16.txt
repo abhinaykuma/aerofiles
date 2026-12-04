@@ -1,0 +1,2 @@
+- Fixed GitHub updater asset selection so in-app updates always select the full GitHub APK instead of the FOSS build.
+- Standardized release asset naming (`aerofiles.v2.3.apk` before `foss-aerofiles.v2.3.apk`) so v1.x-v2.1 devices also receive the full APK cleanly.
