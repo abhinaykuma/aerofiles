@@ -672,22 +672,35 @@ fun SettingsScreen(
                         }
                         Spacer(modifier = Modifier.width(14.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("AeroFiles v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleMedium)
                             Text(
-                                text = upd.statusLabel,
+                                text = if (BuildConfig.ENABLE_SELF_UPDATER) {
+                                    "AeroFiles v${BuildConfig.VERSION_NAME}"
+                                } else {
+                                    "AeroFiles v${BuildConfig.VERSION_NAME} (FOSS)"
+                                },
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                            Text(
+                                text = if (BuildConfig.ENABLE_SELF_UPDATER) {
+                                    upd.statusLabel
+                                } else {
+                                    "Updates managed via F-Droid / IzzyOnDroid / Obtainium"
+                                },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        Spacer(modifier = Modifier.width(10.dp))
-                        if (upd.availableUpdate != null) {
-                            BouncyButton(onClick = onOpenUpdateSheet, text = "Update")
-                        } else {
-                            BouncyButton(
-                                onClick = onCheckForUpdates,
-                                enabled = !upd.isChecking && !upd.isDownloading,
-                                text = if (upd.isChecking) "Checking…" else "Check Updates"
-                            )
+                        if (BuildConfig.ENABLE_SELF_UPDATER) {
+                            Spacer(modifier = Modifier.width(10.dp))
+                            if (upd.availableUpdate != null) {
+                                BouncyButton(onClick = onOpenUpdateSheet, text = "Update")
+                            } else {
+                                BouncyButton(
+                                    onClick = onCheckForUpdates,
+                                    enabled = !upd.isChecking && !upd.isDownloading,
+                                    text = if (upd.isChecking) "Checking…" else "Check Updates"
+                                )
+                            }
                         }
                     }
                 }

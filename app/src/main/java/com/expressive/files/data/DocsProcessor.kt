@@ -17,11 +17,9 @@ import android.provider.OpenableColumns
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
+import com.expressive.files.platform.DocumentScanPlatform
+import com.expressive.files.platform.OcrPageResult
 import com.expressive.files.ui.components.PowerPointParser
-import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.text.Text
-import com.google.mlkit.vision.text.TextRecognition
-import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
@@ -36,10 +34,7 @@ import com.tom_roush.pdfbox.pdmodel.graphics.image.JPEGFactory
 import com.tom_roush.pdfbox.pdmodel.graphics.state.RenderingMode
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 import org.apache.poi.hssf.usermodel.HSSFWorkbook
 import org.apache.poi.hwpf.HWPFDocument
 import org.apache.poi.hwpf.extractor.WordExtractor
@@ -355,13 +350,15 @@ object DocsProcessor {
                 throw IllegalStateException("No scanned pages found")
             }
 
-            val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+            val recognizer = runCatching { DocumentScanPlatform.createOcrRecognizer() }.getOrNull()
             val ocrTextBuilder = StringBuilder()
 
             PDDocument().use { pdfDoc ->
                 pageBitmaps.forEachIndexed { idx, bmp ->
-                    val recognized: Text? = runCatching { recognizeBitmapText(recognizer, bmp) }.getOrNull()
-                    val pageText = recognized?.text?.trim().orEmpty()
+                    val recognized: OcrPageResult? = runCatching {
+                        DocumentScanPlatform.recognizeBitmap(recognizer, bmp)
+                    }.getOrNull()
+                    val pageText = recognized?.fullText?.trim().orEmpty()
                     if (pageText.isNotEmpty()) {
                         if (ocrTextBuilder.isNotEmpty()) ocrTextBuilder.append("\n\n--- Page ${idx + 1} ---\n")
                         ocrTextBuilder.append(pageText)
@@ -376,25 +373,22 @@ object DocsProcessor {
                         cs.drawImage(pdImage, 0f, 0f, pageRect.width, pageRect.height)
 
                         // Embed invisible searchable text layer directly aligned with OCR line coordinates
-                        if (recognized != null && recognized.textBlocks.isNotEmpty()) {
+                        if (recognized != null && recognized.lines.isNotEmpty()) {
                             val sx = pageRect.width / bmp.width.coerceAtLeast(1).toFloat()
                             val sy = pageRect.height / bmp.height.coerceAtLeast(1).toFloat()
                             cs.setRenderingMode(RenderingMode.NEITHER)
-                            recognized.textBlocks.forEach { block ->
-                                block.lines.forEach { line ->
-                                    val safeStr = sanitizeWinAnsi(line.text)
-                                    val box = line.boundingBox
-                                    if (safeStr.isNotBlank() && box != null) {
-                                        val xPt = (box.left * sx).coerceIn(4f, pageRect.width - 20f)
-                                        val yPt = (pageRect.height - box.bottom * sy).coerceIn(8f, pageRect.height - 8f)
-                                        val fontSz = (box.height() * sy).coerceIn(7f, 24f)
-                                        runCatching {
-                                            cs.beginText()
-                                            cs.setFont(PDType1Font.HELVETICA, fontSz)
-                                            cs.newLineAtOffset(xPt, yPt)
-                                            cs.showText(safeStr)
-                                            cs.endText()
-                                        }
+                            recognized.lines.forEach { line ->
+                                val safeStr = sanitizeWinAnsi(line.text)
+                                if (safeStr.isNotBlank()) {
+                                    val xPt = (line.left * sx).coerceIn(4f, pageRect.width - 20f)
+                                    val yPt = (pageRect.height - line.bottom * sy).coerceIn(8f, pageRect.height - 8f)
+                                    val fontSz = ((line.bottom - line.top) * sy).coerceIn(7f, 24f)
+                                    runCatching {
+                                        cs.beginText()
+                                        cs.setFont(PDType1Font.HELVETICA, fontSz)
+                                        cs.newLineAtOffset(xPt, yPt)
+                                        cs.showText(safeStr)
+                                        cs.endText()
                                     }
                                 }
                             }
@@ -416,20 +410,6 @@ object DocsProcessor {
 
             outPdf to fullText
         }
-    }
-
-    private suspend fun recognizeBitmapText(
-        recognizer: com.google.mlkit.vision.text.TextRecognizer,
-        bitmap: Bitmap
-    ): Text = suspendCancellableCoroutine { cont ->
-        val img = InputImage.fromBitmap(bitmap, 0)
-        recognizer.process(img)
-            .addOnSuccessListener { result ->
-                if (cont.isActive) cont.resume(result)
-            }
-            .addOnFailureListener { err ->
-                if (cont.isActive) cont.resumeWithException(err)
-            }
     }
 
     private fun sanitizeWinAnsi(input: String): String =

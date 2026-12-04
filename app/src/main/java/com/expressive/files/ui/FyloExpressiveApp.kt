@@ -84,15 +84,12 @@ import com.expressive.files.ui.screens.HomeScreen
 import com.expressive.files.ui.screens.SettingsScreen
 import com.expressive.files.ui.screens.ToolsScreen
 import rikka.shizuku.Shizuku
+import com.expressive.files.BuildConfig
+import com.expressive.files.platform.DocumentScanPlatform
 import com.expressive.files.ui.theme.BouncyFileManagerTheme
 import com.expressive.files.ui.theme.ThemeMode
 import com.expressive.files.ui.viewmodel.FileManagerViewModel
-import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
-import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
-import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
 import kotlinx.coroutines.delay
-import java.io.File
-import java.io.FileOutputStream
 
 @Composable
 fun FyloExpressiveApp(
@@ -129,38 +126,40 @@ fun FyloExpressiveApp(
         }
     }
 
-    // ML Kit Document Scanner result launcher (built-in OCR + searchable PDF layer)
+    // Document Scanner result launcher (ML Kit + OCR on full flavor; pure image-to-PDF picker on FOSS flavor)
     val scannerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult()
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
-            val scanResult = GmsDocumentScanningResult.fromActivityResultIntent(result.data)
-            val pageUris = scanResult?.pages?.mapNotNull { it.imageUri }.orEmpty()
-            val pdfUri = scanResult?.pdf?.uri
+            val (pageUris, pdfUri) = DocumentScanPlatform.parseScanResult(result.data)
             viewModel.handleScannedDocumentResult(pageUris, pdfUri)
         }
     }
 
+    val fossImagePdfPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            viewModel.handleScannedDocumentResult(uris, null)
+        }
+    }
+
     val launchDocumentScanner: () -> Unit = {
-        val activity = context as? Activity
-        if (activity != null) {
-            val options = GmsDocumentScannerOptions.Builder()
-                .setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_FULL)
-                .setGalleryImportAllowed(true)
-                .setPageLimit(20)
-                .setResultFormats(
-                    GmsDocumentScannerOptions.RESULT_FORMAT_PDF,
-                    GmsDocumentScannerOptions.RESULT_FORMAT_JPEG
+        if (!BuildConfig.HAS_GMS_SCANNER) {
+            fossImagePdfPicker.launch(arrayOf("image/*"))
+        } else {
+            val activity = context as? Activity
+            if (activity != null) {
+                DocumentScanPlatform.startDocumentScan(
+                    activity = activity,
+                    onIntentSender = { intentSender ->
+                        scannerLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
+                    },
+                    onFailure = { err ->
+                        viewModel.showStatus("Document scanner unavailable: ${err.localizedMessage}")
+                    }
                 )
-                .build()
-            GmsDocumentScanning.getClient(options)
-                .getStartScanIntent(activity)
-                .addOnSuccessListener { intentSender ->
-                    scannerLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
-                }
-                .addOnFailureListener { err ->
-                    viewModel.showStatus("Document scanner unavailable: ${err.localizedMessage}")
-                }
+            }
         }
     }
 

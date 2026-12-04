@@ -124,6 +124,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     private fun schedulePostFirstFrameUpdateCheck() {
         runCatching { UpdateChecker.scheduleBackgroundUpdateChecks(getApplication()) }
+        if (!BuildConfig.ENABLE_SELF_UPDATER) return
         viewModelScope.launch(safeHandler) {
             delay(1600L)
             checkForUpdates(userInitiated = false)
@@ -1656,6 +1657,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun checkForUpdates(userInitiated: Boolean) {
+        if (!BuildConfig.ENABLE_SELF_UPDATER) return
         if (_uiState.value.updateState.isChecking || _uiState.value.updateState.isDownloading) return
         _uiState.update {
             it.copy(
@@ -2017,6 +2019,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         onNeedInstallPermission: (Intent) -> Unit,
         onLaunchInstaller: (Intent) -> Unit
     ) {
+        if (!BuildConfig.ENABLE_SELF_UPDATER) return
         val currentUpdate = _uiState.value.updateState
         val existingPath = currentUpdate.downloadedApkPath
         if (existingPath != null && File(existingPath).exists()) {

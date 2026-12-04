@@ -22,12 +22,26 @@ android {
         applicationId = "com.expressive.files"
         minSdk = 26
         targetSdk = 35
-        versionCode = 14
-        versionName = "2.1"
+        versionCode = 15
+        versionName = "2.2"
         multiDexEnabled = true
 
         vectorDrawables {
             useSupportLibrary = true
+        }
+    }
+
+    flavorDimensions += "distribution"
+    productFlavors {
+        create("full") {
+            dimension = "distribution"
+            buildConfigField("boolean", "ENABLE_SELF_UPDATER", "true")
+            buildConfigField("boolean", "HAS_GMS_SCANNER", "true")
+        }
+        create("foss") {
+            dimension = "distribution"
+            buildConfigField("boolean", "ENABLE_SELF_UPDATER", "false")
+            buildConfigField("boolean", "HAS_GMS_SCANNER", "false")
         }
     }
 
@@ -151,8 +165,8 @@ dependencies {
     implementation(libs.stax.api)
     implementation(libs.aalto.xml)
 
-    implementation(libs.mlkit.document.scanner)
-    implementation(libs.mlkit.text.recognition)
+    "fullImplementation"(libs.mlkit.document.scanner)
+    "fullImplementation"(libs.mlkit.text.recognition)
     implementation(libs.nanohttpd)
     implementation(libs.smbj) {
         exclude(group = "org.slf4j", module = "slf4j-api")

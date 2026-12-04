@@ -1,0 +1,13 @@
+AeroFiles is an offline-first Material You 3 Expressive file manager for Android built with Kotlin and Jetpack Compose.
+
+Key Features:
+- Material 3 Expressive UI with 120Hz spring physics, predictive back navigation stack, customizable Overview sections, and numbered multi-tab browsing (0, 1, 2...).
+- Built-in Office & Document Viewers: PDF viewer & annotator, Word (.docx/.doc), PowerPoint (.pptx/.ppt with speaker notes), Excel/CSV, EPUB, code/text, fonts, and archives (.zip/.tar/.7z).
+- Unified Docs Hub: Convert PDF to/from Word, PPT, Excel, and TXT; compress documents; add or remove PDF password protection locally.
+- Built-in Photo Editor & Image Edit Studio: Rotate, flip, crop ratios, Brightness/Contrast/Saturation sliders, filter presets, watermarks, Target KB compression, dimension resize, and JPG/PNG/WEBP/BMP/ICO conversion.
+- AES-256-GCM Private Vault: Lock files with Password, PIN, Pattern, Fingerprint, or Face Lock with automatic lock when leaving the Vault.
+- Integrated Music & Video Players: Synced .lrc lyrics scanning/import, waveform visualizer, VLC-style gesture video player with brightness/volume/seek gestures, speeds, and PiP.
+- Opt-In Smart Automation: WorkManager rules (all OFF by default) with Execution History Undo logs.
+- Utilities: Wi-Fi PC Transfer browser server, SMB/FTP/WebDAV client, Shizuku Android/data bridge, APK Inspector, Duplicate & Burst cleaners.
+
+Privacy: 100% on-device file processing with zero ads and zero tracking.

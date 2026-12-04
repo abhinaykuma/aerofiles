@@ -1,0 +1,3 @@
+- Added clean FOSS build flavor (zero proprietary GMS dependencies or self-updater) alongside full release flavor.
+- Added F-Droid and IzzyOnDroid Fastlane store metadata.
+- Built-in Photo Editor, numbered browser tabs, Settings quick toggles, and Android 10-17 stability hardening.

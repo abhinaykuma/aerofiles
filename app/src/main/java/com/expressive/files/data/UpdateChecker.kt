@@ -267,6 +267,10 @@ object UpdateChecker {
     }
 
     fun scheduleBackgroundUpdateChecks(context: Context) {
+        if (!BuildConfig.ENABLE_SELF_UPDATER) {
+            WorkManager.getInstance(context).cancelUniqueWork(UPDATE_WORK_NAME)
+            return
+        }
         val constraints = Constraints.Builder()
             .setRequiredNetworkType(NetworkType.CONNECTED)
             .build()
@@ -306,6 +310,7 @@ class UpdateCheckWorker(
     params: WorkerParameters
 ) : CoroutineWorker(appContext, params) {
     override suspend fun doWork(): Result {
+        if (!BuildConfig.ENABLE_SELF_UPDATER) return Result.success()
         val res = UpdateChecker.checkLatestRelease()
         val info = res.getOrNull()
         if (info != null) {
