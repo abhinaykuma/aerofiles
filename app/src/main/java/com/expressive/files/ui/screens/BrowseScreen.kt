@@ -58,6 +58,7 @@ import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RestoreFromTrash
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Splitscreen
 import androidx.compose.material3.Icon
@@ -144,6 +145,8 @@ fun BrowseScreen(
     onCloseTab: (Int) -> Unit = {},
     onRecoverFile: (FileItem) -> Unit = {},
     onRecoverAllFromBin: () -> Unit = {},
+    onChangeVaultLock: () -> Unit = {},
+    onLockVault: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val corner = LocalExpressiveCornerRadius.current
@@ -245,14 +248,8 @@ fun BrowseScreen(
             SearchPillBar(
                 query = state.searchQuery,
                 onQueryChange = onSearchQueryChange,
-                placeholder = if (state.searchInsidePdfContent) "Search names & inside PDFs…" else "Search files…",
+                placeholder = "Search files & documents…",
                 modifier = Modifier.weight(1f)
-            )
-            BouncyIconButton(
-                onClick = onTogglePdfContentSearch,
-                icon = Icons.Rounded.PictureAsPdf,
-                contentDescription = "Toggle PDF content search",
-                active = state.searchInsidePdfContent
             )
             BouncyIconButton(
                 onClick = onToggleGridView,
@@ -526,6 +523,51 @@ fun BrowseScreen(
                     if (!isCurrent) {
                         Icon(Icons.Rounded.ChevronRight, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
+                }
+            }
+        }
+
+        // Unlocked Vault quick-actions banner (Change PIN/Password/Pattern or Lock anytime)
+        AnimatedVisibility(
+            visible = state.currentVolumeKind == StorageVolumeKind.VAULT &&
+                state.isVaultUnlocked &&
+                !state.isSelectionMode,
+            enter = MotionSpecs.BouncyEnter,
+            exit = MotionSpecs.BouncyExit
+        ) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                shape = RoundedCornerShape(corner),
+                color = MaterialTheme.colorScheme.tertiaryContainer,
+                contentColor = MaterialTheme.colorScheme.onTertiaryContainer
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Vault (${state.vaultSettings.lockType.label})",
+                        style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier.weight(1f)
+                    )
+                    BouncyButton(
+                        onClick = onChangeVaultLock,
+                        leadingIcon = Icons.Rounded.Security,
+                        text = "Change Lock",
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        contentColor = MaterialTheme.colorScheme.onSurface
+                    )
+                    BouncyIconButton(
+                        onClick = onLockVault,
+                        icon = Icons.Rounded.Lock,
+                        contentDescription = "Lock Vault",
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        size = 40.dp
+                    )
                 }
             }
         }

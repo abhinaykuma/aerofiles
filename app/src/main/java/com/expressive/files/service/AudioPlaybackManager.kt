@@ -515,7 +515,10 @@ class AudioPlaybackManager(
 
         val rawText = lrcRaw ?: if (audioFile.exists()) extractEmbeddedId3Lyrics(audioFile) else null
         if (rawText.isNullOrBlank()) return null to emptyList()
+        return parseLrcContent(rawText)
+    }
 
+    private fun parseLrcContent(rawText: String): Pair<String?, List<SyncedLyricLine>> {
         val lrcRegex = Regex("\\[(\\d{1,2}):(\\d{2})(?:\\.(\\d{1,3}))?\\]")
         val synced = mutableListOf<SyncedLyricLine>()
         val plainLines = mutableListOf<String>()
@@ -553,6 +556,88 @@ class AudioPlaybackManager(
         val sortedSynced = synced.sortedBy { it.timeMs }
         val plain = plainLines.joinToString("\n").ifBlank { rawText.trim().takeIf { it.isNotBlank() } }
         return plain to sortedSynced
+    }
+
+    suspend fun importLyricsFromUri(uri: Uri): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            val track = _state.value.currentTrack ?: throw IllegalStateException("No track playing")
+            val rawText = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                ?.takeIf { it.isNotBlank() }
+                ?: throw IllegalStateException("Selected lyrics file is empty")
+            applyRawLyricsToCurrentTrack(track, rawText)
+        }
+    }
+
+    suspend fun searchDeviceLyricsForCurrentTrack(): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            val track = _state.value.currentTrack ?: throw IllegalStateException("No track playing")
+            val details = _trackDetails.value
+            val cleanTitle = (details?.title ?: track.name.substringBeforeLast('.'))
+                .lowercase().replace(Regex("[^a-z0-9\\s]"), " ").trim()
+            val tokens = cleanTitle.split(Regex("\\s+")).filter { it.length >= 3 }
+
+            val root = Environment.getExternalStorageDirectory()
+            val dirs = listOfNotNull(
+                File(track.path).parentFile,
+                File(root, "Lyrics"),
+                File(root, "Music/Lyrics"),
+                File(root, "Music"),
+                File(root, "Download"),
+                File(root, "Downloads"),
+                File(root, "Documents")
+            ).distinctBy { it.absolutePath }
+
+            var foundText: String? = null
+            var scanned = 0
+            for (d in dirs) {
+                if (!d.exists() || !d.isDirectory || scanned >= 600) continue
+                val queue = ArrayDeque<File>()
+                queue.add(d)
+                while (queue.isNotEmpty() && scanned < 600 && foundText == null) {
+                    val cur = queue.removeFirst()
+                    cur.listFiles().orEmpty().forEach { f ->
+                        if (scanned >= 600 || foundText != null) return@forEach
+                        if (f.isDirectory && !f.name.startsWith(".")) {
+                            queue.addLast(f)
+                        } else if (f.isFile && (f.extension.equals("lrc", true) || f.extension.equals("txt", true))) {
+                            scanned++
+                            val lname = f.nameWithoutExtension.lowercase()
+                            val hit = lname == cleanTitle ||
+                                (tokens.isNotEmpty() && tokens.all { t -> lname.contains(t) })
+                            if (hit && f.canRead() && f.length() <= 512_000L) {
+                                val raw = runCatching { f.readText() }.getOrNull()
+                                if (!raw.isNullOrBlank()) foundText = raw
+                            }
+                        }
+                    }
+                }
+                if (foundText != null) break
+            }
+
+            val raw = foundText ?: throw IllegalStateException("No matching .lrc file found on device — try importing a .lrc file")
+            applyRawLyricsToCurrentTrack(track, raw)
+        }
+    }
+
+    private fun applyRawLyricsToCurrentTrack(track: FileItem, rawText: String): Int {
+        val (plain, synced) = parseLrcContent(rawText)
+        val existing = _trackDetails.value?.takeIf { it.path == track.path } ?: AudioTrackDetails(path = track.path)
+        val updated = existing.copy(
+            lyrics = plain ?: rawText,
+            syncedLyrics = synced
+        )
+        detailsCache.put(track.path, updated)
+        _trackDetails.value = updated
+
+        // Persist sidecar .lrc beside track when writable so synced lyrics load automatically next time
+        runCatching {
+            val audioFile = File(track.path)
+            val lrcTarget = File(audioFile.parentFile, "${audioFile.nameWithoutExtension}.lrc")
+            if (!lrcTarget.exists() && audioFile.parentFile?.canWrite() == true) {
+                lrcTarget.writeText(rawText, Charsets.UTF_8)
+            }
+        }
+        return if (synced.isNotEmpty()) synced.size else (plain?.lines()?.size ?: 1)
     }
 
     private fun extractEmbeddedId3Lyrics(file: File): String? = runCatching {

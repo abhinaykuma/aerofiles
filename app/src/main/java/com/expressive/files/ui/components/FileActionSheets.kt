@@ -1,11 +1,15 @@
 package com.expressive.files.ui.components
 
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -56,8 +60,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -85,6 +91,7 @@ import com.expressive.files.data.ImageProcessor
 import com.expressive.files.data.InstalledAppInfo
 import com.expressive.files.data.JanitorActionType
 import com.expressive.files.data.JanitorRule
+import com.expressive.files.data.JanitorTriggerType
 import com.expressive.files.data.NetworkConnectionConfig
 import com.expressive.files.data.NetworkProtocol
 import com.expressive.files.data.NetworkRepository
@@ -99,7 +106,9 @@ import com.expressive.files.ui.motion.bouncyContentSize
 import com.expressive.files.ui.screens.categoryAccent
 import com.expressive.files.ui.screens.categoryIcon
 import com.expressive.files.ui.theme.ExpressiveRadius
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -340,6 +349,14 @@ fun FileActionSheets(
                         onRefreshAll()
                         onDismiss()
                     },
+                    onStatusMessage = onStatusMessage
+                )
+
+                is ActiveSheet.OcrResult -> OcrResultSheetContent(
+                    pdfFile = activeSheet.pdfFile,
+                    extractedText = activeSheet.extractedText,
+                    onOpenPdf = { onOpenInBuiltInViewer(activeSheet.pdfFile) },
+                    onSharePdf = { onShareFile(activeSheet.pdfFile) },
                     onStatusMessage = onStatusMessage
                 )
 
@@ -1036,6 +1053,7 @@ private fun WifiTransferSheetContent(running: Boolean, url: String, onToggle: ()
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun JanitorRuleEditorSheetContent(
     existing: JanitorRule?,
@@ -1044,8 +1062,9 @@ private fun JanitorRuleEditorSheetContent(
     onCancel: () -> Unit
 ) {
     var name by remember { mutableStateOf(existing?.name ?: "Custom Rule") }
+    var triggerType by remember { mutableStateOf(existing?.triggerType ?: JanitorTriggerType.ON_FILE_CREATED) }
     var source by remember { mutableStateOf(existing?.sourceFolderPath ?: defaultSource) }
-    var extensionsText by remember { mutableStateOf(existing?.extensions?.joinToString(", ") ?: "pdf, docx, pptx") }
+    var extensionsText by remember { mutableStateOf(existing?.extensions?.joinToString(", ") ?: "pdf, docx, apk") }
     var prefix by remember { mutableStateOf(existing?.namePrefixFilter ?: "") }
     var minAgeText by remember { mutableStateOf((existing?.minAgeDays ?: 0).toString()) }
     var actionType by remember { mutableStateOf(existing?.actionType ?: JanitorActionType.MOVE_TO_FOLDER) }
@@ -1056,22 +1075,52 @@ private fun JanitorRuleEditorSheetContent(
         )
     }
 
+    val needsDestFolder = actionType in setOf(
+        JanitorActionType.MOVE_TO_FOLDER,
+        JanitorActionType.COPY_TO_FOLDER,
+        JanitorActionType.EXTRACT_ZIP,
+        JanitorActionType.COMPRESS_WEBP
+    )
+
     Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(if (existing == null) "New Janitor Rule" else "Edit Janitor Rule", style = MaterialTheme.typography.titleLarge)
+        Text(if (existing == null) "New Automation Rule" else "Edit Automation Rule", style = MaterialTheme.typography.titleLarge)
         OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Rule name") }, singleLine = true, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(value = source, onValueChange = { source = it }, label = { Text("Source folder path") }, singleLine = true, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(value = extensionsText, onValueChange = { extensionsText = it }, label = { Text("Extensions (comma-separated)") }, singleLine = true, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth())
+
+        Text("Trigger Schedule", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            JanitorTriggerType.entries.forEach { trig ->
+                BouncyFilterChip(selected = triggerType == trig, onClick = { triggerType = trig }, label = trig.label)
+            }
+        }
+
+        OutlinedTextField(value = source, onValueChange = { source = it }, label = { Text("Watched folder path") }, singleLine = true, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = extensionsText, onValueChange = { extensionsText = it }, label = { Text("Extensions (blank = all files)") }, singleLine = true, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth())
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(value = prefix, onValueChange = { prefix = it }, label = { Text("Prefix filter") }, singleLine = true, shape = RoundedCornerShape(16.dp), modifier = Modifier.weight(1.5f))
             OutlinedTextField(value = minAgeText, onValueChange = { minAgeText = it }, label = { Text("Min age (days)") }, singleLine = true, shape = RoundedCornerShape(16.dp), modifier = Modifier.weight(1f))
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+
+        Text("Automation Action", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             JanitorActionType.entries.forEach { act ->
                 BouncyFilterChip(selected = actionType == act, onClick = { actionType = act }, label = act.label)
             }
         }
-        if (actionType == JanitorActionType.MOVE_TO_FOLDER) {
+        if (needsDestFolder) {
             OutlinedTextField(value = dest, onValueChange = { dest = it }, label = { Text("Destination folder path") }, singleLine = true, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth())
+        } else if (actionType == JanitorActionType.UPLOAD_TO_DRIVE || actionType == JanitorActionType.SEND_TO_WHATSAPP) {
+            Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.secondaryContainer) {
+                Text(
+                    text = if (actionType == JanitorActionType.UPLOAD_TO_DRIVE) {
+                        "Automatically detects new files in the watched folder and prepares a 1-tap Google Drive upload."
+                    } else {
+                        "Automatically detects new files in the watched folder and prepares a 1-tap WhatsApp send."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.padding(12.dp)
+                )
+            }
         }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             BouncyButton(onClick = onCancel, text = "Cancel", containerColor = MaterialTheme.colorScheme.surfaceContainerHigh, contentColor = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
@@ -1079,13 +1128,14 @@ private fun JanitorRuleEditorSheetContent(
                 onClick = {
                     val rule = JanitorRule(
                         id = existing?.id ?: "rule_${UUID.randomUUID().toString().take(8)}",
-                        name = name.trim().ifBlank { "Janitor Rule" },
-                        isEnabled = existing?.isEnabled ?: true,
+                        name = name.trim().ifBlank { "Automation Rule" },
+                        isEnabled = existing?.isEnabled ?: false,
+                        triggerType = triggerType,
                         sourceFolderPath = source.trim(),
                         extensions = extensionsText.split(',').map { it.trim().lowercase().removePrefix(".") }.filter { it.isNotBlank() },
                         namePrefixFilter = prefix.trim(),
                         actionType = actionType,
-                        destinationFolderPath = if (actionType == JanitorActionType.MOVE_TO_FOLDER) dest.trim() else "",
+                        destinationFolderPath = if (needsDestFolder) dest.trim() else "",
                         minAgeDays = minAgeText.toIntOrNull()?.coerceAtLeast(0) ?: 0,
                         lastRunTimestamp = existing?.lastRunTimestamp ?: 0L,
                         lastMovedCount = existing?.lastMovedCount ?: 0
@@ -1105,39 +1155,81 @@ private fun BatchPatternRenameSheetContent(
     onApply: (List<Pair<String, String>>) -> Unit,
     onCancel: () -> Unit
 ) {
-    var template by remember { mutableStateOf("{name}_{index}.{ext}") }
+    var template by remember { mutableStateOf("{Name}_{Counter:001}.{ext}") }
     var findText by remember { mutableStateOf("") }
     var replaceText by remember { mutableStateOf("") }
     var startIndex by remember { mutableIntStateOf(1) }
-    var padDigits by remember { mutableIntStateOf(2) }
+    var padDigits by remember { mutableIntStateOf(3) }
 
-    val dateFormatter = remember { SimpleDateFormat("yyyyMMdd", Locale.US) }
+    val resolutionByPath = remember { mutableStateMapOf<String, String>() }
+    val dateFormatter = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US) }
 
-    val previewRenames = remember(items, template, findText, replaceText, startIndex, padDigits) {
+    LaunchedEffect(items) {
+        withContext(Dispatchers.IO) {
+            items.forEach { file ->
+                if (file.isDirectory || resolutionByPath.containsKey(file.path)) return@forEach
+                val resLabel = when (file.category) {
+                    FileCategory.IMAGES -> runCatching {
+                        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        BitmapFactory.decodeFile(file.path, opts)
+                        if (opts.outWidth > 0 && opts.outHeight > 0) "${opts.outWidth}x${opts.outHeight}" else ""
+                    }.getOrDefault("")
+                    FileCategory.VIDEOS -> runCatching {
+                        val mmr = MediaMetadataRetriever()
+                        try {
+                            mmr.setDataSource(file.path)
+                            val w = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+                            val h = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+                            if (w > 0 && h > 0) "${w}x${h}" else ""
+                        } finally {
+                            mmr.release()
+                        }
+                    }.getOrDefault("")
+                    else -> ""
+                }
+                if (resLabel.isNotEmpty()) {
+                    resolutionByPath[file.path] = resLabel
+                }
+            }
+        }
+    }
+
+    val counterFormatRegex = remember { Regex("\\{Counter:(0+)\\}", RegexOption.IGNORE_CASE) }
+
+    val previewRenames = remember(items, template, findText, replaceText, startIndex, padDigits, resolutionByPath.size) {
         items.mapIndexed { idx, file ->
             val rawName = if (file.isDirectory) file.name else file.name.substringBeforeLast('.', file.name)
             val ext = if (file.isDirectory) "" else file.extension
             val cleanBase = if (findText.isNotEmpty()) rawName.replace(findText, replaceText) else rawName
-            val paddedIndex = (startIndex + idx).toString().padStart(padDigits.coerceIn(1, 4), '0')
+            val num = startIndex + idx
+            val paddedIndex = num.toString().padStart(padDigits.coerceIn(1, 5), '0')
             val dateStr = dateFormatter.format(Date(file.modifiedMillis))
+            val folderName = File(file.parentPath).name.ifBlank { "Files" }
+            val resTag = resolutionByPath[file.path].orEmpty()
 
-            var formatted = template
-                .replace("{name}", cleanBase)
-                .replace("{index}", paddedIndex)
-                .replace("{date}", dateStr)
-                .replace("{ext}", ext)
+            var formatted = counterFormatRegex.replace(template) { m ->
+                num.toString().padStart(m.groupValues[1].length.coerceIn(1, 6), '0')
+            }
+            formatted = formatted
+                .replace("{Name}", cleanBase, ignoreCase = true)
+                .replace("{Counter}", paddedIndex, ignoreCase = true)
+                .replace("{index}", paddedIndex, ignoreCase = true)
+                .replace("{Date}", dateStr, ignoreCase = true)
+                .replace("{Folder}", folderName, ignoreCase = true)
+                .replace("{Res}", resTag, ignoreCase = true)
+                .replace("{ext}", ext, ignoreCase = true)
                 .replace("..", ".")
-                .trim()
-                .trimEnd('.')
+                .replace("__", "_")
+                .trim(' ', '_', '-', '.')
             if (formatted.isBlank()) formatted = file.name
             file to formatted
         }
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("Batch Pattern Rename (${items.size})", style = MaterialTheme.typography.titleLarge)
+        Text("Batch Rename (${items.size})", style = MaterialTheme.typography.titleLarge)
         Text(
-            text = "Tokens: {name}, {index}, {date}, {ext}",
+            text = "Tokens: {Name}, {Date}, {Counter:001}, {Folder}, {Res}, {ext}",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )

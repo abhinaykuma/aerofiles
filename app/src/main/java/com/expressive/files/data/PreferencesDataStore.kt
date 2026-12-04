@@ -36,6 +36,8 @@ class PreferencesDataStore(private val context: Context) {
         val JANITOR_LOGS = stringPreferencesKey("janitor_logs_json")
         val TRASH_META = stringPreferencesKey("trash_meta_json")
         val CATEGORY_ORDER = stringPreferencesKey("smart_category_order_json")
+        val HOME_SECTION_ORDER = stringPreferencesKey("home_section_order_json")
+        val JANITOR_RULES_V6_SEEDED = booleanPreferencesKey("janitor_rules_v6_seeded")
         val VAULT_LOCK_TYPE = stringPreferencesKey("vault_lock_type")
         val VAULT_CREDENTIAL_HASH = stringPreferencesKey("vault_credential_hash")
         val VAULT_CREDENTIAL_SALT = stringPreferencesKey("vault_credential_salt")
@@ -87,6 +89,21 @@ class PreferencesDataStore(private val context: Context) {
         }.getOrDefault(emptyList())
     }
 
+    val homeSectionOrderFlow: Flow<List<HomeSection>> = context.aeroDataStore.data.map { prefs ->
+        val raw = prefs[Keys.HOME_SECTION_ORDER]
+        val parsed = if (raw.isNullOrBlank()) {
+            emptyList()
+        } else {
+            runCatching {
+                json.decodeFromString<List<String>>(raw).mapNotNull { name ->
+                    runCatching { HomeSection.valueOf(name) }.getOrNull()
+                }
+            }.getOrDefault(emptyList())
+        }
+        if (parsed.isEmpty()) HomeSection.entries
+        else (parsed + HomeSection.entries.filter { it !in parsed }).distinct()
+    }
+
     val vaultSecurityFlow: Flow<VaultSecuritySettings> = context.aeroDataStore.data.map { prefs ->
         val type = prefs[Keys.VAULT_LOCK_TYPE]?.let {
             runCatching { VaultAuthType.valueOf(it) }.getOrNull()
@@ -131,7 +148,7 @@ class PreferencesDataStore(private val context: Context) {
 
     suspend fun ensureLatestDefaultRules() {
         context.aeroDataStore.edit { prefs ->
-            if (prefs[Keys.JANITOR_RULES_V5_SEEDED] == true) return@edit
+            if (prefs[Keys.JANITOR_RULES_V6_SEEDED] == true) return@edit
             val existingRaw = prefs[Keys.JANITOR_RULES]
             val current = if (existingRaw.isNullOrBlank()) {
                 defaultJanitorRules()
@@ -146,13 +163,19 @@ class PreferencesDataStore(private val context: Context) {
                 parsed
             }
             prefs[Keys.JANITOR_RULES] = json.encodeToString(current)
-            prefs[Keys.JANITOR_RULES_V5_SEEDED] = true
+            prefs[Keys.JANITOR_RULES_V6_SEEDED] = true
         }
     }
 
     suspend fun saveCategoryOrder(order: List<FileCategory>) {
         context.aeroDataStore.edit { prefs ->
             prefs[Keys.CATEGORY_ORDER] = json.encodeToString(order.map { it.name })
+        }
+    }
+
+    suspend fun saveHomeSectionOrder(order: List<HomeSection>) {
+        context.aeroDataStore.edit { prefs ->
+            prefs[Keys.HOME_SECTION_ORDER] = json.encodeToString(order.map { it.name })
         }
     }
 
@@ -216,7 +239,23 @@ class PreferencesDataStore(private val context: Context) {
             val current = prefs[Keys.JANITOR_LOGS]?.let {
                 runCatching { json.decodeFromString<List<JanitorLogEntry>>(it) }.getOrDefault(emptyList())
             } ?: emptyList()
-            val updated = (listOf(entry) + current).take(25)
+            val updated = (listOf(entry) + current).take(30)
+            prefs[Keys.JANITOR_LOGS] = json.encodeToString(updated)
+        }
+    }
+
+    suspend fun markLogUndone(timestampMillis: Long, ruleName: String) {
+        context.aeroDataStore.edit { prefs ->
+            val current = prefs[Keys.JANITOR_LOGS]?.let {
+                runCatching { json.decodeFromString<List<JanitorLogEntry>>(it) }.getOrDefault(emptyList())
+            } ?: return@edit
+            val updated = current.map { log ->
+                if (log.timestampMillis == timestampMillis && log.ruleName == ruleName) {
+                    log.copy(undone = true)
+                } else {
+                    log
+                }
+            }
             prefs[Keys.JANITOR_LOGS] = json.encodeToString(updated)
         }
     }
@@ -233,23 +272,48 @@ class PreferencesDataStore(private val context: Context) {
     companion object {
         fun defaultJanitorRules(): List<JanitorRule> {
             val download = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).absolutePath
+            val docs = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS).absolutePath
             val root = Environment.getExternalStorageDirectory().absolutePath
             val picturesScreenshots = "${Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES).absolutePath}/Screenshots"
             return listOf(
                 JanitorRule(
-                    id = "rule_study_docs",
-                    name = "Sort Study Docs",
+                    id = "rule_installer_org",
+                    name = "Installer Organizer",
                     isEnabled = false,
+                    triggerType = JanitorTriggerType.ON_FILE_CREATED,
                     sourceFolderPath = download,
-                    extensions = listOf("pdf", "pptx", "docx", "epub"),
+                    extensions = listOf("apk", "xapk"),
                     actionType = JanitorActionType.MOVE_TO_FOLDER,
-                    destinationFolderPath = "$root/Study",
+                    destinationFolderPath = "$download/Installers",
                     minAgeDays = 0
                 ),
                 JanitorRule(
-                    id = "rule_old_apks",
-                    name = "Clean Old APKs",
+                    id = "rule_zip_auto_extract",
+                    name = "Archive Auto-Extractor",
                     isEnabled = false,
+                    triggerType = JanitorTriggerType.ON_FILE_CREATED,
+                    sourceFolderPath = download,
+                    extensions = listOf("zip"),
+                    actionType = JanitorActionType.EXTRACT_ZIP,
+                    destinationFolderPath = "$root/Archives/Extracted",
+                    minAgeDays = 0
+                ),
+                JanitorRule(
+                    id = "rule_screenshot_webp",
+                    name = "Screenshot WebP Saver",
+                    isEnabled = false,
+                    triggerType = JanitorTriggerType.PERIODIC_DAILY,
+                    sourceFolderPath = picturesScreenshots,
+                    extensions = listOf("png"),
+                    actionType = JanitorActionType.COMPRESS_WEBP,
+                    destinationFolderPath = "$picturesScreenshots/Compressed",
+                    minAgeDays = 14
+                ),
+                JanitorRule(
+                    id = "rule_old_apks",
+                    name = "Stale APK Cleaner",
+                    isEnabled = false,
+                    triggerType = JanitorTriggerType.PERIODIC_DAILY,
                     sourceFolderPath = download,
                     extensions = listOf("apk", "xapk"),
                     actionType = JanitorActionType.MOVE_TO_TRASH,
@@ -257,35 +321,26 @@ class PreferencesDataStore(private val context: Context) {
                     minAgeDays = 7
                 ),
                 JanitorRule(
-                    id = "rule_screenshots",
-                    name = "Archive Screenshots",
+                    id = "rule_auto_drive",
+                    name = "Auto-Upload Folder to Drive",
                     isEnabled = false,
-                    sourceFolderPath = picturesScreenshots,
-                    extensions = listOf("png", "jpg"),
-                    namePrefixFilter = "Screenshot_",
-                    actionType = JanitorActionType.MOVE_TO_FOLDER,
-                    destinationFolderPath = "$picturesScreenshots/Archive",
-                    minAgeDays = 14
-                ),
-                JanitorRule(
-                    id = "rule_sort_audio",
-                    name = "Sort Music & Audio",
-                    isEnabled = false,
-                    sourceFolderPath = download,
-                    extensions = listOf("mp3", "m4a", "flac", "wav", "ogg"),
-                    actionType = JanitorActionType.MOVE_TO_FOLDER,
-                    destinationFolderPath = "$root/Music/Sorted",
+                    triggerType = JanitorTriggerType.ON_FILE_CREATED,
+                    sourceFolderPath = "$docs/DriveSync",
+                    extensions = emptyList(),
+                    actionType = JanitorActionType.UPLOAD_TO_DRIVE,
+                    destinationFolderPath = "",
                     minAgeDays = 0
                 ),
                 JanitorRule(
-                    id = "rule_archive_zips",
-                    name = "Archive Old Zips",
+                    id = "rule_auto_whatsapp",
+                    name = "Auto-Send Folder via WhatsApp",
                     isEnabled = false,
-                    sourceFolderPath = download,
-                    extensions = listOf("zip", "rar", "7z", "tar"),
-                    actionType = JanitorActionType.MOVE_TO_FOLDER,
-                    destinationFolderPath = "$root/Archives",
-                    minAgeDays = 7
+                    triggerType = JanitorTriggerType.ON_FILE_CREATED,
+                    sourceFolderPath = "$docs/WhatsAppSend",
+                    extensions = emptyList(),
+                    actionType = JanitorActionType.SEND_TO_WHATSAPP,
+                    destinationFolderPath = "",
+                    minAgeDays = 0
                 )
             )
         }

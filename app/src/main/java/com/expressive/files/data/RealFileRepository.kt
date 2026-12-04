@@ -612,23 +612,45 @@ class RealFileRepository(
         val needle = query.trim().lowercase()
         if (needle.isBlank()) return@withContext emptyList()
 
+        // Stage 0 (SQL fast path ~10ms): hit MediaStore index directly while cold cache warms
+        if (cachedSearchCandidates.isEmpty() && hasAnyReadableAccess()) {
+            val sqlFast = querySingleMediaStoreUri(
+                uri = MediaStore.Files.getContentUri("external"),
+                forcedCategory = null,
+                bookmarks = bookmarks,
+                colorTags = colorTags,
+                selection = "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?",
+                selectionArgs = arrayOf("%${query.trim()}%"),
+                limit = 50
+            )
+            if (sqlFast.isNotEmpty()) {
+                onPartialResults(sqlFast)
+            }
+        }
+
         val candidates = collectSearchCandidates(bookmarks, colorTags)
-        val nameMatches = mutableListOf<FileItem>()
+        val prefixNameMatches = mutableListOf<FileItem>()
+        val containsNameMatches = mutableListOf<FileItem>()
         val cachedContentMatches = mutableListOf<FileItem>()
         val uncachedDocs = mutableListOf<Pair<FileItem, String>>()
 
-        // Pass 1 (instant, <20ms): Filename, audio metadata, and already-cached text index
+        // Pass 1 (instant, <15ms): Filename, audio metadata, and already-cached text index
         for (item in candidates) {
             ensureActive()
-            val inName = item.name.lowercase().contains(needle)
+            val lowerName = item.name.lowercase()
+            if (lowerName.startsWith(needle)) {
+                prefixNameMatches += item
+                continue
+            }
+            val inName = lowerName.contains(needle)
             val inMeta = item.artist?.lowercase()?.contains(needle) == true ||
                 item.album?.lowercase()?.contains(needle) == true
             if (inName || inMeta) {
-                nameMatches += item
+                containsNameMatches += item
                 continue
             }
-            if (!item.isDirectory && item.sizeBytes <= 14L * 1024L * 1024L) {
-                val ext = item.name.substringAfterLast('.', "").lowercase()
+            if (!item.isDirectory && item.sizeBytes <= 10L * 1024L * 1024L) {
+                val ext = lowerName.substringAfterLast('.', "")
                 if (ext in SEARCHABLE_CONTENT_EXTS) {
                     val cached = contentIndexCache[item.path]
                     if (cached != null && cached.first == item.modifiedMillis) {
@@ -643,29 +665,30 @@ class RealFileRepository(
             }
         }
 
-        val initialResults = (cachedContentMatches + nameMatches).take(80)
+        val nameMatches = prefixNameMatches + containsNameMatches
+        val initialResults = (nameMatches + cachedContentMatches).take(80)
         onPartialResults(initialResults)
 
-        if (initialResults.size >= 40 || uncachedDocs.isEmpty()) {
+        if (initialResults.size >= 35 || uncachedDocs.isEmpty()) {
             return@withContext initialResults
         }
 
-        // Pass 2 (bounded parallel IO): scan uncached documents sorted newest-first
+        // Pass 2 (parallel IO): scan top 60 newest uncached documents concurrently
         val streamedContent = java.util.Collections.synchronizedList(mutableListOf<FileItem>())
-        val semaphore = Semaphore(4)
-        val prioritized = uncachedDocs.sortedByDescending { it.first.modifiedMillis }.take(120)
+        val semaphore = Semaphore(6)
+        val prioritized = uncachedDocs.sortedByDescending { it.first.modifiedMillis }.take(60)
 
         coroutineScope {
             prioritized.map { (item, ext) ->
                 async {
                     semaphore.withPermit {
                         ensureActive()
-                        if (cachedContentMatches.size + streamedContent.size + nameMatches.size >= 80) return@async
+                        if (cachedContentMatches.size + streamedContent.size + nameMatches.size >= 60) return@async
                         val snippet = findContentSnippet(File(item.path), ext, needle)
                         if (snippet != null) {
                             streamedContent.add(item.copy(matchedSnippet = snippet))
                             val merged = synchronized(streamedContent) {
-                                (cachedContentMatches + streamedContent + nameMatches).take(80)
+                                (nameMatches + cachedContentMatches + streamedContent).take(80)
                             }
                             onPartialResults(merged)
                         }
@@ -675,7 +698,7 @@ class RealFileRepository(
         }
 
         synchronized(streamedContent) {
-            (cachedContentMatches + streamedContent + nameMatches).take(80)
+            (nameMatches + cachedContentMatches + streamedContent).take(80)
         }
     }
 

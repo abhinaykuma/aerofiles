@@ -22,8 +22,8 @@ android {
         applicationId = "com.expressive.files"
         minSdk = 26
         targetSdk = 35
-        versionCode = 12
-        versionName = "1.9"
+        versionCode = 13
+        versionName = "2.0"
         multiDexEnabled = true
 
         vectorDrawables {
@@ -149,6 +149,7 @@ dependencies {
     implementation(libs.aalto.xml)
 
     implementation(libs.mlkit.document.scanner)
+    implementation(libs.mlkit.text.recognition)
     implementation(libs.nanohttpd)
     implementation(libs.smbj) {
         exclude(group = "org.slf4j", module = "slf4j-api")

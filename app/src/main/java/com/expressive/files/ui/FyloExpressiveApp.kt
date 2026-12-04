@@ -98,7 +98,9 @@ import java.io.FileOutputStream
 fun FyloExpressiveApp(
     viewModel: FileManagerViewModel = viewModel(),
     openUpdateFromNotification: Boolean = false,
-    onConsumedUpdateNotification: () -> Unit = {}
+    onConsumedUpdateNotification: () -> Unit = {},
+    externalOpenUri: Uri? = null,
+    onConsumedExternalUri: () -> Unit = {}
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val audioDetails by viewModel.audioTrackDetails.collectAsStateWithLifecycle()
@@ -127,27 +129,15 @@ fun FyloExpressiveApp(
         }
     }
 
-    // ML Kit Document Scanner result launcher
+    // ML Kit Document Scanner result launcher (built-in OCR + searchable PDF layer)
     val scannerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult()
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
             val scanResult = GmsDocumentScanningResult.fromActivityResultIntent(result.data)
+            val pageUris = scanResult?.pages?.mapNotNull { it.imageUri }.orEmpty()
             val pdfUri = scanResult?.pdf?.uri
-            if (pdfUri != null) {
-                runCatching {
-                    val docsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
-                        .apply { mkdirs() }
-                    val outFile = File(docsDir, "Scan_${System.currentTimeMillis()}.pdf")
-                    context.contentResolver.openInputStream(pdfUri)?.use { input ->
-                        FileOutputStream(outFile).use { output -> input.copyTo(output) }
-                    }
-                    viewModel.showStatus("Saved scanned PDF: ${outFile.name}")
-                    viewModel.refreshAll()
-                }.onFailure { err ->
-                    viewModel.showStatus("Failed saving scan: ${err.message}")
-                }
-            }
+            viewModel.handleScannedDocumentResult(pageUris, pdfUri)
         }
     }
 
@@ -255,6 +245,13 @@ fun FyloExpressiveApp(
         }
     }
 
+    LaunchedEffect(externalOpenUri) {
+        if (externalOpenUri != null) {
+            viewModel.openExternalContentUri(externalOpenUri)
+            onConsumedExternalUri()
+        }
+    }
+
     LaunchedEffect(Unit) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val needed = buildList {
@@ -330,10 +327,9 @@ fun FyloExpressiveApp(
             modifier = Modifier
                 .fillMaxSize()
                 .predictiveBackGesture(
-                    enabled = state.isSelectionMode ||
-                        (state.currentDestination == AppDestination.BROWSE && state.pathBreadcrumbs.size > 1)
+                    enabled = viewModel.canHandleBackNow(state)
                 ) {
-                    if (state.isSelectionMode) viewModel.clearSelection() else viewModel.navigateUp()
+                    viewModel.handleSystemBack()
                 }
         ) {
             Scaffold(
@@ -454,9 +450,10 @@ fun FyloExpressiveApp(
                             },
                             onOpenSettings = viewModel::openSettings,
                             onToggleStorageExpanded = viewModel::toggleStorageCardExpanded,
+                            onMoveHomeSection = viewModel::moveHomeSection,
+                            onResetHomeSectionOrder = viewModel::resetHomeSectionOrder,
                             onOpenVolume = { vol -> viewModel.openVolume(vol, promptBiometricVault) },
                             onOpenCategory = viewModel::openCategoryInBrowser,
-                            onShuffleCategories = viewModel::shuffleSmartCategories,
                             onSwapCategories = viewModel::swapSmartCategories,
                             onResetCategoryOrder = viewModel::resetSmartCategoryOrder,
                             onOpenAutoOrganize = { viewModel.openSheet(ActiveSheet.AutoOrganize) },
@@ -487,6 +484,8 @@ fun FyloExpressiveApp(
                             onToggleFileSelection = viewModel::toggleFileSelection,
                             onPasteClipboard = viewModel::pasteClipboard,
                             onUnlockVault = promptBiometricVault,
+                            onChangeVaultLock = viewModel::openVaultLockEditor,
+                            onLockVault = viewModel::lockVault,
                             onPlayAudioQueue = viewModel::playAudioQueue,
                             onShuffleAudioQueue = viewModel::shuffleAudioQueue,
                             onAddTab = viewModel::addBrowserTab,
@@ -507,21 +506,13 @@ fun FyloExpressiveApp(
                             onOpenDocsConverter = { viewModel.openSheet(ActiveSheet.DocsConverter) },
                             onOpenDocsCompressor = { mode -> viewModel.openSheet(ActiveSheet.DocsCompressor(mode)) },
                             onOpenApkInspector = viewModel::openApkInspector,
+                            onOpenAutomation = viewModel::openAutomationOverlay,
                             onOpenVault = {
                                 val vault = state.volumes.firstOrNull { it.kind == StorageVolumeKind.VAULT }
                                 if (vault != null) viewModel.openVolume(vault, promptBiometricVault)
                                 else promptBiometricVault()
                             },
-                            onOpenVaultSettings = {
-                                if (!state.vaultSettings.isConfigured) {
-                                    viewModel.openVaultSetup(isChanging = false)
-                                } else if (state.isVaultUnlocked) {
-                                    viewModel.openVaultSetup(isChanging = true)
-                                } else {
-                                    viewModel.showStatus("Unlock Vault first to change lock settings")
-                                    promptBiometricVault()
-                                }
-                            },
+                            onOpenVaultSettings = viewModel::openVaultLockEditor,
                             onLockVault = viewModel::lockVault,
                             onOpenPrivacyPolicy = { viewModel.openSheet(ActiveSheet.PrivacyPolicy) }
                         )
@@ -631,7 +622,8 @@ fun FyloExpressiveApp(
                     onToggleRule = viewModel::toggleJanitorRule,
                     onEditRule = { rule -> viewModel.openSheet(ActiveSheet.JanitorRuleEditor(rule)) },
                     onDeleteRule = viewModel::deleteJanitorRule,
-                    onRunJanitorNow = viewModel::runJanitorNow
+                    onRunJanitorNow = viewModel::runJanitorNow,
+                    onUndoLog = viewModel::undoAutomationLog
                 )
             }
 
@@ -668,7 +660,9 @@ fun FyloExpressiveApp(
                         viewModel.openSheet(ActiveSheet.FileDetails(track))
                     },
                     onSelectQueueIndex = viewModel::jumpAudioQueueIndex,
-                    onRemoveQueueIndex = viewModel::removeAudioQueueIndex
+                    onRemoveQueueIndex = viewModel::removeAudioQueueIndex,
+                    onScanDeviceLyrics = viewModel::scanLyricsForCurrentTrack,
+                    onImportLyricsUri = viewModel::importLyricsUriForCurrentTrack
                 )
             }
 

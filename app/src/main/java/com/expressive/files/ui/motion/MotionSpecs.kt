@@ -134,39 +134,47 @@ object MotionSpecs {
 
     val MiniPlayerEnter: EnterTransition =
         slideInVertically(
-            initialOffsetY = { it / 2 },
-            animationSpec = bouncyPlaySpring(visibilityThreshold = IntOffset.VisibilityThreshold)
+            initialOffsetY = { it },
+            animationSpec = expressiveSpring(visibilityThreshold = IntOffset.VisibilityThreshold)
         ) + scaleIn(
-            initialScale = 0.90f,
-            animationSpec = bouncyPlaySpring()
-        ) + fadeIn(animationSpec = smoothBouncySpring())
+            initialScale = 0.92f,
+            animationSpec = expressiveSpring()
+        ) + fadeIn(animationSpec = effectsSpring())
 
     val MiniPlayerExit: ExitTransition =
         slideOutVertically(
-            targetOffsetY = { it / 2 },
-            animationSpec = smoothBouncySpring(visibilityThreshold = IntOffset.VisibilityThreshold)
+            targetOffsetY = { it },
+            animationSpec = expressiveSpring(visibilityThreshold = IntOffset.VisibilityThreshold)
         ) + scaleOut(
-            targetScale = 0.90f,
-            animationSpec = smoothBouncySpring()
-        ) + fadeOut(animationSpec = smoothBouncySpring())
+            targetScale = 0.92f,
+            animationSpec = expressiveSpring()
+        ) + fadeOut(animationSpec = effectsSpring())
 
     val ExpressivePlayerEnter: EnterTransition =
         slideInVertically(
-            initialOffsetY = { it / 4 },
-            animationSpec = bouncyPlaySpring(visibilityThreshold = IntOffset.VisibilityThreshold)
+            initialOffsetY = { (it * 0.65f).toInt() },
+            animationSpec = spring(
+                dampingRatio = 0.74f,
+                stiffness = 380f,
+                visibilityThreshold = IntOffset.VisibilityThreshold
+            )
         ) + scaleIn(
             initialScale = 0.92f,
-            animationSpec = bouncyPlaySpring()
-        ) + fadeIn(animationSpec = smoothBouncySpring())
+            animationSpec = spring(dampingRatio = 0.72f, stiffness = 360f)
+        ) + fadeIn(animationSpec = effectsSpring())
 
     val ExpressivePlayerExit: ExitTransition =
         slideOutVertically(
-            targetOffsetY = { it / 4 },
-            animationSpec = smoothBouncySpring(visibilityThreshold = IntOffset.VisibilityThreshold)
+            targetOffsetY = { (it * 0.75f).toInt() },
+            animationSpec = spring(
+                dampingRatio = 0.85f,
+                stiffness = 460f,
+                visibilityThreshold = IntOffset.VisibilityThreshold
+            )
         ) + scaleOut(
-            targetScale = 0.94f,
-            animationSpec = smoothBouncySpring()
-        ) + fadeOut(animationSpec = smoothBouncySpring())
+            targetScale = 0.90f,
+            animationSpec = expressiveSpring()
+        ) + fadeOut(animationSpec = effectsSpring())
 }
 
 @OptIn(ExperimentalFoundationApi::class)

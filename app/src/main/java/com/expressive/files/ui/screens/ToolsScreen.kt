@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Android
+import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Compress
 import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material.icons.rounded.LocalCafe
@@ -73,6 +74,7 @@ fun ToolsScreen(
     onOpenDocsConverter: () -> Unit,
     onOpenDocsCompressor: (DocsCompressorMode) -> Unit,
     onOpenApkInspector: () -> Unit,
+    onOpenAutomation: () -> Unit = {},
     onOpenVault: () -> Unit,
     onOpenVaultSettings: () -> Unit,
     onLockVault: () -> Unit,
@@ -98,47 +100,28 @@ fun ToolsScreen(
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Tools", style = MaterialTheme.typography.headlineMedium)
                     Text(
-                        text = "Scan, convert, compress & secure",
+                        text = "Scan with OCR, Docs, Images & Vault",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                BouncyIconButton(onClick = onRescan, icon = Icons.Rounded.Refresh, contentDescription = "Rescan")
-            }
-        }
-
-        // Category 1: Capture & Scan
-        item(key = "cat_scan", contentType = "cat_header") {
-            ToolsCategoryLabel("Capture & Scan")
-        }
-
-        item(key = "mlkit_scanner", contentType = "scanner") {
-            Surface(
-                shape = RoundedCornerShape(corner),
-                color = MaterialTheme.colorScheme.primaryContainer,
-                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(corner))
-                    .bouncyClick(pressedScale = 0.97f, onClick = onLaunchDocumentScanner)
-            ) {
-                Row(modifier = Modifier.padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier.size(46.dp).clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surface.copy(alpha = 0.65f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Rounded.DocumentScanner, contentDescription = null)
-                    }
-                    Spacer(modifier = Modifier.width(14.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("ML Kit Document Scanner", style = MaterialTheme.typography.titleMedium)
-                        Text("Multi-page auto-crop camera scan → direct PDF export", style = MaterialTheme.typography.bodyMedium)
-                    }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    BouncyIconButton(
+                        onClick = onLaunchDocumentScanner,
+                        icon = Icons.Rounded.DocumentScanner,
+                        contentDescription = "Document Scanner with OCR",
+                        active = true
+                    )
+                    BouncyIconButton(
+                        onClick = onRescan,
+                        icon = Icons.Rounded.Refresh,
+                        contentDescription = "Rescan"
+                    )
                 }
             }
         }
 
-        // Category 2: Image Edit Studio (Single unified entry for Target KB, Pixel Scale, Dimensions & Format Converter)
+        // Category 1: Image Edit Studio
         item(key = "cat_image_edit", contentType = "cat_header") {
             ToolsCategoryLabel("Image Edit Studio")
         }
@@ -155,66 +138,71 @@ fun ToolsScreen(
             )
         }
 
-        // Category 3: Docs Converter
-        item(key = "cat_docs_converter", contentType = "cat_header") {
-            ToolsCategoryLabel("Docs Converter")
+        // Category 2: Docs (Converter, Compressor, PDF Password)
+        item(key = "cat_docs", contentType = "cat_header") {
+            ToolsCategoryLabel("Docs")
         }
 
-        item(key = "docs_converter_card", contentType = "card") {
-            ToolTile(
-                title = "Docs Converter",
-                subtitle = "PDF ↔ Word, PPT, Excel & TXT",
-                icon = Icons.Rounded.SwapHoriz,
-                active = false,
-                corner = corner,
-                onClick = onOpenDocsConverter,
-                modifier = Modifier.fillMaxWidth()
-            )
-        }
-
-        // Category 4: Docs Compressor (Size Compression + PDF Password Lock/Unlock)
-        item(key = "cat_docs_compressor", contentType = "cat_header") {
-            ToolsCategoryLabel("Docs Compressor")
-        }
-
-        item(key = "docs_compressor_grid", contentType = "grid") {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        item(key = "docs_tools_grid", contentType = "grid") {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 ToolTile(
-                    title = "Compress Docs",
-                    subtitle = "PDF, Excel & PPT to KB",
-                    icon = Icons.Rounded.Compress,
+                    title = "Docs Converter",
+                    subtitle = "PDF ↔ Word, PPT, Excel & TXT",
+                    icon = Icons.Rounded.SwapHoriz,
                     active = false,
                     corner = corner,
-                    onClick = { onOpenDocsCompressor(DocsCompressorMode.COMPRESS_SIZE) },
-                    modifier = Modifier.weight(1f)
+                    onClick = onOpenDocsConverter,
+                    modifier = Modifier.fillMaxWidth()
                 )
-                ToolTile(
-                    title = "PDF Password",
-                    subtitle = "Lock or remove password",
-                    icon = Icons.Rounded.Lock,
-                    active = false,
-                    corner = corner,
-                    onClick = { onOpenDocsCompressor(DocsCompressorMode.PDF_PASSWORD) },
-                    modifier = Modifier.weight(1f)
-                )
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    ToolTile(
+                        title = "Compress Docs",
+                        subtitle = "PDF, Excel & PPT to KB",
+                        icon = Icons.Rounded.Compress,
+                        active = false,
+                        corner = corner,
+                        onClick = { onOpenDocsCompressor(DocsCompressorMode.COMPRESS_SIZE) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    ToolTile(
+                        title = "PDF Password",
+                        subtitle = "Lock or remove password",
+                        icon = Icons.Rounded.Lock,
+                        active = false,
+                        corner = corner,
+                        onClick = { onOpenDocsCompressor(DocsCompressorMode.PDF_PASSWORD) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
         }
 
-        // Category 5: APK Utility
+        // Category 3: Utilities & Automation
         item(key = "cat_utilities", contentType = "cat_header") {
             ToolsCategoryLabel("Utilities")
         }
 
-        item(key = "apk_inspector_tool", contentType = "card") {
-            ToolTile(
-                title = "APK Inspector",
-                subtitle = "Inspect packages, verify signatures & export APKs",
-                icon = Icons.Rounded.Android,
-                active = false,
-                corner = corner,
-                onClick = onOpenApkInspector,
-                modifier = Modifier.fillMaxWidth()
-            )
+        item(key = "apk_automation_row", contentType = "grid") {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                ToolTile(
+                    title = "APK Inspector",
+                    subtitle = "Export & signatures",
+                    icon = Icons.Rounded.Android,
+                    active = false,
+                    corner = corner,
+                    onClick = onOpenApkInspector,
+                    modifier = Modifier.weight(1f)
+                )
+                ToolTile(
+                    title = "Automation Hub",
+                    subtitle = "Smart rules, Drive & WhatsApp",
+                    icon = Icons.Rounded.AutoFixHigh,
+                    active = false,
+                    corner = corner,
+                    onClick = onOpenAutomation,
+                    modifier = Modifier.weight(1f)
+                )
+            }
         }
 
         // Category 4: Vault

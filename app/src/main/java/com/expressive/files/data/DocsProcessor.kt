@@ -18,15 +18,28 @@ import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import com.expressive.files.ui.components.PowerPointParser
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.Text
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.pdmodel.PDPage
+import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
+import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
 import com.tom_roush.pdfbox.pdmodel.encryption.AccessPermission
 import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
 import com.tom_roush.pdfbox.pdmodel.encryption.StandardProtectionPolicy
+import com.tom_roush.pdfbox.pdmodel.font.PDType1Font
+import com.tom_roush.pdfbox.pdmodel.graphics.image.JPEGFactory
+import com.tom_roush.pdfbox.pdmodel.graphics.state.RenderingMode
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import org.apache.poi.hssf.usermodel.HSSFWorkbook
 import org.apache.poi.hwpf.HWPFDocument
 import org.apache.poi.hwpf.extractor.WordExtractor
@@ -295,6 +308,135 @@ object DocsProcessor {
             }
         }
     }
+
+    /**
+     * Built-in Document Scanner OCR:
+     * Runs on-device ML Kit Text Recognition on each scanned page, overlays an invisible
+     * searchable text layer onto the PDF (RenderingMode.NEITHER), and exports the extracted text.
+     */
+    suspend fun saveScannedPdfWithOcr(
+        context: Context,
+        pageImageUris: List<Uri>,
+        fallbackPdfUri: Uri?
+    ): Result<Pair<File, String>> = withContext(Dispatchers.IO) {
+        runCatching {
+            ensurePdfBox(context)
+            val stamp = System.currentTimeMillis()
+            val outDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
+                .let { File(it, "AeroFiles") }.apply { mkdirs() }
+            val outPdf = File(outDir, "Scan_OCR_${stamp % 100000}.pdf")
+
+            val pageBitmaps = mutableListOf<Bitmap>()
+            pageImageUris.forEach { uri ->
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    BitmapFactory.decodeStream(stream)?.let { pageBitmaps += it }
+                }
+            }
+            if (pageBitmaps.isEmpty() && fallbackPdfUri != null) {
+                context.contentResolver.openFileDescriptor(fallbackPdfUri, "r")?.use { pfd ->
+                    PdfRenderer(pfd).use { renderer ->
+                        for (i in 0 until renderer.pageCount.coerceAtMost(20)) {
+                            renderer.openPage(i).use { p ->
+                                val bmp = Bitmap.createBitmap(
+                                    (p.width * 2).coerceAtMost(1800),
+                                    (p.height * 2).coerceAtMost(2400),
+                                    Bitmap.Config.ARGB_8888
+                                )
+                                bmp.eraseColor(Color.WHITE)
+                                p.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                pageBitmaps += bmp
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (pageBitmaps.isEmpty()) {
+                throw IllegalStateException("No scanned pages found")
+            }
+
+            val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+            val ocrTextBuilder = StringBuilder()
+
+            PDDocument().use { pdfDoc ->
+                pageBitmaps.forEachIndexed { idx, bmp ->
+                    val recognized: Text? = runCatching { recognizeBitmapText(recognizer, bmp) }.getOrNull()
+                    val pageText = recognized?.text?.trim().orEmpty()
+                    if (pageText.isNotEmpty()) {
+                        if (ocrTextBuilder.isNotEmpty()) ocrTextBuilder.append("\n\n--- Page ${idx + 1} ---\n")
+                        ocrTextBuilder.append(pageText)
+                    }
+
+                    val pageRect = PDRectangle(595f, (595f * bmp.height / bmp.width.coerceAtLeast(1)).coerceIn(400f, 920f))
+                    val page = PDPage(pageRect)
+                    pdfDoc.addPage(page)
+
+                    val pdImage = JPEGFactory.createFromImage(pdfDoc, bmp, 0.88f)
+                    PDPageContentStream(pdfDoc, page).use { cs ->
+                        cs.drawImage(pdImage, 0f, 0f, pageRect.width, pageRect.height)
+
+                        // Embed invisible searchable text layer directly aligned with OCR line coordinates
+                        if (recognized != null && recognized.textBlocks.isNotEmpty()) {
+                            val sx = pageRect.width / bmp.width.coerceAtLeast(1).toFloat()
+                            val sy = pageRect.height / bmp.height.coerceAtLeast(1).toFloat()
+                            cs.setRenderingMode(RenderingMode.NEITHER)
+                            recognized.textBlocks.forEach { block ->
+                                block.lines.forEach { line ->
+                                    val safeStr = sanitizeWinAnsi(line.text)
+                                    val box = line.boundingBox
+                                    if (safeStr.isNotBlank() && box != null) {
+                                        val xPt = (box.left * sx).coerceIn(4f, pageRect.width - 20f)
+                                        val yPt = (pageRect.height - box.bottom * sy).coerceIn(8f, pageRect.height - 8f)
+                                        val fontSz = (box.height() * sy).coerceIn(7f, 24f)
+                                        runCatching {
+                                            cs.beginText()
+                                            cs.setFont(PDType1Font.HELVETICA, fontSz)
+                                            cs.newLineAtOffset(xPt, yPt)
+                                            cs.showText(safeStr)
+                                            cs.endText()
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    bmp.recycle()
+                }
+                pdfDoc.save(outPdf)
+            }
+
+            val fullText = ocrTextBuilder.toString().trim()
+            if (fullText.isNotEmpty()) {
+                val txtOut = File(outDir, "${outPdf.nameWithoutExtension}.txt")
+                txtOut.writeText(fullText, Charsets.UTF_8)
+                MediaScannerConnection.scanFile(context, arrayOf(outPdf.absolutePath, txtOut.absolutePath), null, null)
+            } else {
+                MediaScannerConnection.scanFile(context, arrayOf(outPdf.absolutePath), null, null)
+            }
+
+            outPdf to fullText
+        }
+    }
+
+    private suspend fun recognizeBitmapText(
+        recognizer: com.google.mlkit.vision.text.TextRecognizer,
+        bitmap: Bitmap
+    ): Text = suspendCancellableCoroutine { cont ->
+        val img = InputImage.fromBitmap(bitmap, 0)
+        recognizer.process(img)
+            .addOnSuccessListener { result ->
+                if (cont.isActive) cont.resume(result)
+            }
+            .addOnFailureListener { err ->
+                if (cont.isActive) cont.resumeWithException(err)
+            }
+    }
+
+    private fun sanitizeWinAnsi(input: String): String =
+        input.map { ch -> if (ch.code in 32..126) ch else ' ' }
+            .joinToString("")
+            .replace(Regex("\\s+"), " ")
+            .trim()
 
     private fun compressPdfToTarget(context: Context, srcFile: File, outFile: File, targetBytes: Long) {
         // Attempt 1: Lossless PDFBox re-save (removes redundant unused structures cleanly)

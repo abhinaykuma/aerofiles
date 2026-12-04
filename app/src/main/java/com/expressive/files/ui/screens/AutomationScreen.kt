@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.CleaningServices
@@ -41,6 +42,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.expressive.files.data.FileManagerUiState
+import com.expressive.files.data.JanitorLogEntry
 import com.expressive.files.data.JanitorRule
 import com.expressive.files.ui.components.BouncyButton
 import com.expressive.files.ui.components.BouncyIconButton
@@ -59,7 +61,8 @@ fun AutomationScreen(
     onToggleRule: (String) -> Unit,
     onEditRule: (JanitorRule?) -> Unit,
     onDeleteRule: (String) -> Unit,
-    onRunJanitorNow: () -> Unit,
+    onRunJanitorNow: (String?) -> Unit,
+    onUndoLog: (JanitorLogEntry) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val corner = LocalExpressiveCornerRadius.current
@@ -143,9 +146,9 @@ fun AutomationScreen(
                     }
                     Spacer(modifier = Modifier.height(14.dp))
                     BouncyButton(
-                        onClick = onRunJanitorNow,
+                        onClick = { onRunJanitorNow(null) },
                         leadingIcon = Icons.Rounded.PlayArrow,
-                        text = "Run Rules Now",
+                        text = "Run Enabled Rules Now",
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
@@ -191,8 +194,8 @@ fun AutomationScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "${rule.extensions.joinToString(", ") { ".$it" }} • ${
-                                    if (rule.minAgeDays == 0) "Immediate" else "> ${rule.minAgeDays}d old"
+                                text = "${rule.triggerType.label} • ${
+                                    if (rule.extensions.isEmpty()) "All files" else rule.extensions.joinToString(", ") { ".$it" }
                                 }",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -243,6 +246,14 @@ fun AutomationScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            BouncyIconButton(
+                                onClick = { onRunJanitorNow(rule.id) },
+                                icon = Icons.Rounded.PlayArrow,
+                                contentDescription = "Run rule now",
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                size = 34.dp
+                            )
                             BouncyIconButton(
                                 onClick = { onEditRule(rule) },
                                 icon = Icons.Rounded.Edit,
@@ -302,9 +313,21 @@ fun AutomationScreen(
                             Text(log.ruleName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                             Text(log.summary, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
+                        if (log.actionRecords.isNotEmpty() && !log.undone) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            BouncyIconButton(
+                                onClick = { onUndoLog(log) },
+                                icon = Icons.AutoMirrored.Rounded.Undo,
+                                contentDescription = "Undo automation actions",
+                                containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                size = 34.dp
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
                         Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
                             Text(
-                                text = log.timestampLabel,
+                                text = if (log.undone) "Undone" else log.timestampLabel,
                                 style = MaterialTheme.typography.labelMedium,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                             )

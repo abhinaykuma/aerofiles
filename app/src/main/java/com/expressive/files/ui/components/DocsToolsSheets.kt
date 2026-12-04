@@ -16,6 +16,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Compress
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
@@ -38,7 +39,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -571,5 +574,76 @@ private fun shareDocResult(
     )
     FileOpener.shareFile(context, item).onFailure {
         onStatusMessage(it.message ?: "Share failed")
+    }
+}
+
+@Composable
+fun OcrResultSheetContent(
+    pdfFile: FileItem,
+    extractedText: String,
+    onOpenPdf: () -> Unit,
+    onSharePdf: () -> Unit,
+    onStatusMessage: (String) -> Unit
+) {
+    val clipboard = LocalClipboardManager.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text("Searchable Scan + OCR", style = MaterialTheme.typography.titleLarge)
+        Text(
+            text = "Saved as ${pdfFile.name} with searchable OCR text layer in Documents/AeroFiles.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = if (extractedText.isBlank()) "No readable text detected on scanned pages."
+                    else extractedText,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 14,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        if (extractedText.isNotBlank()) {
+            BouncyButton(
+                onClick = {
+                    clipboard.setText(AnnotatedString(extractedText))
+                    onStatusMessage("OCR text copied to clipboard")
+                },
+                leadingIcon = Icons.Rounded.ContentCopy,
+                text = "Copy Extracted Text",
+                containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+            BouncyButton(
+                onClick = onSharePdf,
+                leadingIcon = Icons.Rounded.Share,
+                text = "Share PDF",
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f)
+            )
+            BouncyButton(
+                onClick = onOpenPdf,
+                leadingIcon = Icons.Rounded.Description,
+                text = "Open PDF",
+                modifier = Modifier.weight(1f)
+            )
+        }
     }
 }

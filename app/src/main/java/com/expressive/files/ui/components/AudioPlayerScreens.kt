@@ -1,5 +1,8 @@
 package com.expressive.files.ui.components
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -11,6 +14,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -45,6 +49,7 @@ import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.FileOpen
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.MusicNote
@@ -52,6 +57,7 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
@@ -260,7 +266,9 @@ fun AudioNowPlayingScreen(
     onToggleFavorite: (String) -> Unit,
     onOpenTrackDetails: (FileItem) -> Unit,
     onSelectQueueIndex: (Int) -> Unit,
-    onRemoveQueueIndex: (Int) -> Unit
+    onRemoveQueueIndex: (Int) -> Unit,
+    onScanDeviceLyrics: () -> Unit = {},
+    onImportLyricsUri: (Uri) -> Unit = {}
 ) {
     val track = audioState.currentTrack ?: return
     val details = trackDetails?.takeIf { it.path == track.path }
@@ -273,6 +281,22 @@ fun AudioNowPlayingScreen(
 
     var showQueueSheet by remember { mutableStateOf(false) }
     var showSyncedLyricsStage by remember(track.path) { mutableStateOf(false) }
+    var dragDownOffsetY by remember { mutableFloatStateOf(0f) }
+
+    val lrcPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            onImportLyricsUri(uri)
+            showSyncedLyricsStage = true
+        }
+    }
+
+    val animatedSwipeOffsetY by animateFloatAsState(
+        targetValue = dragDownOffsetY,
+        animationSpec = MotionSpecs.expressiveSpring(visibilityThreshold = 0.5f),
+        label = "playerSwipeCollapse"
+    )
 
     val artworkBounce by animateFloatAsState(
         targetValue = if (audioState.isPlaying) 1f else 0.92f,
@@ -284,6 +308,13 @@ fun AudioNowPlayingScreen(
         modifier = Modifier
             .fillMaxSize()
             .zIndex(56f)
+            .graphicsLayer {
+                translationY = animatedSwipeOffsetY
+                val dragFrac = (animatedSwipeOffsetY / 700f).coerceIn(0f, 0.14f)
+                val s = 1f - dragFrac * 0.5f
+                scaleX = s
+                scaleY = s
+            }
             .predictiveBackGesture {
                 if (showSyncedLyricsStage) showSyncedLyricsStage = false
                 else onCollapse()
@@ -299,9 +330,26 @@ fun AudioNowPlayingScreen(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Top Header
+            // Top Header (supports smooth swipe-down to collapse)
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .pointerInput(Unit) {
+                        detectVerticalDragGestures(
+                            onVerticalDrag = { _, dragAmount ->
+                                dragDownOffsetY = (dragDownOffsetY + dragAmount).coerceIn(0f, 360f)
+                            },
+                            onDragEnd = {
+                                if (dragDownOffsetY > 150f) {
+                                    dragDownOffsetY = 0f
+                                    onCollapse()
+                                } else {
+                                    dragDownOffsetY = 0f
+                                }
+                            },
+                            onDragCancel = { dragDownOffsetY = 0f }
+                        )
+                    },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -327,15 +375,13 @@ fun AudioNowPlayingScreen(
                     )
                 }
 
-                if (hasLyrics) {
-                    BouncyIconButton(
-                        onClick = { showSyncedLyricsStage = !showSyncedLyricsStage },
-                        icon = Icons.Rounded.Lyrics,
-                        contentDescription = "Synced lyrics",
-                        active = showSyncedLyricsStage,
-                        size = 44.dp
-                    )
-                }
+                BouncyIconButton(
+                    onClick = { showSyncedLyricsStage = !showSyncedLyricsStage },
+                    icon = Icons.Rounded.Lyrics,
+                    contentDescription = "Synced lyrics",
+                    active = showSyncedLyricsStage || hasLyrics,
+                    size = 44.dp
+                )
 
                 BouncyIconButton(
                     onClick = { onOpenTrackDetails(track) },
@@ -370,12 +416,16 @@ fun AudioNowPlayingScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.SpaceBetween
                 ) {
-                    if (showSyncedLyricsStage && hasLyrics) {
+                    if (showSyncedLyricsStage) {
                         SyncedLyricsStage(
                             syncedLyrics = syncedLyrics,
                             plainLyrics = plainLyrics,
                             positionMs = audioState.positionMs,
                             onSeekTo = onSeekTo,
+                            onScanDeviceLyrics = onScanDeviceLyrics,
+                            onPickLrcFile = {
+                                lrcPickerLauncher.launch(arrayOf("*/*"))
+                            },
                             onCloseLyrics = { showSyncedLyricsStage = false },
                             modifier = Modifier
                                 .weight(1f)
@@ -557,14 +607,16 @@ fun AudioNowPlayingScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        if (hasLyrics) {
-                            BouncyFilterChip(
-                                selected = showSyncedLyricsStage,
-                                onClick = { showSyncedLyricsStage = !showSyncedLyricsStage },
-                                label = if (syncedLyrics.isNotEmpty()) "Synced Lyrics" else "Lyrics",
-                                leadingIcon = Icons.Rounded.Lyrics
-                            )
-                        }
+                        BouncyFilterChip(
+                            selected = showSyncedLyricsStage,
+                            onClick = { showSyncedLyricsStage = !showSyncedLyricsStage },
+                            label = when {
+                                syncedLyrics.isNotEmpty() -> "Synced Lyrics"
+                                plainLyrics.isNotBlank() -> "Lyrics"
+                                else -> "Get Synced Lyrics"
+                            },
+                            leadingIcon = Icons.Rounded.Lyrics
+                        )
 
                         if (hasQueue) {
                             BouncyFilterChip(
@@ -700,6 +752,8 @@ private fun SyncedLyricsStage(
     plainLyrics: String,
     positionMs: Long,
     onSeekTo: (Long) -> Unit,
+    onScanDeviceLyrics: () -> Unit,
+    onPickLrcFile: () -> Unit,
     onCloseLyrics: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -723,7 +777,11 @@ private fun SyncedLyricsStage(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                text = if (syncedLyrics.isNotEmpty()) "Synced Lyrics • Tap line to seek" else "Lyrics",
+                text = when {
+                    syncedLyrics.isNotEmpty() -> "Synced Lyrics • Tap line to seek"
+                    plainLyrics.isNotBlank() -> "Lyrics"
+                    else -> "Get Synchronized Lyrics"
+                },
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.primary
             )
@@ -735,7 +793,41 @@ private fun SyncedLyricsStage(
             )
         }
 
-        if (syncedLyrics.isNotEmpty()) {
+        if (syncedLyrics.isEmpty() && plainLyrics.isBlank()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = "No lyrics loaded for this track yet",
+                    style = MaterialTheme.typography.titleSmall,
+                    textAlign = TextAlign.Center
+                )
+                Text(
+                    text = "Scan your device folders for a matching .lrc file or import a .lrc / .txt lyrics file directly.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+                BouncyButton(
+                    onClick = onScanDeviceLyrics,
+                    leadingIcon = Icons.Rounded.Search,
+                    text = "Scan Device for .lrc",
+                    modifier = Modifier.fillMaxWidth()
+                )
+                BouncyButton(
+                    onClick = onPickLrcFile,
+                    leadingIcon = Icons.Rounded.FileOpen,
+                    text = "Import .lrc / Lyrics File",
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        } else if (syncedLyrics.isNotEmpty()) {
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),

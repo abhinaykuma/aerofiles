@@ -27,11 +27,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Android
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Book
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DarkMode
@@ -52,8 +55,8 @@ import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.SdStorage
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Slideshow
+import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material.icons.rounded.VideoFile
 import androidx.compose.material3.Icon
@@ -90,6 +93,7 @@ import com.expressive.files.data.CategoryBucket
 import com.expressive.files.data.FileCategory
 import com.expressive.files.data.FileItem
 import com.expressive.files.data.FileManagerUiState
+import com.expressive.files.data.HomeSection
 import com.expressive.files.data.StorageVolumeInfo
 import com.expressive.files.data.StorageVolumeKind
 import com.expressive.files.data.formatFileSize
@@ -115,9 +119,10 @@ fun HomeScreen(
     onToggleStorageExpanded: () -> Unit,
     onOpenVolume: (StorageVolumeInfo) -> Unit,
     onOpenCategory: (FileCategory) -> Unit,
-    onShuffleCategories: () -> Unit,
     onSwapCategories: (Int, Int) -> Unit,
     onResetCategoryOrder: () -> Unit,
+    onMoveHomeSection: (HomeSection, Int) -> Unit = { _, _ -> },
+    onResetHomeSectionOrder: () -> Unit = {},
     onOpenAutoOrganize: () -> Unit,
     onOpenDuplicates: () -> Unit,
     onOpenFile: (FileItem) -> Unit,
@@ -135,6 +140,7 @@ fun HomeScreen(
     val corner = LocalExpressiveCornerRadius.current
     val haptic = LocalHapticFeedback.current
     val recentsPreview = remember(state.recentFiles) { state.recentFiles.take(15) }
+    var reorderSections by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = modifier
@@ -170,6 +176,13 @@ fun HomeScreen(
                         onClick = onOpenSearch,
                         icon = Icons.Rounded.Search,
                         contentDescription = "Deep content search",
+                        size = 38.dp
+                    )
+                    BouncyIconButton(
+                        onClick = { reorderSections = !reorderSections },
+                        icon = if (reorderSections) Icons.Rounded.Check else Icons.Rounded.SwapVert,
+                        contentDescription = if (reorderSections) "Done rearranging sections" else "Rearrange sections",
+                        active = reorderSections,
                         size = 38.dp
                     )
                     BouncyIconButton(
@@ -222,348 +235,423 @@ fun HomeScreen(
             }
         }
 
-        item(key = "space_analyzer", contentType = "analyzer") {
-            val primary = state.primaryVolume
-            val total = primary?.totalBytes ?: 0L
-            val used = primary?.usedBytes ?: 0L
-            val fraction = if (total > 0L) used.toFloat() / total.toFloat() else 0f
-
-            BouncyExpandableCard(
-                expanded = state.isStorageCardExpanded,
-                onToggleExpand = onToggleStorageExpanded,
-                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                header = {
-                    Column {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(42.dp)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(MaterialTheme.colorScheme.primaryContainer),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.PhoneAndroid,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onPrimaryContainer
-                                )
-                            }
-                            Column {
-                                Text("Space Analyzer", style = MaterialTheme.typography.titleMedium)
-                                Text(
-                                    text = if (primary != null && total > 0L) {
-                                        "${primary.usedLabel} of ${primary.totalLabel} • ${primary.freeLabel} free"
-                                    } else {
-                                        "Scanning StatFs & MediaStore…"
-                                    },
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(14.dp))
-                        BouncyProgressBar(
-                            fraction = fraction,
-                            color = MaterialTheme.colorScheme.primary,
-                            height = 22.dp
-                        )
-                    }
-                }
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val topBuckets = remember(state.categoryBuckets) {
-                        state.categoryBuckets
-                            .filter { it.totalBytes > 0L && it.category != FileCategory.RECENTS && it.category != FileCategory.DOWNLOADS }
-                            .sortedByDescending { it.totalBytes }
-                            .take(6)
-                    }
-
-                    if (topBuckets.isEmpty()) {
-                        Text(
-                            text = "Grant storage access to see category space usage.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    } else {
-                        val maxBytes = topBuckets.maxOf { it.totalBytes }.coerceAtLeast(1L)
-                        topBuckets.forEach { bucket ->
-                            val sliceFrac = (bucket.totalBytes.toFloat() / maxBytes.toFloat()).coerceIn(0.03f, 1f)
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceContainer)
-                                    .bouncyClick(pressedScale = 0.97f) { onOpenCategory(bucket.category) }
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = bucket.label,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium,
-                                    modifier = Modifier.width(86.dp)
-                                )
-                                BouncyProgressBar(
-                                    fraction = sliceFrac,
-                                    color = categoryAccent(bucket.category),
-                                    trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                    height = 14.dp,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Text(
-                                    text = bucket.sizeLabel,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        BouncyButton(
-                            onClick = onOpenAutoOrganize,
-                            leadingIcon = Icons.Rounded.AutoFixHigh,
-                            text = "Auto-Organize",
-                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier.weight(1f)
-                        )
-                        BouncyButton(
-                            onClick = onOpenDuplicates,
-                            leadingIcon = Icons.Rounded.ContentCopy,
-                            text = "Duplicates",
-                            containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-
-                    if (state.selectedCleanupBytes > 0L) {
-                        BouncyButton(
-                            onClick = onQuickClean,
-                            leadingIcon = Icons.Rounded.CleaningServices,
-                            text = "Clean ${formatFileSize(state.selectedCleanupBytes)} Clutter",
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                }
-            }
-        }
-
-        item(key = "volumes_title", contentType = "section_title") {
-            Text(
-                text = "Storage Volumes",
-                style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.padding(top = 4.dp)
-            )
-        }
-
-        item(key = "volumes_row", contentType = "volumes") {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                items(state.volumes, key = { it.id }) { vol ->
-                    VolumeCard(
-                        volume = vol,
-                        isVaultUnlocked = state.isVaultUnlocked,
-                        corner = corner,
-                        onClick = { onOpenVolume(vol) }
-                    )
-                }
-            }
-        }
-
-        item(key = "categories_title", contentType = "section_title") {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    text = "Categories",
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.weight(1f)
-                )
-                if (state.categoryOrder.isNotEmpty()) {
-                    BouncyIconButton(
-                        onClick = onResetCategoryOrder,
-                        icon = Icons.Rounded.RestartAlt,
-                        contentDescription = "Reset category order",
-                        size = 34.dp
-                    )
-                }
-                BouncyIconButton(
-                    onClick = onShuffleCategories,
-                    icon = Icons.Rounded.Shuffle,
-                    contentDescription = "Shuffle categories",
-                    size = 34.dp
-                )
-            }
-        }
-
-        item(key = "categories_grid", contentType = "category_grid") {
-            val buckets = state.categoryBuckets
-            val latestBuckets by rememberUpdatedState(buckets)
-            val tileRects = remember { mutableStateMapOf<Int, Rect>() }
-            var gridCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-            var draggedIdx by remember { mutableStateOf<Int?>(null) }
-            var targetIdx by remember { mutableStateOf<Int?>(null) }
-            var dragOffset by remember { mutableStateOf(Offset.Zero) }
-
-            val bucketRows = buckets.chunked(3)
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .onGloballyPositioned { gridCoords = it }
-                    .pointerInput(buckets.size) {
-                        detectDragGesturesAfterLongPress(
-                            onDragStart = { startPos ->
-                                val hitIdx = tileRects.entries.firstOrNull { (_, r) -> r.contains(startPos) }?.key
-                                if (hitIdx != null && hitIdx in latestBuckets.indices) {
-                                    draggedIdx = hitIdx
-                                    targetIdx = hitIdx
-                                    dragOffset = Offset.Zero
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                }
-                            },
-                            onDrag = { change, dragAmount ->
-                                val active = draggedIdx ?: return@detectDragGesturesAfterLongPress
-                                change.consume()
-                                dragOffset += dragAmount
-                                val originRect = tileRects[active] ?: return@detectDragGesturesAfterLongPress
-                                val fingerCenter = originRect.center + dragOffset
-                                val hit = tileRects.entries.firstOrNull { (_, r) -> r.contains(fingerCenter) }?.key
-                                if (hit != null && hit != targetIdx && hit in latestBuckets.indices) {
-                                    targetIdx = hit
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                }
-                            },
-                            onDragCancel = {
-                                draggedIdx = null
-                                targetIdx = null
-                                dragOffset = Offset.Zero
-                            },
-                            onDragEnd = {
-                                val from = draggedIdx
-                                val to = targetIdx
-                                if (from != null && to != null && from != to) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    onSwapCategories(from, to)
-                                }
-                                draggedIdx = null
-                                targetIdx = null
-                                dragOffset = Offset.Zero
-                            }
-                        )
-                    }
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .animateContentSize(animationSpec = MotionSpecs.intSizeSpring()),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    bucketRows.forEachIndexed { rowIdx, rowItems ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            rowItems.forEachIndexed { colIdx, bucket ->
-                                val globalIdx = rowIdx * 3 + colIdx
-                                val isDragged = draggedIdx == globalIdx
-                                val isDropTarget = draggedIdx != null && targetIdx == globalIdx && !isDragged
-                                val tileScale by animateFloatAsState(
-                                    targetValue = when {
-                                        isDragged -> 1.07f
-                                        isDropTarget -> 0.93f
-                                        else -> 1f
-                                    },
-                                    animationSpec = MotionSpecs.expressiveSpring(visibilityThreshold = 0.002f),
-                                    label = "catScale_${bucket.category.name}"
-                                )
-
-                                CategoryBucketTile(
-                                    bucket = bucket,
-                                    corner = corner,
-                                    isDragged = isDragged,
-                                    isDropTarget = isDropTarget,
-                                    onClick = { onOpenCategory(bucket.category) },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .zIndex(if (isDragged) 12f else 0f)
-                                        .onGloballyPositioned { coords ->
-                                            val parent = gridCoords
-                                            if (parent != null && parent.isAttached && coords.isAttached) {
-                                                val topLeft = parent.localPositionOf(coords, Offset.Zero)
-                                                tileRects[globalIdx] = Rect(
-                                                    topLeft,
-                                                    Size(coords.size.width.toFloat(), coords.size.height.toFloat())
-                                                )
-                                            }
-                                        }
-                                        .graphicsLayer {
-                                            scaleX = tileScale
-                                            scaleY = tileScale
-                                            if (isDragged) {
-                                                translationX = dragOffset.x
-                                                translationY = dragOffset.y
-                                                rotationZ = -1.8f
-                                            }
-                                        }
-                                )
-                            }
-                            repeat(3 - rowItems.size) {
-                                Spacer(modifier = Modifier.weight(1f))
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        item(key = "recent_title", contentType = "section_title") {
-            Text(
-                text = "Recent Files",
-                style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.padding(top = 4.dp)
-            )
-        }
-
-        if (state.recentFiles.isEmpty()) {
-            item(key = "recent_empty", contentType = "empty") {
+        if (reorderSections) {
+            item(key = "reorder_overview_banner", contentType = "banner") {
                 Surface(
                     shape = RoundedCornerShape(corner),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(
-                        text = if (state.hasMediaAccess) "No recent files indexed." else "Grant storage access to see recent device files.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(20.dp)
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Rearrange Overview sections",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            BouncyButton(
+                                onClick = onResetHomeSectionOrder,
+                                text = "Reset",
+                                containerColor = MaterialTheme.colorScheme.surface,
+                                contentColor = MaterialTheme.colorScheme.onSurface
+                            )
+                            BouncyButton(
+                                onClick = { reorderSections = false },
+                                text = "Done"
+                            )
+                        }
+                    }
                 }
             }
-        } else {
-            items(
-                items = recentsPreview,
-                key = { it.path },
-                contentType = { if (it.isDirectory) "folder" else it.mimeCategory }
-            ) { file ->
-                HomeFileRow(
-                    file = file,
-                    corner = corner,
-                    onClick = { onOpenFile(file) },
-                    onDetails = { onOpenFileDetails(file) },
-                    onToggleBookmark = { onToggleBookmark(file.path) }
-                )
+        }
+
+        val sections = state.homeSectionOrder.ifEmpty { HomeSection.entries }
+        sections.forEachIndexed { secIdx, section ->
+            if (reorderSections) {
+                item(key = "reorder_bar_${section.name}", contentType = "reorder_bar") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "${secIdx + 1}. ${section.label}",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            BouncyIconButton(
+                                onClick = { if (secIdx > 0) onMoveHomeSection(section, -1) },
+                                icon = Icons.Rounded.ArrowUpward,
+                                contentDescription = "Move section up",
+                                size = 32.dp
+                            )
+                            BouncyIconButton(
+                                onClick = { if (secIdx < sections.lastIndex) onMoveHomeSection(section, 1) },
+                                icon = Icons.Rounded.ArrowDownward,
+                                contentDescription = "Move section down",
+                                size = 32.dp
+                            )
+                        }
+                    }
+                }
+            }
+
+            when (section) {
+                HomeSection.SPACE_ANALYZER -> {
+                    item(key = "space_analyzer", contentType = "analyzer") {
+                        val primary = state.primaryVolume
+                        val total = primary?.totalBytes ?: 0L
+                        val used = primary?.usedBytes ?: 0L
+                        val fraction = if (total > 0L) used.toFloat() / total.toFloat() else 0f
+
+                        BouncyExpandableCard(
+                            expanded = state.isStorageCardExpanded,
+                            onToggleExpand = onToggleStorageExpanded,
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                            header = {
+                                Column {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(42.dp)
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .background(MaterialTheme.colorScheme.primaryContainer),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.PhoneAndroid,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.onPrimaryContainer
+                                            )
+                                        }
+                                        Column {
+                                            Text("Space Analyzer", style = MaterialTheme.typography.titleMedium)
+                                            Text(
+                                                text = if (primary != null && total > 0L) {
+                                                    "${primary.usedLabel} of ${primary.totalLabel} • ${primary.freeLabel} free"
+                                                } else {
+                                                    "Scanning storage…"
+                                                },
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.height(14.dp))
+                                    BouncyProgressBar(
+                                        fraction = fraction,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        height = 22.dp
+                                    )
+                                }
+                            }
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                val topBuckets = remember(state.categoryBuckets) {
+                                    state.categoryBuckets
+                                        .filter { it.totalBytes > 0L && it.category != FileCategory.RECENTS && it.category != FileCategory.DOWNLOADS }
+                                        .sortedByDescending { it.totalBytes }
+                                        .take(6)
+                                }
+
+                                if (topBuckets.isEmpty()) {
+                                    Text(
+                                        text = "Grant storage access to see category space usage.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                } else {
+                                    val maxBytes = topBuckets.maxOf { it.totalBytes }.coerceAtLeast(1L)
+                                    topBuckets.forEach { bucket ->
+                                        val sliceFrac = (bucket.totalBytes.toFloat() / maxBytes.toFloat()).coerceIn(0.03f, 1f)
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .background(MaterialTheme.colorScheme.surfaceContainer)
+                                                .bouncyClick(pressedScale = 0.97f) { onOpenCategory(bucket.category) }
+                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = bucket.label,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.Medium,
+                                                modifier = Modifier.width(86.dp)
+                                            )
+                                            BouncyProgressBar(
+                                                fraction = sliceFrac,
+                                                color = categoryAccent(bucket.category),
+                                                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                                height = 14.dp,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Spacer(modifier = Modifier.width(10.dp))
+                                            Text(
+                                                text = bucket.sizeLabel,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    BouncyButton(
+                                        onClick = onOpenAutoOrganize,
+                                        leadingIcon = Icons.Rounded.AutoFixHigh,
+                                        text = "Auto-Organize",
+                                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    BouncyButton(
+                                        onClick = onOpenDuplicates,
+                                        leadingIcon = Icons.Rounded.ContentCopy,
+                                        text = "Duplicates",
+                                        containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+
+                                if (state.selectedCleanupBytes > 0L) {
+                                    BouncyButton(
+                                        onClick = onQuickClean,
+                                        leadingIcon = Icons.Rounded.CleaningServices,
+                                        text = "Clean ${formatFileSize(state.selectedCleanupBytes)} Clutter",
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                HomeSection.VOLUMES -> {
+                    item(key = "volumes_title", contentType = "section_title") {
+                        Text(
+                            text = "Storage Volumes",
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                    }
+
+                    item(key = "volumes_row", contentType = "volumes") {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            items(state.volumes, key = { it.id }) { vol ->
+                                VolumeCard(
+                                    volume = vol,
+                                    isVaultUnlocked = state.isVaultUnlocked,
+                                    corner = corner,
+                                    onClick = { onOpenVolume(vol) }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                HomeSection.CATEGORIES -> {
+                    item(key = "categories_title", contentType = "section_title") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Categories",
+                                style = MaterialTheme.typography.titleMedium,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (state.categoryOrder.isNotEmpty()) {
+                                BouncyIconButton(
+                                    onClick = onResetCategoryOrder,
+                                    icon = Icons.Rounded.RestartAlt,
+                                    contentDescription = "Reset category order",
+                                    size = 34.dp
+                                )
+                            }
+                        }
+                    }
+
+                    item(key = "categories_grid", contentType = "category_grid") {
+                        val buckets = state.categoryBuckets
+                        val latestBuckets by rememberUpdatedState(buckets)
+                        val tileRects = remember { mutableStateMapOf<Int, Rect>() }
+                        var gridCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+                        var draggedIdx by remember { mutableStateOf<Int?>(null) }
+                        var targetIdx by remember { mutableStateOf<Int?>(null) }
+                        var dragOffset by remember { mutableStateOf(Offset.Zero) }
+
+                        val bucketRows = buckets.chunked(3)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onGloballyPositioned { gridCoords = it }
+                                .pointerInput(buckets.size) {
+                                    detectDragGesturesAfterLongPress(
+                                        onDragStart = { startPos ->
+                                            val hitIdx = tileRects.entries.firstOrNull { (_, r) -> r.contains(startPos) }?.key
+                                            if (hitIdx != null && hitIdx in latestBuckets.indices) {
+                                                draggedIdx = hitIdx
+                                                targetIdx = hitIdx
+                                                dragOffset = Offset.Zero
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            }
+                                        },
+                                        onDrag = { change, dragAmount ->
+                                            val active = draggedIdx ?: return@detectDragGesturesAfterLongPress
+                                            change.consume()
+                                            dragOffset += dragAmount
+                                            val originRect = tileRects[active] ?: return@detectDragGesturesAfterLongPress
+                                            val fingerCenter = originRect.center + dragOffset
+                                            val hit = tileRects.entries.firstOrNull { (_, r) -> r.contains(fingerCenter) }?.key
+                                            if (hit != null && hit != targetIdx && hit in latestBuckets.indices) {
+                                                targetIdx = hit
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            }
+                                        },
+                                        onDragCancel = {
+                                            draggedIdx = null
+                                            targetIdx = null
+                                            dragOffset = Offset.Zero
+                                        },
+                                        onDragEnd = {
+                                            val from = draggedIdx
+                                            val to = targetIdx
+                                            if (from != null && to != null && from != to) {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                onSwapCategories(from, to)
+                                            }
+                                            draggedIdx = null
+                                            targetIdx = null
+                                            dragOffset = Offset.Zero
+                                        }
+                                    )
+                                }
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .animateContentSize(animationSpec = MotionSpecs.intSizeSpring()),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                bucketRows.forEachIndexed { rowIdx, rowItems ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        rowItems.forEachIndexed { colIdx, bucket ->
+                                            val globalIdx = rowIdx * 3 + colIdx
+                                            val isDragged = draggedIdx == globalIdx
+                                            val isDropTarget = draggedIdx != null && targetIdx == globalIdx && !isDragged
+                                            val tileScale by animateFloatAsState(
+                                                targetValue = when {
+                                                    isDragged -> 1.07f
+                                                    isDropTarget -> 0.93f
+                                                    else -> 1f
+                                                },
+                                                animationSpec = MotionSpecs.expressiveSpring(visibilityThreshold = 0.002f),
+                                                label = "catScale_${bucket.category.name}"
+                                            )
+
+                                            CategoryBucketTile(
+                                                bucket = bucket,
+                                                corner = corner,
+                                                isDragged = isDragged,
+                                                isDropTarget = isDropTarget,
+                                                onClick = { onOpenCategory(bucket.category) },
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .zIndex(if (isDragged) 12f else 0f)
+                                                    .onGloballyPositioned { coords ->
+                                                        val parent = gridCoords
+                                                        if (parent != null && parent.isAttached && coords.isAttached) {
+                                                            val topLeft = parent.localPositionOf(coords, Offset.Zero)
+                                                            tileRects[globalIdx] = Rect(
+                                                                topLeft,
+                                                                Size(coords.size.width.toFloat(), coords.size.height.toFloat())
+                                                            )
+                                                        }
+                                                    }
+                                                    .graphicsLayer {
+                                                        scaleX = tileScale
+                                                        scaleY = tileScale
+                                                        if (isDragged) {
+                                                            translationX = dragOffset.x
+                                                            translationY = dragOffset.y
+                                                            rotationZ = -1.8f
+                                                        }
+                                                    }
+                                            )
+                                        }
+                                        repeat(3 - rowItems.size) {
+                                            Spacer(modifier = Modifier.weight(1f))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                HomeSection.RECENT_FILES -> {
+                    item(key = "recent_title", contentType = "section_title") {
+                        Text(
+                            text = "Recent Files",
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                    }
+
+                    if (state.recentFiles.isEmpty()) {
+                        item(key = "recent_empty", contentType = "empty") {
+                            Surface(
+                                shape = RoundedCornerShape(corner),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = if (state.hasMediaAccess) "No recent files indexed." else "Grant storage access to see recent device files.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(20.dp)
+                                )
+                            }
+                        }
+                    } else {
+                        items(
+                            items = recentsPreview,
+                            key = { it.path },
+                            contentType = { if (it.isDirectory) "folder" else it.mimeCategory }
+                        ) { file ->
+                            HomeFileRow(
+                                file = file,
+                                corner = corner,
+                                onClick = { onOpenFile(file) },
+                                onDetails = { onOpenFileDetails(file) },
+                                onToggleBookmark = { onToggleBookmark(file.path) }
+                            )
+                        }
+                    }
+                }
             }
         }
     }

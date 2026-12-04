@@ -211,23 +211,48 @@ data class RemoteEntry(
 )
 
 @Serializable
-enum class JanitorActionType(val label: String) {
-    MOVE_TO_FOLDER("Move to folder"),
-    MOVE_TO_TRASH("Move to Bin")
+enum class JanitorTriggerType(val label: String) {
+    ON_FILE_CREATED("When File Appears"),
+    PERIODIC_DAILY("Daily Schedule"),
+    ON_WIFI_CHARGING("Wi-Fi + Charging")
 }
+
+@Serializable
+enum class JanitorActionType(val label: String) {
+    MOVE_TO_FOLDER("Move to Folder"),
+    COPY_TO_FOLDER("Copy to Folder"),
+    EXTRACT_ZIP("Extract Archive"),
+    COMPRESS_WEBP("Compress to WebP"),
+    LOCK_IN_VAULT("Encrypt to Vault"),
+    MOVE_TO_TRASH("Move to Bin"),
+    UPLOAD_TO_DRIVE("Upload / Send to Drive"),
+    SEND_TO_WHATSAPP("Send via WhatsApp")
+}
+
+@Serializable
+@Immutable
+data class AutomationActionRecord(
+    val sourcePath: String,
+    val destinationPath: String,
+    val actionType: JanitorActionType
+)
 
 @Serializable
 @Immutable
 data class JanitorRule(
     val id: String,
     val name: String,
-    val isEnabled: Boolean,
+    val isEnabled: Boolean = false,
+    val triggerType: JanitorTriggerType = JanitorTriggerType.PERIODIC_DAILY,
     val sourceFolderPath: String,
     val extensions: List<String>,
     val namePrefixFilter: String = "",
+    val filenameRegex: String = "",
+    val minSizeBytes: Long = 0L,
+    val checkDuplicateHash: Boolean = false,
     val actionType: JanitorActionType,
-    val destinationFolderPath: String,
-    val minAgeDays: Int,
+    val destinationFolderPath: String = "",
+    val minAgeDays: Int = 0,
     val lastRunTimestamp: Long = 0L,
     val lastMovedCount: Int = 0
 )
@@ -239,8 +264,18 @@ data class JanitorLogEntry(
     val timestampLabel: String,
     val ruleName: String,
     val movedCount: Int,
-    val summary: String
+    val summary: String,
+    val actionRecords: List<AutomationActionRecord> = emptyList(),
+    val undone: Boolean = false
 )
+
+@Serializable
+enum class HomeSection(val label: String) {
+    SPACE_ANALYZER("Space Analyzer"),
+    VOLUMES("Storage Volumes"),
+    CATEGORIES("Categories"),
+    RECENT_FILES("Recent Files")
+}
 
 @Serializable
 data class TrashMetadata(
@@ -343,6 +378,7 @@ sealed interface ActiveSheet {
     data class ImageStudioTool(val mode: ImageEditMode) : ActiveSheet
     data object DocsConverter : ActiveSheet
     data class DocsCompressor(val mode: DocsCompressorMode = DocsCompressorMode.COMPRESS_SIZE) : ActiveSheet
+    data class OcrResult(val pdfFile: FileItem, val extractedText: String) : ActiveSheet
     data object PrivacyPolicy : ActiveSheet
 }
 
@@ -447,6 +483,8 @@ data class FileManagerUiState(
     val volumes: List<StorageVolumeInfo> = emptyList(),
     val categoryBuckets: List<CategoryBucket> = emptyList(),
     val categoryOrder: List<FileCategory> = emptyList(),
+    val homeSectionOrder: List<HomeSection> = HomeSection.entries,
+    val hasBackHistory: Boolean = false,
     val cleanupSuggestions: List<CleanupSuggestion> = emptyList(),
     val duplicateGroups: List<DuplicateGroup> = emptyList(),
     val burstGroups: List<BurstPhotoGroup> = emptyList(),
