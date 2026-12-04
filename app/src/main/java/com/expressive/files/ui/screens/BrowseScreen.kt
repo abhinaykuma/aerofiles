@@ -56,6 +56,7 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.RestoreFromTrash
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Splitscreen
@@ -141,6 +142,8 @@ fun BrowseScreen(
     onAddTab: () -> Unit = {},
     onSelectTab: (Int) -> Unit = {},
     onCloseTab: (Int) -> Unit = {},
+    onRecoverFile: (FileItem) -> Unit = {},
+    onRecoverAllFromBin: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val corner = LocalExpressiveCornerRadius.current
@@ -527,6 +530,40 @@ fun BrowseScreen(
             }
         }
 
+        // Bin quick-recovery banner
+        AnimatedVisibility(
+            visible = state.currentVolumeKind == StorageVolumeKind.TRASH &&
+                visibleItems.isNotEmpty() &&
+                !state.isSelectionMode,
+            enter = MotionSpecs.BouncyEnter,
+            exit = MotionSpecs.BouncyExit
+        ) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                shape = RoundedCornerShape(corner),
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "${visibleItems.size} item(s) in Bin",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                    BouncyButton(
+                        onClick = onRecoverAllFromBin,
+                        leadingIcon = Icons.Rounded.RestoreFromTrash,
+                        text = "Recover All"
+                    )
+                }
+            }
+        }
+
         // Paste clipboard banner
         AnimatedVisibility(
             visible = state.clipboard != null && !state.isSelectionMode,
@@ -838,6 +875,7 @@ fun BrowseScreen(
                                     }
                                 },
                                 onDetails = { onOpenFileDetails(file) },
+                                onRecover = { onRecoverFile(file) },
                                 onLongClick = { onToggleFileSelection(file.path) }
                             )
                         }
@@ -912,6 +950,7 @@ private fun FileListRowCard(
     isPlaying: Boolean = false,
     onClick: () -> Unit,
     onDetails: () -> Unit,
+    onRecover: () -> Unit = {},
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1027,6 +1066,17 @@ private fun FileListRowCard(
                 )
             }
             if (!selectionMode) {
+                if (file.volumeKind == StorageVolumeKind.TRASH) {
+                    BouncyIconButton(
+                        onClick = onRecover,
+                        icon = Icons.Rounded.RestoreFromTrash,
+                        contentDescription = "Recover file",
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        size = 36.dp
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                }
                 BouncyIconButton(onClick = onDetails, icon = Icons.Rounded.MoreVert, contentDescription = "Options", size = 36.dp)
             }
         }

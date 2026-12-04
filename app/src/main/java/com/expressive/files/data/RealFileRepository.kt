@@ -1216,6 +1216,35 @@ class RealFileRepository(
         }
     }
 
+    suspend fun restoreManyFromTrash(trashPaths: List<String>): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            val metaMap = dataStore.getTrashMetadata().toMutableMap()
+            val scanned = mutableListOf<String>()
+            var restored = 0
+            for (trashPath in trashPaths) {
+                val src = File(trashPath)
+                if (!src.exists()) continue
+                val meta = metaMap[trashPath]
+                val target = if (meta != null) {
+                    val orig = File(meta.originalPath)
+                    orig.parentFile?.mkdirs()
+                    if (orig.exists()) uniqueChild(orig.parentFile!!, orig.name) else orig
+                } else {
+                    val dl = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).apply { mkdirs() }
+                    uniqueChild(dl, src.name)
+                }
+                if (src.renameTo(target) || (src.copyRecursively(target, overwrite = true) && src.deleteRecursively())) {
+                    metaMap.remove(trashPath)
+                    scanned += target.absolutePath
+                    restored++
+                }
+            }
+            dataStore.saveTrashMetadata(metaMap)
+            if (scanned.isNotEmpty()) scanMedia(scanned)
+            restored
+        }
+    }
+
     suspend fun shredPermanently(paths: List<String>): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
             val metaMap = dataStore.getTrashMetadata().toMutableMap()

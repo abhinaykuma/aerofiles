@@ -24,6 +24,7 @@ import androidx.compose.material.icons.rounded.DriveFileRenameOutline
 import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.Label
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.RestoreFromTrash
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -55,8 +56,10 @@ fun FloatingSelectionPill(
     visible: Boolean,
     selectedCount: Int,
     allSelected: Boolean,
+    isTrashOrVaultMode: Boolean = false,
     onToggleSelectAll: () -> Unit,
     onClearSelection: () -> Unit,
+    onRecover: () -> Unit = {},
     onMove: () -> Unit,
     onCopy: () -> Unit,
     onBatchRename: () -> Unit,
@@ -126,62 +129,80 @@ fun FloatingSelectionPill(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    item(key = "act_move") {
-                        PillActionButton(
-                            icon = Icons.AutoMirrored.Rounded.DriveFileMove,
-                            label = "Move",
-                            onClick = onMove
-                        )
-                    }
-                    item(key = "act_copy") {
-                        PillActionButton(
-                            icon = Icons.Rounded.ContentCopy,
-                            label = "Copy",
-                            onClick = onCopy
-                        )
-                    }
-                    item(key = "act_rename") {
-                        PillActionButton(
-                            icon = Icons.Rounded.DriveFileRenameOutline,
-                            label = "Batch Rename",
-                            onClick = onBatchRename
-                        )
-                    }
-                    item(key = "act_zip") {
-                        PillActionButton(
-                            icon = Icons.Rounded.FolderZip,
-                            label = "Zip",
-                            onClick = onZip
-                        )
-                    }
-                    item(key = "act_vault") {
-                        PillActionButton(
-                            icon = Icons.Rounded.Lock,
-                            label = "Move to Vault",
-                            onClick = onMoveToVault
-                        )
-                    }
-                    item(key = "act_tag") {
-                        PillActionButton(
-                            icon = Icons.Rounded.Label,
-                            label = "Color Tag",
-                            onClick = onColorTag
-                        )
-                    }
-                    item(key = "act_share") {
-                        PillActionButton(
-                            icon = Icons.Rounded.Share,
-                            label = "Share",
-                            onClick = onShare
-                        )
-                    }
-                    item(key = "act_delete") {
-                        PillActionButton(
-                            icon = Icons.Rounded.DeleteOutline,
-                            label = "Delete to Bin",
-                            isDestructive = true,
-                            onClick = onDelete
-                        )
+                    if (isTrashOrVaultMode) {
+                        item(key = "act_recover") {
+                            PillActionButton(
+                                icon = Icons.Rounded.RestoreFromTrash,
+                                label = "Recover",
+                                onClick = onRecover
+                            )
+                        }
+                        item(key = "act_shred") {
+                            PillActionButton(
+                                icon = Icons.Rounded.DeleteOutline,
+                                label = "Shred permanently",
+                                isDestructive = true,
+                                onClick = onDelete
+                            )
+                        }
+                    } else {
+                        item(key = "act_move") {
+                            PillActionButton(
+                                icon = Icons.AutoMirrored.Rounded.DriveFileMove,
+                                label = "Move",
+                                onClick = onMove
+                            )
+                        }
+                        item(key = "act_copy") {
+                            PillActionButton(
+                                icon = Icons.Rounded.ContentCopy,
+                                label = "Copy",
+                                onClick = onCopy
+                            )
+                        }
+                        item(key = "act_rename") {
+                            PillActionButton(
+                                icon = Icons.Rounded.DriveFileRenameOutline,
+                                label = "Batch Rename",
+                                onClick = onBatchRename
+                            )
+                        }
+                        item(key = "act_zip") {
+                            PillActionButton(
+                                icon = Icons.Rounded.FolderZip,
+                                label = "Zip",
+                                onClick = onZip
+                            )
+                        }
+                        item(key = "act_vault") {
+                            PillActionButton(
+                                icon = Icons.Rounded.Lock,
+                                label = "Move to Vault",
+                                onClick = onMoveToVault
+                            )
+                        }
+                        item(key = "act_tag") {
+                            PillActionButton(
+                                icon = Icons.Rounded.Label,
+                                label = "Color Tag",
+                                onClick = onColorTag
+                            )
+                        }
+                        item(key = "act_share") {
+                            PillActionButton(
+                                icon = Icons.Rounded.Share,
+                                label = "Share",
+                                onClick = onShare
+                            )
+                        }
+                        item(key = "act_delete") {
+                            PillActionButton(
+                                icon = Icons.Rounded.DeleteOutline,
+                                label = "Delete to Bin",
+                                isDestructive = true,
+                                onClick = onDelete
+                            )
+                        }
                     }
                 }
             }

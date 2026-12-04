@@ -134,6 +134,7 @@ fun HomeScreen(
     }
     val corner = LocalExpressiveCornerRadius.current
     val haptic = LocalHapticFeedback.current
+    val recentsPreview = remember(state.recentFiles) { state.recentFiles.take(15) }
 
     LazyColumn(
         modifier = modifier
@@ -273,10 +274,12 @@ fun HomeScreen(
                 }
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val topBuckets = state.categoryBuckets
-                        .filter { it.totalBytes > 0L && it.category != FileCategory.RECENTS && it.category != FileCategory.DOWNLOADS }
-                        .sortedByDescending { it.totalBytes }
-                        .take(6)
+                    val topBuckets = remember(state.categoryBuckets) {
+                        state.categoryBuckets
+                            .filter { it.totalBytes > 0L && it.category != FileCategory.RECENTS && it.category != FileCategory.DOWNLOADS }
+                            .sortedByDescending { it.totalBytes }
+                            .take(6)
+                    }
 
                     if (topBuckets.isEmpty()) {
                         Text(
@@ -383,17 +386,11 @@ fun HomeScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Categories",
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                    Text(
-                        text = "Hold & drag a card onto another to swap",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
-                    )
-                }
+                Text(
+                    text = "Categories",
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.weight(1f)
+                )
                 if (state.categoryOrder.isNotEmpty()) {
                     BouncyIconButton(
                         onClick = onResetCategoryOrder,
@@ -556,7 +553,7 @@ fun HomeScreen(
             }
         } else {
             items(
-                items = state.recentFiles.take(15),
+                items = recentsPreview,
                 key = { it.path },
                 contentType = { if (it.isDirectory) "folder" else it.mimeCategory }
             ) { file ->

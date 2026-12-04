@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Android
+import androidx.compose.material.icons.rounded.Compress
 import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material.icons.rounded.LocalCafe
 import androidx.compose.material.icons.rounded.Lock
@@ -28,6 +29,7 @@ import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Policy
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -46,6 +48,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.expressive.files.data.DocsCompressorMode
 import com.expressive.files.data.FileManagerUiState
 import com.expressive.files.data.ImageEditMode
 import com.expressive.files.ui.components.BouncyButton
@@ -67,6 +70,8 @@ fun ToolsScreen(
     onRescan: () -> Unit,
     onLaunchDocumentScanner: () -> Unit,
     onOpenImageTool: (ImageEditMode) -> Unit,
+    onOpenDocsConverter: () -> Unit,
+    onOpenDocsCompressor: (DocsCompressorMode) -> Unit,
     onOpenApkInspector: () -> Unit,
     onOpenVault: () -> Unit,
     onOpenVaultSettings: () -> Unit,
@@ -91,9 +96,9 @@ fun ToolsScreen(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Tools & Studio", style = MaterialTheme.typography.headlineMedium)
+                    Text("Tools", style = MaterialTheme.typography.headlineMedium)
                     Text(
-                        text = "Scanner, Image Edit, APK Inspector & Vault",
+                        text = "Scan, convert, compress & secure",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -150,7 +155,52 @@ fun ToolsScreen(
             )
         }
 
-        // Category 3: APK Utility (Cleaners moved to Settings)
+        // Category 3: Docs Converter
+        item(key = "cat_docs_converter", contentType = "cat_header") {
+            ToolsCategoryLabel("Docs Converter")
+        }
+
+        item(key = "docs_converter_card", contentType = "card") {
+            ToolTile(
+                title = "Docs Converter",
+                subtitle = "PDF ↔ Word, PPT, Excel & TXT",
+                icon = Icons.Rounded.SwapHoriz,
+                active = false,
+                corner = corner,
+                onClick = onOpenDocsConverter,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
+        // Category 4: Docs Compressor (Size Compression + PDF Password Lock/Unlock)
+        item(key = "cat_docs_compressor", contentType = "cat_header") {
+            ToolsCategoryLabel("Docs Compressor")
+        }
+
+        item(key = "docs_compressor_grid", contentType = "grid") {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                ToolTile(
+                    title = "Compress Docs",
+                    subtitle = "PDF, Excel & PPT to KB",
+                    icon = Icons.Rounded.Compress,
+                    active = false,
+                    corner = corner,
+                    onClick = { onOpenDocsCompressor(DocsCompressorMode.COMPRESS_SIZE) },
+                    modifier = Modifier.weight(1f)
+                )
+                ToolTile(
+                    title = "PDF Password",
+                    subtitle = "Lock or remove password",
+                    icon = Icons.Rounded.Lock,
+                    active = false,
+                    corner = corner,
+                    onClick = { onOpenDocsCompressor(DocsCompressorMode.PDF_PASSWORD) },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+
+        // Category 5: APK Utility
         item(key = "cat_utilities", contentType = "cat_header") {
             ToolsCategoryLabel("Utilities")
         }

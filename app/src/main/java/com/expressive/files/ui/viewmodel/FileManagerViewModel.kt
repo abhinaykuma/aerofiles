@@ -47,6 +47,7 @@ import com.expressive.files.service.WifiTransferServer
 import com.expressive.files.shizuku.ShizukuBridge
 import com.expressive.files.ui.theme.ThemeMode
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -71,6 +72,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     val audioTrackDetails: StateFlow<AudioTrackDetails?> = audioPlayer.trackDetails
 
     private var listJob: Job? = null
+    private var refreshJob: Job? = null
     private var globalSearchJob: Job? = null
     private var lastFullRefreshAtMillis: Long = 0L
     private var wifiServer: WifiTransferServer? = null
@@ -225,19 +227,19 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 shizukuGranted = shizukuPerm
             )
         }
-        viewModelScope.launch {
+        refreshJob?.cancel()
+        refreshJob = viewModelScope.launch {
             val state = _uiState.value
-            val volumes = repository.loadStorageVolumes()
-            val inventory = repository.loadDeviceInventory(state.bookmarks, state.colorTags)
-            val cleanup = repository.scanCleanupSuggestions()
-            val clutter = if (allAccess) messagingCleaner.scanMessagingClutter() else emptyList()
+            val volumesDeferred = async { repository.loadStorageVolumes() }
+            val inventoryDeferred = async { repository.loadDeviceInventory(state.bookmarks, state.colorTags) }
+            val volumes = volumesDeferred.await()
+            val inventory = inventoryDeferred.await()
+
             _uiState.update { s ->
                 s.copy(
                     volumes = volumes,
                     categoryBuckets = applyCategoryOrder(inventory.buckets, s.categoryOrder),
-                    recentFiles = inventory.recentFiles,
-                    cleanupSuggestions = cleanup,
-                    messagingClutter = clutter
+                    recentFiles = inventory.recentFiles
                 )
             }
             storageCache.saveSnapshot(
@@ -247,10 +249,20 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             )
             reloadCurrentList()
             if (_uiState.value.isDualPane) reloadSecondaryPane()
-            viewModelScope.launch {
-                val latest = _uiState.value
-                repository.warmSearchIndex(latest.bookmarks, latest.colorTags)
+
+            // Non-blocking secondary background scans
+            val cleanupDeferred = async { repository.scanCleanupSuggestions() }
+            val clutterDeferred = async { if (allAccess) messagingCleaner.scanMessagingClutter() else emptyList() }
+            val cleanup = cleanupDeferred.await()
+            val clutter = clutterDeferred.await()
+            _uiState.update { s ->
+                s.copy(
+                    cleanupSuggestions = cleanup,
+                    messagingClutter = clutter
+                )
             }
+            val latest = _uiState.value
+            repository.warmSearchIndex(latest.bookmarks, latest.colorTags)
         }
     }
 
@@ -921,9 +933,35 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             _uiState.update {
                 it.copy(
                     activeSheet = ActiveSheet.None,
+                    selectedPaths = it.selectedPaths - file.path,
                     statusBanner = res.fold(
-                        onSuccess = { "Restored \"${file.name}\"" },
-                        onFailure = { e -> "Restore failed: ${e.message}" }
+                        onSuccess = { "Recovered \"${file.name}\"" },
+                        onFailure = { e -> "Recover failed: ${e.message}" }
+                    )
+                )
+            }
+            refreshAll()
+        }
+    }
+
+    fun restoreSelectedFromTrash(explicitPaths: List<String>? = null) {
+        val state = _uiState.value
+        val paths = explicitPaths ?: state.selectedPaths.toList()
+        if (paths.isEmpty()) return
+        viewModelScope.launch {
+            val res = if (state.currentVolumeKind == StorageVolumeKind.VAULT) {
+                var count = 0
+                paths.forEach { p -> if (repository.restoreFromVault(p).isSuccess) count++ }
+                Result.success(count)
+            } else {
+                repository.restoreManyFromTrash(paths)
+            }
+            _uiState.update {
+                it.copy(
+                    selectedPaths = emptySet(),
+                    statusBanner = res.fold(
+                        onSuccess = { n -> "Recovered $n item(s)" },
+                        onFailure = { e -> "Recover failed: ${e.message}" }
                     )
                 )
             }

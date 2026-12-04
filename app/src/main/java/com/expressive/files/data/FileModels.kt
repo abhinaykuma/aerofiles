@@ -341,7 +341,14 @@ sealed interface ActiveSheet {
     data object AppUpdate : ActiveSheet
     data class VaultSetup(val isChanging: Boolean = false) : ActiveSheet
     data class ImageStudioTool(val mode: ImageEditMode) : ActiveSheet
+    data object DocsConverter : ActiveSheet
+    data class DocsCompressor(val mode: DocsCompressorMode = DocsCompressorMode.COMPRESS_SIZE) : ActiveSheet
     data object PrivacyPolicy : ActiveSheet
+}
+
+enum class DocsCompressorMode(val title: String, val subtitle: String) {
+    COMPRESS_SIZE("Compress Docs", "Compress PDF, Excel & PPT to target KB"),
+    PDF_PASSWORD("PDF Password", "Add or remove password protection on PDF")
 }
 
 enum class ImageEditMode(val title: String, val subtitle: String) {

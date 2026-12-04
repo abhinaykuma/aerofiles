@@ -324,6 +324,25 @@ fun FileActionSheets(
                     onStatusMessage = onStatusMessage
                 )
 
+                is ActiveSheet.DocsConverter -> DocsConverterSheetContent(
+                    onDone = { msg ->
+                        onStatusMessage(msg)
+                        onRefreshAll()
+                        onDismiss()
+                    },
+                    onStatusMessage = onStatusMessage
+                )
+
+                is ActiveSheet.DocsCompressor -> DocsCompressorSheetContent(
+                    initialMode = activeSheet.mode,
+                    onDone = { msg ->
+                        onStatusMessage(msg)
+                        onRefreshAll()
+                        onDismiss()
+                    },
+                    onStatusMessage = onStatusMessage
+                )
+
                 is ActiveSheet.PrivacyPolicy -> PrivacyPolicySheetContent(onClose = onDismiss)
 
                 ActiveSheet.None -> Unit
@@ -441,7 +460,7 @@ private fun FileDetailsSheetContent(
 
     if (file.volumeKind == StorageVolumeKind.TRASH) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            BouncyButton(onClick = onRestore, leadingIcon = Icons.Rounded.RestoreFromTrash, text = "Restore", modifier = Modifier.weight(1f))
+            BouncyButton(onClick = onRestore, leadingIcon = Icons.Rounded.RestoreFromTrash, text = "Recover", modifier = Modifier.weight(1f))
             BouncyButton(
                 onClick = onShred,
                 leadingIcon = Icons.Rounded.DeleteForever,

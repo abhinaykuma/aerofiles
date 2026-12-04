@@ -60,6 +60,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.expressive.files.data.ActiveSheet
 import com.expressive.files.data.AppDestination
 import com.expressive.files.data.ClipboardMode
+import com.expressive.files.data.DocsCompressorMode
 import com.expressive.files.data.FileCategory
 import com.expressive.files.data.FileOpener
 import com.expressive.files.data.StorageVolumeKind
@@ -378,8 +379,11 @@ fun FyloExpressiveApp(
                         selectedCount = state.selectedPaths.size,
                         allSelected = state.directoryItems.isNotEmpty() &&
                             state.directoryItems.all { it.path in state.selectedPaths },
+                        isTrashOrVaultMode = state.currentVolumeKind == StorageVolumeKind.TRASH ||
+                            state.currentVolumeKind == StorageVolumeKind.VAULT,
                         onToggleSelectAll = viewModel::selectAllVisible,
                         onClearSelection = viewModel::clearSelection,
+                        onRecover = { viewModel.restoreSelectedFromTrash() },
                         onMove = { viewModel.stageClipboard(ClipboardMode.MOVE) },
                         onCopy = { viewModel.stageClipboard(ClipboardMode.COPY) },
                         onBatchRename = {
@@ -487,7 +491,12 @@ fun FyloExpressiveApp(
                             onShuffleAudioQueue = viewModel::shuffleAudioQueue,
                             onAddTab = viewModel::addBrowserTab,
                             onSelectTab = viewModel::selectBrowserTab,
-                            onCloseTab = viewModel::closeBrowserTab
+                            onCloseTab = viewModel::closeBrowserTab,
+                            onRecoverFile = viewModel::restoreItem,
+                            onRecoverAllFromBin = {
+                                val paths = state.directoryItems.map { it.path }
+                                viewModel.restoreSelectedFromTrash(paths)
+                            }
                         )
 
                         AppDestination.TOOLS -> ToolsScreen(
@@ -495,6 +504,8 @@ fun FyloExpressiveApp(
                             onRescan = viewModel::refreshAll,
                             onLaunchDocumentScanner = launchDocumentScanner,
                             onOpenImageTool = { mode -> viewModel.openSheet(ActiveSheet.ImageStudioTool(mode)) },
+                            onOpenDocsConverter = { viewModel.openSheet(ActiveSheet.DocsConverter) },
+                            onOpenDocsCompressor = { mode -> viewModel.openSheet(ActiveSheet.DocsCompressor(mode)) },
                             onOpenApkInspector = viewModel::openApkInspector,
                             onOpenVault = {
                                 val vault = state.volumes.firstOrNull { it.kind == StorageVolumeKind.VAULT }
