@@ -22,11 +22,10 @@
 
 <table>
   <tr>
-    <td align="center"><img src="https://github.com/user-attachments/assets/fda0624b-007c-4658-a128-962f648f3164" alt="AeroFiles Overview" width="180" /></td>
-    <td align="center"><img src="https://github.com/user-attachments/assets/9221b90e-1532-445f-b993-f43d49fc624f" alt="AeroFiles File Browser" width="180" /></td>
-    <td align="center"><img src="https://github.com/user-attachments/assets/03a9c1e7-78b2-4bfa-9ab9-1c846bff1764" alt="AeroFiles Document Viewer" width="180" /></td>
-    <td align="center"><img src="https://github.com/user-attachments/assets/ef7390fc-1488-4385-985d-ce1987c090b0" alt="AeroFiles Tools" width="180" /></td>
-    <td align="center"><img src="https://github.com/user-attachments/assets/1cbc5ba1-f59e-416c-8ac2-2fa16ec7daab" alt="AeroFiles Media Player" width="180" /></td>
+    <td align="center"><img src="https://github.com/user-attachments/assets/fda0624b-007c-4658-a128-962f648f3164" alt="AeroFiles Overview" width="200" /></td>
+    <td align="center"><img src="https://github.com/user-attachments/assets/9221b90e-1532-445f-b993-f43d49fc624f" alt="AeroFiles File Browser" width="200" /></td>
+    <td align="center"><img src="https://github.com/user-attachments/assets/ef7390fc-1488-4385-985d-ce1987c090b0" alt="AeroFiles Tools" width="200" /></td>
+    <td align="center"><img src="https://github.com/user-attachments/assets/1cbc5ba1-f59e-416c-8ac2-2fa16ec7daab" alt="AeroFiles Media Player" width="200" /></td>
   </tr>
 </table>
 
