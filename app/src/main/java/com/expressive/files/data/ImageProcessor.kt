@@ -5,6 +5,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.media.MediaScannerConnection
@@ -17,6 +19,15 @@ import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+
+enum class PhotoFilterPreset(val label: String) {
+    ORIGINAL("Original"),
+    VIVID("Vivid"),
+    WARM("Warm"),
+    COOL("Cool"),
+    BW("B&W"),
+    FADE("Fade")
+}
 
 enum class ImageOutputFormat(val ext: String) {
     JPG("jpg"),
@@ -356,6 +367,182 @@ object ImageProcessor {
         }
     }
 
+    fun buildPhotoColorMatrix(
+        brightness: Float = 0f,
+        contrast: Float = 1f,
+        saturation: Float = 1f,
+        preset: PhotoFilterPreset = PhotoFilterPreset.ORIGINAL
+    ): ColorMatrix {
+        val result = ColorMatrix()
+
+        // Preset base transform
+        val presetMatrix = when (preset) {
+            PhotoFilterPreset.ORIGINAL -> ColorMatrix()
+            PhotoFilterPreset.VIVID -> ColorMatrix().apply { setSaturation(1.38f) }
+            PhotoFilterPreset.WARM -> ColorMatrix(
+                floatArrayOf(
+                    1.12f, 0f, 0f, 0f, 10f,
+                    0f, 1.03f, 0f, 0f, 4f,
+                    0f, 0f, 0.88f, 0f, -6f,
+                    0f, 0f, 0f, 1f, 0f
+                )
+            )
+            PhotoFilterPreset.COOL -> ColorMatrix(
+                floatArrayOf(
+                    0.90f, 0f, 0f, 0f, -4f,
+                    0f, 1.00f, 0f, 0f, 4f,
+                    0f, 0f, 1.16f, 0f, 12f,
+                    0f, 0f, 0f, 1f, 0f
+                )
+            )
+            PhotoFilterPreset.BW -> ColorMatrix().apply { setSaturation(0f) }
+            PhotoFilterPreset.FADE -> ColorMatrix(
+                floatArrayOf(
+                    0.86f, 0f, 0f, 0f, 22f,
+                    0f, 0.86f, 0f, 0f, 22f,
+                    0f, 0f, 0.88f, 0f, 26f,
+                    0f, 0f, 0f, 1f, 0f
+                )
+            )
+        }
+        result.postConcat(presetMatrix)
+
+        if (saturation != 1f) {
+            val satM = ColorMatrix().apply { setSaturation(saturation.coerceIn(0f, 2.2f)) }
+            result.postConcat(satM)
+        }
+
+        if (contrast != 1f || brightness != 0f) {
+            val c = contrast.coerceIn(0.4f, 2.0f)
+            val translate = (-0.5f * c + 0.5f) * 255f + brightness.coerceIn(-100f, 100f)
+            val bcM = ColorMatrix(
+                floatArrayOf(
+                    c, 0f, 0f, 0f, translate,
+                    0f, c, 0f, 0f, translate,
+                    0f, 0f, c, 0f, translate,
+                    0f, 0f, 0f, 1f, 0f
+                )
+            )
+            result.postConcat(bcM)
+        }
+        return result
+    }
+
+    suspend fun applyPhotoEditsAndSave(
+        context: Context,
+        sourcePathOrUri: String,
+        rotationDegrees: Float,
+        flipHorizontal: Boolean,
+        flipVertical: Boolean,
+        cropAspectRatio: Float?,
+        brightness: Float,
+        contrast: Float,
+        saturation: Float,
+        preset: PhotoFilterPreset,
+        watermarkText: String,
+        outputFormat: ImageOutputFormat,
+        overwriteOriginal: Boolean
+    ): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            val (rawBytes, baseName) = readSourceBytesAndName(context, sourcePathOrUri)
+            var working = decodeOrientedBitmap(rawBytes, maxEdge = 3200)
+                ?: throw IllegalStateException("Unable to decode image")
+
+            // 1. Rotate / Flip
+            val normRot = ((rotationDegrees % 360f) + 360f) % 360f
+            if (normRot != 0f || flipHorizontal || flipVertical) {
+                val m = Matrix().apply {
+                    if (normRot != 0f) postRotate(normRot)
+                    if (flipHorizontal || flipVertical) {
+                        postScale(if (flipHorizontal) -1f else 1f, if (flipVertical) -1f else 1f)
+                    }
+                }
+                val transformed = Bitmap.createBitmap(working, 0, 0, working.width, working.height, m, true)
+                if (transformed != working) working.recycle()
+                working = transformed
+            }
+
+            // 2. Center Aspect Crop
+            if (cropAspectRatio != null && cropAspectRatio > 0f) {
+                val w = working.width
+                val h = working.height
+                val currentRatio = w.toFloat() / h.toFloat()
+                val (cropW, cropH) = if (currentRatio > cropAspectRatio) {
+                    val targetW = (h * cropAspectRatio).toInt().coerceIn(1, w)
+                    targetW to h
+                } else {
+                    val targetH = (w / cropAspectRatio).toInt().coerceIn(1, h)
+                    w to targetH
+                }
+                val x = ((w - cropW) / 2).coerceAtLeast(0)
+                val y = ((h - cropH) / 2).coerceAtLeast(0)
+                if (cropW != w || cropH != h) {
+                    val cropped = Bitmap.createBitmap(working, x, y, cropW, cropH)
+                    if (cropped != working) working.recycle()
+                    working = cropped
+                }
+            }
+
+            // 3. Color adjustments + Preset + Optional Watermark
+            val hasColorChange = brightness != 0f || contrast != 1f || saturation != 1f || preset != PhotoFilterPreset.ORIGINAL
+            val hasWatermark = watermarkText.isNotBlank()
+            if (hasColorChange || hasWatermark) {
+                val outBmp = Bitmap.createBitmap(working.width, working.height, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(outBmp)
+                val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+                if (hasColorChange) {
+                    paint.colorFilter = ColorMatrixColorFilter(
+                        buildPhotoColorMatrix(brightness, contrast, saturation, preset)
+                    )
+                }
+                canvas.drawBitmap(working, 0f, 0f, paint)
+                if (outBmp != working) working.recycle()
+                working = outBmp
+
+                if (hasWatermark) {
+                    val wmPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = Color.argb(200, 255, 255, 255)
+                        textSize = (working.width * 0.042f).coerceIn(22f, 92f)
+                        setShadowLayer(6f, 2f, 2f, Color.argb(170, 0, 0, 0))
+                    }
+                    val pad = working.width * 0.04f
+                    canvas.drawText(watermarkText, pad, working.height - pad, wmPaint)
+                }
+            }
+
+            val encodedBytes = encodeForFormat(working, outputFormat, 94)
+            working.recycle()
+
+            val srcFile = if (!sourcePathOrUri.startsWith("content://")) File(sourcePathOrUri) else null
+            val outFile = if (overwriteOriginal && srcFile != null && srcFile.exists() && srcFile.canWrite()) {
+                FileOutputStream(srcFile).use { it.write(encodedBytes) }
+                MediaScannerConnection.scanFile(context, arrayOf(srcFile.absolutePath), null, null)
+                srcFile
+            } else {
+                val parentDir = srcFile?.parentFile?.takeIf { it.exists() && it.canWrite() }
+                    ?: File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "AeroFiles").apply { mkdirs() }
+                val candidate = uniquePhotoFile(parentDir, "${baseName}_edited.${outputFormat.ext}")
+                FileOutputStream(candidate).use { it.write(encodedBytes) }
+                MediaScannerConnection.scanFile(context, arrayOf(candidate.absolutePath), null, null)
+                candidate
+            }
+            outFile
+        }
+    }
+
+    private fun uniquePhotoFile(parent: File, fileName: String): File {
+        var f = File(parent, fileName)
+        if (!f.exists()) return f
+        val stem = fileName.substringBeforeLast('.')
+        val ext = fileName.substringAfterLast('.', "jpg")
+        var n = 2
+        while (f.exists()) {
+            f = File(parent, "${stem}_$n.$ext")
+            n++
+        }
+        return f
+    }
+
     private fun readSourceBytesAndName(context: Context, sourceUriOrPath: String): Pair<ByteArray, String> {
         return if (sourceUriOrPath.startsWith("content://")) {
             val uri = Uri.parse(sourceUriOrPath)
@@ -370,8 +557,16 @@ object ImageProcessor {
         }
     }
 
-    private fun decodeOrientedBitmap(rawBytes: ByteArray): Bitmap? {
-        val base = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size) ?: return null
+    private fun decodeOrientedBitmap(rawBytes: ByteArray, maxEdge: Int = 3072): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+        var sample = 1
+        val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+        while (maxDim / sample > maxEdge) {
+            sample *= 2
+        }
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        val base = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, opts) ?: return null
         val orientation = runCatching {
             ExifInterface(rawBytes.inputStream()).getAttributeInt(
                 ExifInterface.TAG_ORIENTATION,

@@ -6,16 +6,19 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.media.MediaScannerConnection
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.expressive.files.data.TransferConflictAction
 import com.expressive.files.data.TransferConflictPrompt
 import com.expressive.files.data.TransferTaskState
 import com.expressive.files.data.formatFileSize
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -37,7 +40,10 @@ class FileTransferService : Service() {
         val isMove: Boolean
     )
 
-    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val transferErrorHandler = CoroutineExceptionHandler { _, throwable ->
+        _completionEvents.value = "Transfer interrupted: ${throwable.localizedMessage ?: "I/O error"}"
+    }
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + transferErrorHandler)
     private var isWorkerRunning = false
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -54,6 +60,15 @@ class FileTransferService : Service() {
                     jobQueue.add(QueuedJob(sources, dest, isMove))
                     startForegroundCompat("Preparing transfer…", 0, false)
                     launchWorkerIfNeeded()
+                } else {
+                    startForegroundCompat("Transfer idle", 0, false)
+                    stopSelf()
+                }
+            }
+            else -> {
+                if (!isWorkerRunning) {
+                    startForegroundCompat("File transfer", 0, false)
+                    stopSelf()
                 }
             }
         }
@@ -67,12 +82,14 @@ class FileTransferService : Service() {
             try {
                 while (true) {
                     val job = jobQueue.poll() ?: break
-                    executeJob(job)
+                    runCatching { executeJob(job) }.onFailure { err ->
+                        _completionEvents.value = "Transfer failed: ${err.localizedMessage ?: "Permission or I/O error"}"
+                    }
                 }
             } finally {
                 isWorkerRunning = false
                 _transferState.value = null
-                stopForeground(STOP_FOREGROUND_REMOVE)
+                runCatching { ServiceCompat.stopForeground(this@FileTransferService, ServiceCompat.STOP_FOREGROUND_REMOVE) }
                 stopSelf()
             }
         }
@@ -300,12 +317,19 @@ class FileTransferService : Service() {
 
     private fun startForegroundCompat(title: String, percent: Int, paused: Boolean) {
         ensureNotificationChannel()
-        startForeground(NOTIFICATION_ID, buildNotification(title, percent, paused))
+        val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+        } else {
+            0
+        }
+        runCatching {
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(title, percent, paused), fgsType)
+        }
     }
 
     private fun updateNotification(fileName: String, percent: Int, paused: Boolean) {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        nm.notify(NOTIFICATION_ID, buildNotification(fileName, percent, paused))
+        runCatching { nm.notify(NOTIFICATION_ID, buildNotification(fileName, percent, paused)) }
     }
 
     private fun buildNotification(fileName: String, percent: Int, paused: Boolean): android.app.Notification {
@@ -385,7 +409,14 @@ class FileTransferService : Service() {
                 putExtra(EXTRA_DEST_DIR, destDirPath)
                 putExtra(EXTRA_IS_MOVE, isMove)
             }
-            ContextCompat.startForegroundService(context, intent)
+            runCatching {
+                ContextCompat.startForegroundService(context, intent)
+            }.onFailure {
+                runCatching { context.startService(intent) }
+                    .onFailure { err ->
+                        _completionEvents.value = "Could not start background transfer: ${err.localizedMessage}"
+                    }
+            }
         }
 
         fun togglePause() {

@@ -224,14 +224,16 @@ fun VlcVideoPlayerScreen(
         } else 0
 
         onDispose {
-            exoPlayer.release()
-            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            runCatching { exoPlayer.release() }
+            runCatching { activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
             if (window != null) {
-                WindowCompat.getInsetsController(window, window.decorView)
-                    .show(WindowInsetsCompat.Type.systemBars())
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    window.attributes = window.attributes.apply {
-                        layoutInDisplayCutoutMode = prevCutoutMode
+                runCatching {
+                    WindowCompat.getInsetsController(window, window.decorView)
+                        .show(WindowInsetsCompat.Type.systemBars())
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        window.attributes = window.attributes.apply {
+                            layoutInDisplayCutoutMode = prevCutoutMode
+                        }
                     }
                 }
             }
@@ -429,17 +431,18 @@ fun VlcVideoPlayerScreen(
             }
     ) {
         // Video Surface (fills full horizontal width/height in landscape, respects 16:9 / 4:3 ratios)
-        val surfaceModifier = if (aspectMode.fixedRatio != null) {
+        val fixedRatio = aspectMode.fixedRatio
+        val surfaceModifier = if (fixedRatio != null) {
             if (isLandscape) {
                 Modifier
                     .align(Alignment.Center)
                     .fillMaxHeight()
-                    .aspectRatio(aspectMode.fixedRatio!!)
+                    .aspectRatio(fixedRatio)
             } else {
                 Modifier
                     .align(Alignment.Center)
                     .fillMaxWidth()
-                    .aspectRatio(aspectMode.fixedRatio!!)
+                    .aspectRatio(fixedRatio)
             }
         } else {
             Modifier.fillMaxSize()

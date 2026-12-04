@@ -28,7 +28,6 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Policy
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.Icon
@@ -68,7 +67,6 @@ import com.expressive.files.ui.theme.LocalExpressiveCornerRadius
 @Composable
 fun ToolsScreen(
     state: FileManagerUiState,
-    onRescan: () -> Unit,
     onLaunchDocumentScanner: () -> Unit,
     onOpenImageTool: (ImageEditMode) -> Unit,
     onOpenDocsConverter: () -> Unit,
@@ -105,19 +103,12 @@ fun ToolsScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    BouncyIconButton(
-                        onClick = onLaunchDocumentScanner,
-                        icon = Icons.Rounded.DocumentScanner,
-                        contentDescription = "Document Scanner with OCR",
-                        active = true
-                    )
-                    BouncyIconButton(
-                        onClick = onRescan,
-                        icon = Icons.Rounded.Refresh,
-                        contentDescription = "Rescan"
-                    )
-                }
+                BouncyIconButton(
+                    onClick = onLaunchDocumentScanner,
+                    icon = Icons.Rounded.DocumentScanner,
+                    contentDescription = "Document Scanner with OCR",
+                    active = true
+                )
             }
         }
 

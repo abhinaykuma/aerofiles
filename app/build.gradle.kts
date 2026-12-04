@@ -22,8 +22,8 @@ android {
         applicationId = "com.expressive.files"
         minSdk = 26
         targetSdk = 35
-        versionCode = 13
-        versionName = "2.0"
+        versionCode = 14
+        versionName = "2.1"
         multiDexEnabled = true
 
         vectorDrawables {
@@ -84,6 +84,9 @@ android {
     }
 
     packaging {
+        jniLibs {
+            useLegacyPackaging = false
+        }
         resources {
             excludes += listOf(
                 "META-INF/DEPENDENCIES",

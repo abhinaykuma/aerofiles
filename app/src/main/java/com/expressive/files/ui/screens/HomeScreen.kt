@@ -6,7 +6,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,7 +36,6 @@ import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Download
@@ -45,12 +43,10 @@ import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Image
-import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.PictureAsPdf
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.SdStorage
 import androidx.compose.material.icons.rounded.Search
@@ -106,15 +102,12 @@ import com.expressive.files.ui.components.FileThumbnailBox
 import com.expressive.files.ui.motion.MotionSpecs
 import com.expressive.files.ui.motion.bouncyClick
 import com.expressive.files.ui.theme.LocalExpressiveCornerRadius
-import com.expressive.files.ui.theme.ThemeMode
 
 @Composable
 fun HomeScreen(
     state: FileManagerUiState,
     onRequestPermission: () -> Unit,
     onOpenSearch: () -> Unit,
-    onRefresh: () -> Unit,
-    onCycleTheme: (Boolean) -> Unit,
     onOpenSettings: () -> Unit,
     onToggleStorageExpanded: () -> Unit,
     onOpenVolume: (StorageVolumeInfo) -> Unit,
@@ -131,12 +124,6 @@ fun HomeScreen(
     onQuickClean: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val systemDark = isSystemInDarkTheme()
-    val effectiveDark = when (state.appearance.themeMode) {
-        ThemeMode.SYSTEM -> systemDark
-        ThemeMode.DARK -> true
-        ThemeMode.LIGHT -> false
-    }
     val corner = LocalExpressiveCornerRadius.current
     val haptic = LocalHapticFeedback.current
     val recentsPreview = remember(state.recentFiles) { state.recentFiles.take(15) }
@@ -183,19 +170,6 @@ fun HomeScreen(
                         icon = if (reorderSections) Icons.Rounded.Check else Icons.Rounded.SwapVert,
                         contentDescription = if (reorderSections) "Done rearranging sections" else "Rearrange sections",
                         active = reorderSections,
-                        size = 38.dp
-                    )
-                    BouncyIconButton(
-                        onClick = onRefresh,
-                        icon = Icons.Rounded.Refresh,
-                        contentDescription = "Refresh storage",
-                        size = 38.dp
-                    )
-                    BouncyIconButton(
-                        onClick = { onCycleTheme(systemDark) },
-                        icon = if (effectiveDark) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
-                        contentDescription = "Toggle Light/Dark theme",
-                        active = effectiveDark,
                         size = 38.dp
                     )
                     BouncyIconButton(
@@ -340,7 +314,7 @@ fun HomeScreen(
                                             Text("Space Analyzer", style = MaterialTheme.typography.titleMedium)
                                             Text(
                                                 text = if (primary != null && total > 0L) {
-                                                    "${primary.usedLabel} of ${primary.totalLabel} • ${primary.freeLabel} free"
+                                                    "${primary.freeLabel} free of ${primary.totalLabel}"
                                                 } else {
                                                     "Scanning storage…"
                                                 },
@@ -769,7 +743,13 @@ private fun CategoryBucketTile(
             }
             Spacer(modifier = Modifier.height(8.dp))
             Text(bucket.label, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text("${bucket.itemCount} • ${bucket.sizeLabel}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                text = if (bucket.itemCount == 1) "1 file" else "${bucket.itemCount} files",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

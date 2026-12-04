@@ -52,6 +52,7 @@ import com.expressive.files.service.JanitorScheduler
 import com.expressive.files.service.WifiTransferServer
 import com.expressive.files.shizuku.ShizukuBridge
 import com.expressive.files.ui.theme.ThemeMode
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -91,6 +92,10 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     private var unregisterMediaObserver: (() -> Unit)? = null
     private var pendingVaultSetupAfterUnlock: Boolean = false
     private val navBackStack = ArrayDeque<NavSnapshot>()
+    private val safeHandler = CoroutineExceptionHandler { _, throwable ->
+        val msg = throwable.localizedMessage?.takeIf { it.isNotBlank() } ?: "Handled background error safely"
+        _uiState.update { it.copy(statusBanner = msg, isLoading = false, isGlobalSearching = false) }
+    }
 
     private data class NavSnapshot(
         val destination: AppDestination,
@@ -107,25 +112,27 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         observePreferences()
         observeTransferService()
         observeAudioPlayer()
-        unregisterMediaObserver = storageCache.observeMediaStoreChanges {
-            categoryLruCache.evictAll()
-            refreshAll()
+        runCatching {
+            unregisterMediaObserver = storageCache.observeMediaStoreChanges {
+                categoryLruCache.evictAll()
+                refreshAll()
+            }
         }
         loadCachedSnapshotThenRefresh()
         schedulePostFirstFrameUpdateCheck()
     }
 
     private fun schedulePostFirstFrameUpdateCheck() {
-        UpdateChecker.scheduleBackgroundUpdateChecks(getApplication())
-        viewModelScope.launch {
+        runCatching { UpdateChecker.scheduleBackgroundUpdateChecks(getApplication()) }
+        viewModelScope.launch(safeHandler) {
             delay(1600L)
             checkForUpdates(userInitiated = false)
         }
     }
 
     private fun loadCachedSnapshotThenRefresh() {
-        viewModelScope.launch {
-            val cached = storageCache.loadCachedSnapshot()
+        viewModelScope.launch(safeHandler) {
+            val cached = runCatching { storageCache.loadCachedSnapshot() }.getOrNull()
             if (cached != null && (cached.volumes.isNotEmpty() || cached.categoryBuckets.isNotEmpty())) {
                 _uiState.update { state ->
                     state.copy(
@@ -1553,7 +1560,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                                 reverted++
                             }
                         }
-                        JanitorActionType.UPLOAD_TO_DRIVE, JanitorActionType.SEND_TO_WHATSAPP -> {
+                        JanitorActionType.UPLOAD_TO_DRIVE -> {
                             // Notification-based handoff only; mark reviewed
                             reverted++
                         }

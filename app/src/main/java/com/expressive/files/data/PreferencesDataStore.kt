@@ -37,7 +37,7 @@ class PreferencesDataStore(private val context: Context) {
         val TRASH_META = stringPreferencesKey("trash_meta_json")
         val CATEGORY_ORDER = stringPreferencesKey("smart_category_order_json")
         val HOME_SECTION_ORDER = stringPreferencesKey("home_section_order_json")
-        val JANITOR_RULES_V6_SEEDED = booleanPreferencesKey("janitor_rules_v6_seeded")
+        val JANITOR_RULES_V7_SEEDED = booleanPreferencesKey("janitor_rules_v7_seeded")
         val VAULT_LOCK_TYPE = stringPreferencesKey("vault_lock_type")
         val VAULT_CREDENTIAL_HASH = stringPreferencesKey("vault_credential_hash")
         val VAULT_CREDENTIAL_SALT = stringPreferencesKey("vault_credential_salt")
@@ -70,8 +70,7 @@ class PreferencesDataStore(private val context: Context) {
         if (raw.isNullOrBlank()) {
             defaultJanitorRules()
         } else {
-            runCatching { json.decodeFromString<List<JanitorRule>>(raw) }
-                .getOrElse { defaultJanitorRules() }
+            decodeRulesSafely(raw)
         }
     }
 
@@ -146,24 +145,39 @@ class PreferencesDataStore(private val context: Context) {
         return digest.joinToString("") { "%02x".format(it) }
     }
 
-    suspend fun ensureLatestDefaultRules() {
-        context.aeroDataStore.edit { prefs ->
-            if (prefs[Keys.JANITOR_RULES_V6_SEEDED] == true) return@edit
-            val existingRaw = prefs[Keys.JANITOR_RULES]
-            val current = if (existingRaw.isNullOrBlank()) {
-                defaultJanitorRules()
-            } else {
-                val parsed = runCatching { json.decodeFromString<List<JanitorRule>>(existingRaw) }
-                    .getOrElse { defaultJanitorRules() }
-                    .toMutableList()
-                val existingIds = parsed.map { it.id }.toSet()
-                defaultJanitorRules().forEach { builtIn ->
-                    if (builtIn.id !in existingIds) parsed += builtIn
-                }
-                parsed
+    private fun decodeRulesSafely(raw: String): List<JanitorRule> {
+        return runCatching {
+            val arr = org.json.JSONArray(raw)
+            val filtered = org.json.JSONArray()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                if (obj.optString("id") == "rule_auto_whatsapp" ||
+                    obj.optString("actionType") == "SEND_TO_WHATSAPP"
+                ) continue
+                filtered.put(obj)
             }
-            prefs[Keys.JANITOR_RULES] = json.encodeToString(current)
-            prefs[Keys.JANITOR_RULES_V6_SEEDED] = true
+            json.decodeFromString<List<JanitorRule>>(filtered.toString())
+        }.getOrElse { defaultJanitorRules() }
+    }
+
+    suspend fun ensureLatestDefaultRules() {
+        runCatching {
+            context.aeroDataStore.edit { prefs ->
+                if (prefs[Keys.JANITOR_RULES_V7_SEEDED] == true) return@edit
+                val existingRaw = prefs[Keys.JANITOR_RULES]
+                val current = if (existingRaw.isNullOrBlank()) {
+                    defaultJanitorRules()
+                } else {
+                    val parsed = decodeRulesSafely(existingRaw).toMutableList()
+                    val existingIds = parsed.map { it.id }.toSet()
+                    defaultJanitorRules().forEach { builtIn ->
+                        if (builtIn.id !in existingIds) parsed += builtIn
+                    }
+                    parsed
+                }
+                prefs[Keys.JANITOR_RULES] = json.encodeToString(current)
+                prefs[Keys.JANITOR_RULES_V7_SEEDED] = true
+            }
         }
     }
 
@@ -328,17 +342,6 @@ class PreferencesDataStore(private val context: Context) {
                     sourceFolderPath = "$docs/DriveSync",
                     extensions = emptyList(),
                     actionType = JanitorActionType.UPLOAD_TO_DRIVE,
-                    destinationFolderPath = "",
-                    minAgeDays = 0
-                ),
-                JanitorRule(
-                    id = "rule_auto_whatsapp",
-                    name = "Auto-Send Folder via WhatsApp",
-                    isEnabled = false,
-                    triggerType = JanitorTriggerType.ON_FILE_CREATED,
-                    sourceFolderPath = "$docs/WhatsAppSend",
-                    extensions = emptyList(),
-                    actionType = JanitorActionType.SEND_TO_WHATSAPP,
                     destinationFolderPath = "",
                     minAgeDays = 0
                 )

@@ -77,24 +77,51 @@ class DownloadJanitorWorker(
         var totalAffected = 0
         val updatedRules = allRules.toMutableList()
         val scanTargets = mutableListOf<String>()
+        val folderListingCache = HashMap<String, List<File>>()
 
         for (rule in rulesToRun) {
             val sourceDir = File(rule.sourceFolderPath)
             if (!sourceDir.exists() || !sourceDir.isDirectory) continue
 
+            val dirFiles = folderListingCache.getOrPut(sourceDir.absolutePath) {
+                runCatching { sourceDir.listFiles()?.toList().orEmpty() }.getOrDefault(emptyList())
+            }
+
             val exts = rule.extensions.map { it.trim().lowercase().removePrefix(".") }.filter { it.isNotEmpty() }.toSet()
             val minAgeMillis = rule.minAgeDays.coerceAtLeast(0) * 86_400_000L
             val regex = rule.filenameRegex.takeIf { it.isNotBlank() }?.let { runCatching { Regex(it) }.getOrNull() }
+            val hasPrefix = rule.namePrefixFilter.isNotBlank()
 
-            val matchedFiles = sourceDir.listFiles().orEmpty().filter { file ->
-                if (!file.isFile || file.name.startsWith(".")) return@filter false
-                val extOk = exts.isEmpty() || file.extension.lowercase() in exts
-                val prefixOk = rule.namePrefixFilter.isBlank() ||
-                    file.name.startsWith(rule.namePrefixFilter, ignoreCase = true)
-                val regexOk = regex == null || regex.containsMatchIn(file.name)
-                val ageOk = (now - file.lastModified()) >= minAgeMillis
-                val sizeOk = rule.minSizeBytes <= 0L || file.length() >= rule.minSizeBytes
-                extOk && prefixOk && regexOk && ageOk && sizeOk
+            // String checks first (zero disk stat) before size/lastModified checks
+            var matchedFiles = dirFiles.filter { file ->
+                if (!file.isFile) return@filter false
+                val fileName = file.name
+                if (fileName.startsWith(".")) return@filter false
+                if (hasPrefix && !fileName.startsWith(rule.namePrefixFilter, ignoreCase = true)) return@filter false
+                if (exts.isNotEmpty()) {
+                    val dot = fileName.lastIndexOf('.')
+                    val ext = if (dot >= 0 && dot < fileName.lastIndex) fileName.substring(dot + 1).lowercase() else ""
+                    if (ext !in exts) return@filter false
+                }
+                if (regex != null && !regex.containsMatchIn(fileName)) return@filter false
+                if (rule.minSizeBytes > 0L && file.length() < rule.minSizeBytes) return@filter false
+                if (minAgeMillis > 0L && (now - file.lastModified()) < minAgeMillis) return@filter false
+                true
+            }
+
+            // Size-prefiltered duplicate hash guard: only hash files that share the same byte size
+            if (rule.checkDuplicateHash && matchedFiles.size > 1) {
+                val bySize = matchedFiles.groupBy { it.length() }
+                val duplicates = mutableListOf<File>()
+                for ((_, group) in bySize) {
+                    if (group.size < 2) continue
+                    val seenHashes = HashSet<String>(group.size)
+                    for (f in group) {
+                        val hash = quickFileSha256(f) ?: continue
+                        if (!seenHashes.add(hash)) duplicates += f
+                    }
+                }
+                matchedFiles = duplicates
             }
 
             if (matchedFiles.isEmpty()) continue
@@ -203,8 +230,7 @@ class DownloadJanitorWorker(
                     }
                 }
 
-                JanitorActionType.UPLOAD_TO_DRIVE, JanitorActionType.SEND_TO_WHATSAPP -> {
-                    // Only process files created/modified since last run (or all on Run Now)
+                JanitorActionType.UPLOAD_TO_DRIVE -> {
                     val candidates = if (singleRuleId != null || rule.lastRunTimestamp == 0L) {
                         matchedFiles.take(10)
                     } else {
@@ -269,8 +295,7 @@ class DownloadJanitorWorker(
         )
         if (uris.isEmpty()) return
 
-        val isDrive = rule.actionType == JanitorActionType.UPLOAD_TO_DRIVE
-        val targetPkg = if (isDrive) "com.google.android.apps.docs" else "com.whatsapp"
+        val targetPkg = "com.google.android.apps.docs"
         val shareIntent = Intent().apply {
             if (uris.size == 1) {
                 action = Intent.ACTION_SEND
@@ -287,7 +312,7 @@ class DownloadJanitorWorker(
         }
         val chooser = Intent.createChooser(
             shareIntent,
-            if (isDrive) "Upload ${files.size} file(s) to Drive" else "Send ${files.size} file(s) on WhatsApp"
+            "Upload ${files.size} file(s) to Drive"
         ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
         val pi = PendingIntent.getActivity(
@@ -299,14 +324,27 @@ class DownloadJanitorWorker(
 
         val notif = NotificationCompat.Builder(applicationContext, channelId)
             .setSmallIcon(android.R.drawable.ic_menu_send)
-            .setContentTitle(if (isDrive) "Ready to Upload to Drive" else "Ready to Send via WhatsApp")
-            .setContentText("${rule.name}: ${files.size} new file(s) detected — tap to send")
+            .setContentTitle("Ready to Upload to Drive")
+            .setContentText("${rule.name}: ${files.size} new file(s) detected — tap to upload")
             .setContentIntent(pi)
             .setAutoCancel(true)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .build()
         runCatching { nm.notify(4300 + (rule.id.hashCode() and 0xFF), notif) }
     }
+
+    private fun quickFileSha256(file: File): String? = runCatching {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        val buf = ByteArray(16 * 1024)
+        file.inputStream().use { ins ->
+            while (true) {
+                val n = ins.read(buf)
+                if (n <= 0) break
+                digest.update(buf, 0, n)
+            }
+        }
+        digest.digest().joinToString("") { "%02x".format(it) }
+    }.getOrNull()
 
     private fun postSummaryNotification(totalMoved: Int) {
         val nm = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
@@ -349,7 +387,7 @@ object JanitorScheduler {
         }
     }
 
-    fun syncSchedules(context: Context, rules: List<JanitorRule>) {
+    fun syncSchedules(context: Context, rules: List<JanitorRule>) = runCatching {
         val wm = WorkManager.getInstance(context)
         val hasFileCreated = rules.any { it.isEnabled && it.triggerType == JanitorTriggerType.ON_FILE_CREATED }
         val hasDaily = rules.any { it.isEnabled && it.triggerType == JanitorTriggerType.PERIODIC_DAILY }

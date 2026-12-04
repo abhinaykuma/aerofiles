@@ -101,22 +101,6 @@ import com.expressive.files.ui.motion.photoGridDragSelect
 import com.expressive.files.ui.motion.photoListDragSelect
 import com.expressive.files.ui.theme.LocalExpressiveCornerRadius
 
-private val FILES_BROWSER_CATEGORIES = listOf(
-    FileCategory.ALL,
-    FileCategory.IMAGES,
-    FileCategory.VIDEOS,
-    FileCategory.AUDIO,
-    FileCategory.DOCUMENTS,
-    FileCategory.PDFS,
-    FileCategory.WORD,
-    FileCategory.PPT,
-    FileCategory.EXCEL,
-    FileCategory.EBOOKS,
-    FileCategory.APKS,
-    FileCategory.ARCHIVES,
-    FileCategory.DOWNLOADS
-)
-
 @Composable
 fun BrowseScreen(
     state: FileManagerUiState,
@@ -300,14 +284,36 @@ fun BrowseScreen(
                     ) {
                         Row(
                             modifier = Modifier.padding(
-                                start = 18.dp,
-                                end = if (state.browserTabs.size > 1) 10.dp else 18.dp,
+                                start = 12.dp,
+                                end = if (state.browserTabs.size > 1) 10.dp else 16.dp,
                                 top = 10.dp,
                                 bottom = 10.dp
                             ),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = if (isActive) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHighest
+                                },
+                                contentColor = if (isActive) {
+                                    MaterialTheme.colorScheme.onPrimary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.size(22.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = idx.toString(),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
                             Text(
                                 text = tab.title,
                                 style = MaterialTheme.typography.labelLarge,
@@ -317,7 +323,7 @@ fun BrowseScreen(
                                 modifier = Modifier.weight(1f, fill = false)
                             )
                             if (state.browserTabs.size > 1) {
-                                Spacer(modifier = Modifier.width(12.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
                                 Surface(
                                     shape = CircleShape,
                                     color = if (isActive) {
@@ -386,20 +392,23 @@ fun BrowseScreen(
             }
         }
 
-        // Focused category chips: All, Images, Videos, Audio, Documents, PDFs, Word, PPT, Excel, Ebooks, APKs, Archives, Downloads
-        if (state.currentVolumeKind == StorageVolumeKind.INTERNAL && state.searchQuery.isBlank()) {
+        // Show active category reset badge only when navigated from Overview Categories
+        if (state.currentVolumeKind == StorageVolumeKind.INTERNAL &&
+            state.activeCategoryFilter != FileCategory.ALL &&
+            state.searchQuery.isBlank()
+        ) {
             Spacer(modifier = Modifier.height(8.dp))
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                items(FILES_BROWSER_CATEGORIES, key = { it.name }) { category ->
-                    BouncyFilterChip(
-                        selected = state.activeCategoryFilter == category,
-                        onClick = { onSelectCategoryFilter(category) },
-                        label = category.label
-                    )
-                }
+                BouncyFilterChip(
+                    selected = true,
+                    onClick = { onSelectCategoryFilter(FileCategory.ALL) },
+                    label = "${state.activeCategoryFilter.label}  ✕"
+                )
             }
         }
 

@@ -439,15 +439,6 @@ fun FyloExpressiveApp(
                             state = state,
                             onRequestPermission = { viewModel.openSheet(ActiveSheet.PermissionOnboarding) },
                             onOpenSearch = viewModel::openGlobalSearch,
-                            onRefresh = viewModel::refreshAll,
-                            onCycleTheme = { systemDark ->
-                                val next = when (state.appearance.themeMode) {
-                                    ThemeMode.SYSTEM -> if (systemDark) ThemeMode.LIGHT else ThemeMode.DARK
-                                    ThemeMode.DARK -> ThemeMode.LIGHT
-                                    ThemeMode.LIGHT -> ThemeMode.DARK
-                                }
-                                viewModel.setThemeMode(next)
-                            },
                             onOpenSettings = viewModel::openSettings,
                             onToggleStorageExpanded = viewModel::toggleStorageCardExpanded,
                             onMoveHomeSection = viewModel::moveHomeSection,
@@ -500,7 +491,6 @@ fun FyloExpressiveApp(
 
                         AppDestination.TOOLS -> ToolsScreen(
                             state = state,
-                            onRescan = viewModel::refreshAll,
                             onLaunchDocumentScanner = launchDocumentScanner,
                             onOpenImageTool = { mode -> viewModel.openSheet(ActiveSheet.ImageStudioTool(mode)) },
                             onOpenDocsConverter = { viewModel.openSheet(ActiveSheet.DocsConverter) },
@@ -590,6 +580,18 @@ fun FyloExpressiveApp(
                 SettingsScreen(
                     state = state,
                     onBack = viewModel::closeSettings,
+                    onRefreshStorage = {
+                        viewModel.refreshAll()
+                        viewModel.showStatus("Refreshing storage & files…")
+                    },
+                    onCycleDarkMode = { systemDark ->
+                        val next = when (state.appearance.themeMode) {
+                            ThemeMode.SYSTEM -> if (systemDark) ThemeMode.LIGHT else ThemeMode.DARK
+                            ThemeMode.DARK -> ThemeMode.LIGHT
+                            ThemeMode.LIGHT -> ThemeMode.DARK
+                        }
+                        viewModel.setThemeMode(next)
+                    },
                     onOpenAutomation = viewModel::openAutomationOverlay,
                     onToggleMessagingGroup = viewModel::toggleMessagingGroup,
                     onCleanMessagingClutter = viewModel::cleanSelectedMessagingClutter,
@@ -635,6 +637,7 @@ fun FyloExpressiveApp(
                     viewModel.openSheet(ActiveSheet.FileDetails(file))
                 },
                 onExtractArchive = viewModel::extractArchive,
+                onRefreshAfterEdit = viewModel::refreshAll,
                 onStatusMessage = viewModel::showStatus
             )
 

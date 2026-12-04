@@ -156,31 +156,34 @@ class RealFileRepository(
         )
 
         // Real removable SD Card / USB OTG volumes only when mounted
-        storageManager.storageVolumes.forEachIndexed { idx, vol ->
-            if (vol.isRemovable && vol.state == Environment.MEDIA_MOUNTED) {
-                val dir = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    vol.directory
-                } else {
-                    findSecondaryVolumeFallbackDir(idx)
-                }
-                if (dir != null && dir.exists() && dir.canRead()) {
-                    val stat = runCatching { StatFs(dir.absolutePath) }.getOrNull()
-                    val total = stat?.totalBytes ?: 0L
-                    val free = stat?.availableBytes ?: 0L
-                    val used = (total - free).coerceAtLeast(0L)
-                    volumes += StorageVolumeInfo(
-                        id = "removable_${vol.uuid ?: idx}",
-                        label = vol.getDescription(context)?.takeIf { it.isNotBlank() } ?: "Removable Drive",
-                        kind = StorageVolumeKind.REMOVABLE,
-                        rootPath = dir.absolutePath,
-                        totalBytes = total,
-                        usedBytes = used,
-                        freeBytes = free,
-                        usedLabel = formatFileSize(used),
-                        totalLabel = formatFileSize(total),
-                        freeLabel = formatFileSize(free),
-                        itemCount = dir.list()?.size ?: 0
-                    )
+        runCatching { storageManager.storageVolumes }.getOrDefault(emptyList()).forEachIndexed { idx, vol ->
+            runCatching {
+                if (vol.isRemovable && vol.state == Environment.MEDIA_MOUNTED) {
+                    val dir = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        vol.directory
+                    } else {
+                        findSecondaryVolumeFallbackDir(idx)
+                    }
+                    if (dir != null && dir.exists() && dir.canRead()) {
+                        val stat = runCatching { StatFs(dir.absolutePath) }.getOrNull()
+                        val total = stat?.totalBytes ?: 0L
+                        val free = stat?.availableBytes ?: 0L
+                        val used = (total - free).coerceAtLeast(0L)
+                        volumes += StorageVolumeInfo(
+                            id = "removable_${vol.uuid ?: idx}",
+                            label = runCatching { vol.getDescription(context) }.getOrNull()
+                                ?.takeIf { it.isNotBlank() } ?: "Removable Drive",
+                            kind = StorageVolumeKind.REMOVABLE,
+                            rootPath = dir.absolutePath,
+                            totalBytes = total,
+                            usedBytes = used,
+                            freeBytes = free,
+                            usedLabel = formatFileSize(used),
+                            totalLabel = formatFileSize(total),
+                            freeLabel = formatFileSize(free),
+                            itemCount = runCatching { dir.list()?.size }.getOrNull() ?: 0
+                        )
+                    }
                 }
             }
         }
@@ -844,15 +847,16 @@ class RealFileRepository(
                 selectionArgs,
                 "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
             )?.use { cursor ->
-                val idCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+                val idCol = cursor.getColumnIndex(MediaStore.MediaColumns._ID)
                 val nameCol = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
                 val dataCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
-                val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
-                val modCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_MODIFIED)
+                val sizeCol = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
+                val modCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
                 val mimeCol = cursor.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
                 val durCol = cursor.getColumnIndex(MediaStore.MediaColumns.DURATION)
                 val artistCol = cursor.getColumnIndex(MediaStore.Audio.AudioColumns.ARTIST)
                 val albumCol = cursor.getColumnIndex(MediaStore.Audio.AudioColumns.ALBUM)
+                if (idCol < 0) return@use
 
                 while (cursor.moveToNext() && out.size < limit) {
                     val id = cursor.getLong(idCol)
@@ -863,8 +867,8 @@ class RealFileRepository(
                     if (name.isBlank()) continue
                     val cat = forcedCategory ?: inferCategory(name)
                     if (cat == FileCategory.ALL) continue
-                    val size = cursor.getLong(sizeCol).coerceAtLeast(0L)
-                    val modMillis = cursor.getLong(modCol) * 1000L
+                    val size = if (sizeCol >= 0) cursor.getLong(sizeCol).coerceAtLeast(0L) else 0L
+                    val modMillis = if (modCol >= 0) cursor.getLong(modCol) * 1000L else 0L
                     val mime = (if (mimeCol >= 0) cursor.getString(mimeCol) else null)
                         ?: FileOpener.resolveMimeType(name)
                     val contentUri = ContentUris.withAppendedId(uri, id).toString()

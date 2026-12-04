@@ -18,8 +18,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Share
+import com.expressive.files.data.formatFileSize
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -55,12 +60,13 @@ fun UniversalFileViewerDialog(
     onDismiss: () -> Unit,
     onOpenDetails: (FileItem) -> Unit,
     onExtractArchive: (FileItem) -> Unit,
+    onRefreshAfterEdit: () -> Unit = {},
     onStatusMessage: (String) -> Unit
 ) {
     if (viewer is ActiveViewer.None) return
 
     val context = LocalContext.current
-    val file = when (viewer) {
+    val initialFile = when (viewer) {
         is ActiveViewer.ImageViewer -> viewer.file
         is ActiveViewer.VideoViewer -> viewer.file
         is ActiveViewer.AudioViewer -> viewer.file
@@ -72,6 +78,37 @@ fun UniversalFileViewerDialog(
         is ActiveViewer.FontPreviewer -> viewer.file
         is ActiveViewer.ArchiveViewer -> viewer.file
         ActiveViewer.None -> return
+    }
+    var file by remember(initialFile.path) { mutableStateOf(initialFile) }
+    var imageVersion by remember(initialFile.path) { mutableStateOf(0) }
+    var showPhotoEditor by remember(initialFile.path) { mutableStateOf(false) }
+
+    if (viewer is ActiveViewer.ImageViewer && showPhotoEditor) {
+        PhotoEditorScreen(
+            file = file,
+            onDismiss = { showPhotoEditor = false },
+            onSaved = { savedFile ->
+                val size = savedFile.length()
+                val mod = savedFile.lastModified().takeIf { it > 0L } ?: System.currentTimeMillis()
+                file = file.copy(
+                    id = savedFile.absolutePath,
+                    name = savedFile.name,
+                    path = savedFile.absolutePath,
+                    parentPath = savedFile.parent ?: file.parentPath,
+                    extension = savedFile.extension.lowercase(),
+                    sizeBytes = size,
+                    formattedSize = formatFileSize(size),
+                    modifiedMillis = mod,
+                    formattedDate = SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(Date(mod)),
+                    mimeType = FileOpener.resolveMimeType(savedFile.name)
+                )
+                imageVersion++
+                showPhotoEditor = false
+                onRefreshAfterEdit()
+            },
+            onStatusMessage = onStatusMessage
+        )
+        return
     }
 
     Surface(
@@ -127,6 +164,14 @@ fun UniversalFileViewerDialog(
                                 maxLines = 1
                             )
                         }
+                        if (viewer is ActiveViewer.ImageViewer && !file.isEncrypted) {
+                            BouncyIconButton(
+                                onClick = { showPhotoEditor = true },
+                                icon = Icons.Rounded.Edit,
+                                contentDescription = "Edit photo",
+                                active = true
+                            )
+                        }
                         BouncyIconButton(
                             onClick = { onOpenDetails(file) },
                             icon = Icons.Rounded.Info,
@@ -160,7 +205,7 @@ fun UniversalFileViewerDialog(
                             .padding(horizontal = 16.dp, vertical = 8.dp)
                     ) {
                         when (viewer) {
-                            is ActiveViewer.ImageViewer -> ZoomableImageContent(file)
+                            is ActiveViewer.ImageViewer -> ZoomableImageContent(file, imageVersion)
                             is ActiveViewer.AudioViewer -> Media3AudioPlayer(file)
                             is ActiveViewer.PdfViewer -> PdfViewerAndAnnotator(file, onStatusMessage)
                             is ActiveViewer.PptViewer -> PptViewerScreen(file, onStatusMessage)
@@ -193,15 +238,15 @@ fun UniversalFileViewerDialog(
     }
 
 @Composable
-private fun ZoomableImageContent(file: FileItem) {
+private fun ZoomableImageContent(file: FileItem, imageVersion: Int = 0) {
     val context = LocalContext.current
     val corner = LocalExpressiveCornerRadius.current
-    var bitmap by remember(file.path) { mutableStateOf<Bitmap?>(null) }
+    var bitmap by remember(file.path, imageVersion) { mutableStateOf<Bitmap?>(null) }
     var scale by remember { mutableFloatStateOf(1f) }
     var offsetX by remember { mutableFloatStateOf(0f) }
     var offsetY by remember { mutableFloatStateOf(0f) }
 
-    LaunchedEffect(file.path) {
+    LaunchedEffect(file.path, imageVersion) {
         bitmap = withContext(Dispatchers.IO) {
             decodeSampledBitmap(context, file, 2048, 2048)
         }

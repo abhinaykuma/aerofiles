@@ -1108,14 +1108,10 @@ private fun JanitorRuleEditorSheetContent(
         }
         if (needsDestFolder) {
             OutlinedTextField(value = dest, onValueChange = { dest = it }, label = { Text("Destination folder path") }, singleLine = true, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth())
-        } else if (actionType == JanitorActionType.UPLOAD_TO_DRIVE || actionType == JanitorActionType.SEND_TO_WHATSAPP) {
+        } else if (actionType == JanitorActionType.UPLOAD_TO_DRIVE) {
             Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.secondaryContainer) {
                 Text(
-                    text = if (actionType == JanitorActionType.UPLOAD_TO_DRIVE) {
-                        "Automatically detects new files in the watched folder and prepares a 1-tap Google Drive upload."
-                    } else {
-                        "Automatically detects new files in the watched folder and prepares a 1-tap WhatsApp send."
-                    },
+                    text = "Automatically detects new files in the watched folder and prepares a 1-tap Google Drive upload.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSecondaryContainer,
                     modifier = Modifier.padding(12.dp)

@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import java.util.concurrent.atomic.AtomicBoolean
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -143,6 +144,9 @@ fun PdfViewerAndAnnotator(
     var zoomScale by remember { mutableFloatStateOf(1f) }
     var panOffset by remember { mutableStateOf(Offset.Zero) }
 
+    val rendererLock = remember(file.path, reloadVersion) { Any() }
+    val rendererClosed = remember(file.path, reloadVersion) { AtomicBoolean(false) }
+
     val rendererPair = remember(file.path, reloadVersion) {
         runCatching {
             val physical = File(file.path)
@@ -165,9 +169,12 @@ fun PdfViewerAndAnnotator(
 
     DisposableEffect(file.path, reloadVersion) {
         onDispose {
-            runCatching {
-                rendererPair?.second?.close()
-                rendererPair?.first?.close()
+            rendererClosed.set(true)
+            synchronized(rendererLock) {
+                runCatching {
+                    rendererPair?.second?.close()
+                    rendererPair?.first?.close()
+                }
             }
         }
     }
@@ -179,12 +186,16 @@ fun PdfViewerAndAnnotator(
             val thumbs = mutableListOf<Bitmap>()
             val count = renderer.pageCount.coerceAtMost(30)
             for (i in 0 until count) {
-                runCatching {
-                    renderer.openPage(i).use { page ->
-                        val bmp = Bitmap.createBitmap(120, 160, Bitmap.Config.ARGB_8888)
-                        bmp.eraseColor(android.graphics.Color.WHITE)
-                        page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                        thumbs += bmp
+                if (rendererClosed.get()) break
+                synchronized(rendererLock) {
+                    if (rendererClosed.get()) return@synchronized
+                    runCatching {
+                        renderer.openPage(i).use { page ->
+                            val bmp = Bitmap.createBitmap(120, 160, Bitmap.Config.ARGB_8888)
+                            bmp.eraseColor(android.graphics.Color.WHITE)
+                            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                            thumbs += bmp
+                        }
                     }
                 }
             }
@@ -192,20 +203,29 @@ fun PdfViewerAndAnnotator(
         }
     }
 
-    // Render active page
+    // Render active page cleanly with thread-safe lock & OOM fallback
     LaunchedEffect(currentPageIdx, rendererPair) {
         val renderer = rendererPair?.second ?: return@LaunchedEffect
         if (pageCount <= 0) return@LaunchedEffect
         pageBitmap = withContext(Dispatchers.IO) {
-            renderer.openPage(currentPageIdx.coerceIn(0, pageCount - 1)).use { page ->
-                val bmp = Bitmap.createBitmap(
-                    (page.width * 2).coerceAtMost(1800),
-                    (page.height * 2).coerceAtMost(2600),
-                    Bitmap.Config.ARGB_8888
-                )
-                bmp.eraseColor(android.graphics.Color.WHITE)
-                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                bmp
+            synchronized(rendererLock) {
+                if (rendererClosed.get()) return@synchronized null
+                try {
+                    renderer.openPage(currentPageIdx.coerceIn(0, pageCount - 1)).use { page ->
+                        val targetW = (page.width * 2).coerceAtMost(1800).coerceAtLeast(1)
+                        val targetH = (page.height * 2).coerceAtMost(2600).coerceAtLeast(1)
+                        val bmp = try {
+                            Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+                        } catch (_: OutOfMemoryError) {
+                            Bitmap.createBitmap(page.width.coerceAtLeast(1), page.height.coerceAtLeast(1), Bitmap.Config.RGB_565)
+                        }
+                        bmp.eraseColor(android.graphics.Color.WHITE)
+                        page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        bmp
+                    }
+                } catch (_: Throwable) {
+                    null
+                }
             }
         }
     }

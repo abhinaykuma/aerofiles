@@ -41,22 +41,26 @@ class FilePreviewFetcher(
 ) : Fetcher {
 
     override suspend fun fetch(): FetchResult? = withContext(Dispatchers.IO) {
-        val file = File(key.path)
-        if (!file.exists() || !file.canRead()) return@withContext null
+        try {
+            val file = File(key.path)
+            if (!file.exists() || !file.canRead()) return@withContext null
 
-        val bitmap: Bitmap? = when {
-            key.extension == "pdf" -> renderPdfFirstPage(file)
-            key.extension == "apk" -> extractApkIcon(file)
-            key.mimeCategory == "audio" -> extractAudioCover(file)
-            else -> null
-        }
+            val bitmap: Bitmap? = when {
+                key.extension == "pdf" -> renderPdfFirstPage(file)
+                key.extension == "apk" -> extractApkIcon(file)
+                key.mimeCategory == "audio" -> extractAudioCover(file)
+                else -> null
+            }
 
-        bitmap?.let {
-            ImageFetchResult(
-                image = it.asImage(),
-                isSampled = true,
-                dataSource = DataSource.DISK
-            )
+            bitmap?.let {
+                ImageFetchResult(
+                    image = it.asImage(),
+                    isSampled = true,
+                    dataSource = DataSource.DISK
+                )
+            }
+        } catch (_: Throwable) {
+            null
         }
     }
 

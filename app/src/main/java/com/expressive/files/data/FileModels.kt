@@ -225,8 +225,7 @@ enum class JanitorActionType(val label: String) {
     COMPRESS_WEBP("Compress to WebP"),
     LOCK_IN_VAULT("Encrypt to Vault"),
     MOVE_TO_TRASH("Move to Bin"),
-    UPLOAD_TO_DRIVE("Upload / Send to Drive"),
-    SEND_TO_WHATSAPP("Send via WhatsApp")
+    UPLOAD_TO_DRIVE("Upload / Send to Drive")
 }
 
 @Serializable
