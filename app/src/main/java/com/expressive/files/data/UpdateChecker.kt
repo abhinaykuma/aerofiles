@@ -23,6 +23,9 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.expressive.files.BuildConfig
 import com.expressive.files.MainActivity
+import com.expressive.files.domain.fileops.AtomicFileOperations
+import com.expressive.files.domain.updater.ApkVerificationResult
+import com.expressive.files.domain.updater.ApkVerifier
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -39,7 +42,8 @@ data class AppUpdateInfo(
     val changelog: String,
     val downloadUrl: String,
     val assetName: String,
-    val assetSizeBytes: Long
+    val assetSizeBytes: Long,
+    val expectedSha256: String? = null
 )
 
 @Immutable
@@ -96,6 +100,7 @@ object UpdateChecker {
                 var apkUrl = ""
                 var apkName = ""
                 var apkSize = 0L
+                var shaAssetUrl = ""
                 if (assets != null) {
                     var fallbackUrl = ""
                     var fallbackName = ""
@@ -103,9 +108,13 @@ object UpdateChecker {
                     for (i in 0 until assets.length()) {
                         val asset = assets.optJSONObject(i) ?: continue
                         val name = asset.optString("name", "")
-                        if (!name.endsWith(".apk", ignoreCase = true)) continue
                         val lower = name.lowercase()
                         val url = asset.optString("browser_download_url", "")
+                        if (lower.endsWith(".sha256") || lower.endsWith(".sha256sum")) {
+                            if (shaAssetUrl.isEmpty() || "foss" !in lower) shaAssetUrl = url
+                            continue
+                        }
+                        if (!lower.endsWith(".apk")) continue
                         val size = asset.optLong("size", 0L)
                         val isFossAsset = "foss" in lower || "fdroid" in lower
                         if (!isFossAsset) {
@@ -135,13 +144,20 @@ object UpdateChecker {
                     return@runCatching null
                 }
 
+                val expectedSha = extractSha256FromRelease(
+                    shaAssetUrl = shaAssetUrl,
+                    apkName = apkName,
+                    releaseBody = releaseNotes
+                )
+
                 AppUpdateInfo(
                     versionTag = tagName,
                     versionName = cleanRemote,
                     changelog = releaseNotes,
                     downloadUrl = apkUrl,
                     assetName = apkName.ifBlank { "AeroFiles-$cleanRemote.apk" },
-                    assetSizeBytes = apkSize
+                    assetSizeBytes = apkSize,
+                    expectedSha256 = expectedSha
                 )
             } finally {
                 conn.disconnect()
@@ -183,8 +199,8 @@ object UpdateChecker {
                 var lastEmit = 0L
 
                 conn.inputStream.use { input ->
-                    FileOutputStream(destFile).use { output ->
-                        val buffer = ByteArray(8192)
+                    AtomicFileOperations.atomicWrite(destFile) { output ->
+                        val buffer = ByteArray(16 * 1024)
                         while (true) {
                             val read = input.read(buffer)
                             if (read <= 0) break
@@ -201,12 +217,53 @@ object UpdateChecker {
                         }
                     }
                 }
+                when (val check = ApkVerifier.verifyDownloadedApk(context, destFile, update.assetSizeBytes, update.expectedSha256)) {
+                    is ApkVerificationResult.Valid -> Unit
+                    is ApkVerificationResult.Invalid -> throw IllegalStateException(check.reason)
+                }
                 onProgress(1f, downloaded, totalBytes.coerceAtLeast(downloaded))
                 destFile
             } finally {
                 conn.disconnect()
             }
         }
+    }
+
+    private fun extractSha256FromRelease(
+        shaAssetUrl: String,
+        apkName: String,
+        releaseBody: String
+    ): String? {
+        if (shaAssetUrl.isNotBlank()) {
+            val remoteText = runCatching {
+                val c = (URL(shaAssetUrl).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 5_000
+                    readTimeout = 5_000
+                    setRequestProperty("User-Agent", "AeroFiles-Android/${BuildConfig.VERSION_NAME}")
+                }
+                try {
+                    if (c.responseCode in 200..299) c.inputStream.bufferedReader().readText() else ""
+                } finally {
+                    c.disconnect()
+                }
+            }.getOrDefault("")
+            Regex("""\b([a-fA-F0-9]{64})\b""").find(remoteText)?.groupValues?.getOrNull(1)?.let {
+                return it.lowercase()
+            }
+        }
+
+        // Look for line containing the chosen APK name first
+        val hexRegex = Regex("""\b([a-fA-F0-9]{64})\b""")
+        val lines = releaseBody.lines()
+        if (apkName.isNotBlank()) {
+            lines.firstOrNull { apkName.lowercase() in it.lowercase() }?.let { matchingLine ->
+                hexRegex.find(matchingLine)?.groupValues?.getOrNull(1)?.let { return it.lowercase() }
+            }
+        }
+        val labeledLine = lines.firstOrNull { line ->
+            ("sha-256" in line.lowercase() || "sha256" in line.lowercase()) && "foss" !in line.lowercase()
+        } ?: return null
+        return hexRegex.find(labeledLine)?.groupValues?.getOrNull(1)?.lowercase()
     }
 
     fun canRequestPackageInstalls(context: Context): Boolean {

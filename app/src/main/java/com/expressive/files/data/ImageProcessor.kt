@@ -14,6 +14,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import androidx.exifinterface.media.ExifInterface
+import com.expressive.files.domain.fileops.AtomicFileOperations
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -136,7 +137,7 @@ object ImageProcessor {
             if (outputFormat == ImageOutputFormat.ICO) {
                 writeIcoFile(working, outFile)
             } else if (outputFormat == ImageOutputFormat.BMP) {
-                FileOutputStream(outFile).use { fos -> fos.write(encodeBmpBytes(working)) }
+                AtomicFileOperations.atomicWriteBytes(outFile, encodeBmpBytes(working))
             } else {
                 val compressFmt = when (outputFormat) {
                     ImageOutputFormat.PNG -> Bitmap.CompressFormat.PNG
@@ -149,7 +150,7 @@ object ImageProcessor {
                     }
                     ImageOutputFormat.ICO, ImageOutputFormat.BMP -> Bitmap.CompressFormat.PNG
                 }
-                FileOutputStream(outFile).use { fos ->
+                AtomicFileOperations.atomicWrite(outFile) { fos ->
                     working.compress(compressFmt, 92, fos)
                 }
             }
@@ -163,7 +164,7 @@ object ImageProcessor {
             iconBmp.compress(Bitmap.CompressFormat.PNG, 100, baos)
             baos.toByteArray()
         }
-        FileOutputStream(outFile).use { fos ->
+        AtomicFileOperations.atomicWrite(outFile) { fos ->
             // ICO Header (6 bytes) + 1 Directory Entry (16 bytes) + PNG payload
             val header = ByteArray(22)
             header[2] = 1 // type = ICO
@@ -515,14 +516,14 @@ object ImageProcessor {
 
             val srcFile = if (!sourcePathOrUri.startsWith("content://")) File(sourcePathOrUri) else null
             val outFile = if (overwriteOriginal && srcFile != null && srcFile.exists() && srcFile.canWrite()) {
-                FileOutputStream(srcFile).use { it.write(encodedBytes) }
+                AtomicFileOperations.atomicWriteBytes(srcFile, encodedBytes)
                 MediaScannerConnection.scanFile(context, arrayOf(srcFile.absolutePath), null, null)
                 srcFile
             } else {
                 val parentDir = srcFile?.parentFile?.takeIf { it.exists() && it.canWrite() }
                     ?: File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "AeroFiles").apply { mkdirs() }
                 val candidate = uniquePhotoFile(parentDir, "${baseName}_edited.${outputFormat.ext}")
-                FileOutputStream(candidate).use { it.write(encodedBytes) }
+                AtomicFileOperations.atomicWriteBytes(candidate, encodedBytes)
                 MediaScannerConnection.scanFile(context, arrayOf(candidate.absolutePath), null, null)
                 candidate
             }
@@ -690,7 +691,7 @@ object ImageProcessor {
         val pictures = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES)
         val outDir = File(pictures, "AeroFiles").apply { mkdirs() }
         val outFile = File(outDir, "${base}_${System.currentTimeMillis() % 100000}.$ext")
-        FileOutputStream(outFile).use { it.write(bytes) }
+        AtomicFileOperations.atomicWriteBytes(outFile, bytes)
         MediaScannerConnection.scanFile(context, arrayOf(outFile.absolutePath), null, null)
         return outFile
     }

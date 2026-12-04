@@ -1,0 +1,5 @@
+- Paging 3 virtualized directory browsing (60 items/page) with 256x256 Coil thumbnail downsampling & 150 MB disk cache.
+- Crash-safe AtomicFileOperations (.tmp + fd.sync + atomic rename swap) across file moves, image compression, PDF conversion, and automation rules.
+- Unified TransferQueueManager + foreground TransferQueueService (Pause/Resume/Cancel, CompletableDeferred conflict dialog, live MB/s queue sheet).
+- Cryptographic ApkVerifier (file size, SHA-256 checksum & GET_SIGNING_CERTIFICATES certificate verification) before updates.
+- Removed Android/data & obb prompt from Bin and added Delete All button inside Bin.

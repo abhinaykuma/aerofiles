@@ -17,6 +17,7 @@ import android.provider.OpenableColumns
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
+import com.expressive.files.domain.fileops.AtomicFileOperations
 import com.expressive.files.platform.DocumentScanPlatform
 import com.expressive.files.platform.OcrPageResult
 import com.expressive.files.ui.components.PowerPointParser
@@ -252,7 +253,7 @@ object DocsProcessor {
                         permissions = ap
                     }
                     pdf.protect(policy)
-                    pdf.save(outFile)
+                    AtomicFileOperations.atomicWrite(outFile) { out -> pdf.save(out) }
                 }
                 MediaScannerConnection.scanFile(context, arrayOf(outFile.absolutePath), null, null)
                 DocProcessResult(
@@ -289,7 +290,7 @@ object DocsProcessor {
                 }
                 doc.use { pdf ->
                     pdf.isAllSecurityToBeRemoved = true
-                    pdf.save(outFile)
+                    AtomicFileOperations.atomicWrite(outFile) { out -> pdf.save(out) }
                 }
                 MediaScannerConnection.scanFile(context, arrayOf(outFile.absolutePath), null, null)
                 DocProcessResult(
@@ -396,7 +397,7 @@ object DocsProcessor {
                     }
                     bmp.recycle()
                 }
-                pdfDoc.save(outPdf)
+                AtomicFileOperations.atomicWrite(outPdf) { out -> pdfDoc.save(out) }
             }
 
             val fullText = ocrTextBuilder.toString().trim()
@@ -486,7 +487,7 @@ object DocsProcessor {
                     if (foundWithinBudget) break
                 }
 
-                FileOutputStream(outFile).use { it.write(bestBytes ?: srcFile.readBytes()) }
+                AtomicFileOperations.atomicWriteBytes(outFile, bestBytes ?: srcFile.readBytes())
             }
         }
     }
@@ -531,7 +532,7 @@ object DocsProcessor {
                 if (candidate.size <= targetBytes) break
             }
         }
-        FileOutputStream(outFile).use { it.write(bestBytes ?: srcFile.readBytes()) }
+        AtomicFileOperations.atomicWriteBytes(outFile, bestBytes ?: srcFile.readBytes())
     }
 
     private fun reencodeMediaBytes(raw: ByteArray, preferPngIfSmall: Boolean, scale: Float, quality: Int): ByteArray {
@@ -732,8 +733,11 @@ object DocsProcessor {
         }
 
         doc.finishPage(currentPage)
-        FileOutputStream(outFile).use { fos -> doc.writeTo(fos) }
-        doc.close()
+        try {
+            AtomicFileOperations.atomicWrite(outFile) { fos -> doc.writeTo(fos) }
+        } finally {
+            doc.close()
+        }
     }
 
     private fun writeDocx(sections: List<DocSection>, outFile: File) {
@@ -755,7 +759,7 @@ object DocsProcessor {
                     r.fontSize = 11
                 }
             }
-            FileOutputStream(outFile).use { fos -> docx.write(fos) }
+            AtomicFileOperations.atomicWrite(outFile) { fos -> docx.write(fos) }
         }
     }
 
@@ -773,7 +777,7 @@ object DocsProcessor {
                     }
                 }
             }
-            FileOutputStream(outFile).use { fos -> wb.write(fos) }
+            AtomicFileOperations.atomicWrite(outFile) { fos -> wb.write(fos) }
         }
     }
 
@@ -800,19 +804,20 @@ object DocsProcessor {
             .replace("'", "&apos;")
             .replace(Regex("[\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F]"), "")
 
-        ZipOutputStream(FileOutputStream(outFile)).use { zos ->
-            fun putXml(name: String, content: String) {
-                zos.putNextEntry(ZipEntry(name))
-                zos.write(content.toByteArray(Charsets.UTF_8))
-                zos.closeEntry()
-            }
+        AtomicFileOperations.atomicWrite(outFile) { fos ->
+            ZipOutputStream(fos).use { zos ->
+                fun putXml(name: String, content: String) {
+                    zos.putNextEntry(ZipEntry(name))
+                    zos.write(content.toByteArray(Charsets.UTF_8))
+                    zos.closeEntry()
+                }
 
-            val slideOverrides = slides.indices.joinToString("\n") { i ->
-                """<Override PartName="/ppt/slides/slide${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>"""
-            }
-            putXml(
-                "[Content_Types].xml",
-                """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+                val slideOverrides = slides.indices.joinToString("\n") { i ->
+                    """<Override PartName="/ppt/slides/slide${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>"""
+                }
+                putXml(
+                    "[Content_Types].xml",
+                    """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
   <Default Extension="xml" ContentType="application/xml"/>
@@ -924,6 +929,7 @@ object DocsProcessor {
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>
 </Relationships>"""
                 )
+            }
             }
         }
     }

@@ -1550,6 +1550,7 @@ private fun AppUpdateSheetContent(
                 text = when {
                     updateState.isDownloading -> "Downloading…"
                     updateState.downloadedApkPath != null -> "Install Now"
+                    updateState.errorMessage != null -> "Retry Download"
                     else -> "Update Now"
                 },
                 modifier = Modifier.weight(1f)

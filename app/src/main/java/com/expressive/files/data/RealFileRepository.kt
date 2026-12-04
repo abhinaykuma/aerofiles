@@ -314,7 +314,8 @@ class RealFileRepository(
         volumeKind: StorageVolumeKind,
         sortOrder: SortOrder,
         bookmarks: Set<String>,
-        colorTags: Map<String, ColorTag>
+        colorTags: Map<String, ColorTag>,
+        showHiddenFiles: Boolean = false
     ): List<FileItem> = withContext(Dispatchers.IO) {
         if (volumeKind == StorageVolumeKind.VAULT) {
             return@withContext listVaultItems(bookmarks, colorTags, sortOrder)
@@ -323,7 +324,7 @@ class RealFileRepository(
         if (!dir.exists() || !dir.isDirectory) return@withContext emptyList()
         val trashMeta = if (volumeKind == StorageVolumeKind.TRASH) dataStore.getTrashMetadata() else emptyMap()
         val mapped = dir.listFiles().orEmpty()
-            .filter { !it.name.startsWith(".") || volumeKind == StorageVolumeKind.TRASH }
+            .filter { showHiddenFiles || !it.name.startsWith(".") || volumeKind == StorageVolumeKind.TRASH }
             .map { file ->
                 val item = fileToItem(file, volumeKind, bookmarks, colorTags)
                 val meta = trashMeta[file.absolutePath]
@@ -1172,10 +1173,13 @@ class RealFileRepository(
                 var target = File(destDir, src.name)
                 if (target.absolutePath == src.absolutePath) continue
                 if (target.exists() && !move) target = uniqueChild(destDir, src.name)
-                val ok = if (move && src.renameTo(target)) {
-                    true
+                val ok = if (move) {
+                    com.expressive.files.domain.fileops.AtomicFileOperations.atomicMove(src, target)
                 } else {
-                    src.copyRecursively(target, overwrite = true) && (!move || src.deleteRecursively())
+                    runCatching {
+                        com.expressive.files.domain.fileops.AtomicFileOperations.atomicCopy(src, target)
+                        true
+                    }.getOrDefault(false)
                 }
                 if (ok) {
                     count++

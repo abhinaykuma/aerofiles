@@ -1,0 +1,613 @@
+package com.expressive.files.domain.transfer
+
+import android.content.Context
+import android.media.MediaScannerConnection
+import com.expressive.files.data.TransferConflictAction
+import com.expressive.files.data.TransferConflictPrompt
+import com.expressive.files.data.TransferTaskState
+import com.expressive.files.data.formatFileSize
+import com.expressive.files.domain.fileops.AtomicFileOperations
+import com.expressive.files.service.TransferQueueService
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+
+enum class TransferTaskType(val label: String) {
+    COPY("Copy"),
+    MOVE("Move"),
+    ARCHIVE_EXTRACT("Extract Archive"),
+    ARCHIVE_CREATE("Create Archive"),
+    NETWORK_TRANSFER("Network Transfer"),
+    DOC_CONVERT("Docs Convert")
+}
+
+enum class ConflictResolutionPolicy {
+    ASK_USER,
+    REPLACE,
+    KEEP_BOTH,
+    SKIP
+}
+
+enum class TransferTaskStatus {
+    QUEUED,
+    RUNNING,
+    PAUSED,
+    WAITING_CONFLICT,
+    COMPLETED,
+    FAILED,
+    CANCELLED
+}
+
+data class TransferTask(
+    val id: String,
+    val type: TransferTaskType,
+    val title: String,
+    val currentFileName: String = "",
+    val bytesTransferred: Long = 0L,
+    val totalBytes: Long = 0L,
+    val speedBytesPerSec: Long = 0L,
+    val progressFraction: Float = 0f,
+    val completedFiles: Int = 0,
+    val totalFiles: Int = 0,
+    val status: TransferTaskStatus = TransferTaskStatus.QUEUED,
+    val policy: ConflictResolutionPolicy = ConflictResolutionPolicy.ASK_USER,
+    val errorMessage: String? = null,
+    val createdAtMillis: Long = System.currentTimeMillis()
+)
+
+data class QueueConflictPrompt(
+    val taskId: String,
+    val prompt: TransferConflictPrompt
+)
+
+/**
+ * Singleton Clean-Architecture coordinator for all long-running file, archive, network,
+ * and document conversion tasks.
+ *
+ * ### How [CompletableDeferred] & Cooperative Pause/Cancel Work
+ * 1. **Non-blocking Collision Resolution ([CompletableDeferred]):** When a file collision occurs under
+ *    [ConflictResolutionPolicy.ASK_USER], the worker creates a `CompletableDeferred<Pair<TransferConflictAction, Boolean>>()`,
+ *    publishes [activeConflict] to the Compose UI, and calls `.await()`. Because `await()` suspends the
+ *    coroutine cleanly without blocking any thread, the UI can render a Material 3 Expressive conflict dialog
+ *    (with an "Apply to all" toggle) and resume the exact paused byte transfer by calling `.complete(...)`.
+ * 2. **Cooperative Pause Gate (`AtomicBoolean`) & Cancellation (`Job`):** Byte loops poll an `AtomicBoolean`
+ *    pause flag and coroutine `Job.isActive` / cancel flag so Pause/Resume works instantaneously and
+ *    Cancel rolls back any partial `<file>.tmp` through [AtomicFileOperations].
+ */
+object TransferQueueManager {
+
+    private sealed class WorkRequest(val taskId: String) {
+        class CopyOrMove(
+            taskId: String,
+            val appContext: Context,
+            val sourcePaths: List<String>,
+            val destDirPath: String,
+            val isMove: Boolean,
+            val policy: ConflictResolutionPolicy
+        ) : WorkRequest(taskId)
+
+        class CustomWork(
+            taskId: String,
+            val block: suspend (
+                onProgress: (currentFile: String, bytesDone: Long, total: Long) -> Unit,
+                isPaused: () -> Boolean,
+                isCancelled: () -> Boolean
+            ) -> String?
+        ) : WorkRequest(taskId)
+    }
+
+    private val queueErrorHandler = CoroutineExceptionHandler { _, t ->
+        _completionEvents.value = "Transfer queue error: ${t.localizedMessage ?: "I/O error"}"
+    }
+    private val queueScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + queueErrorHandler)
+
+    private val requestChannel = Channel<WorkRequest>(Channel.UNLIMITED)
+    private val pauseFlags = ConcurrentHashMap<String, AtomicBoolean>()
+    private val cancelFlags = ConcurrentHashMap<String, AtomicBoolean>()
+    private val activeJobs = ConcurrentHashMap<String, Job>()
+
+    @Volatile
+    private var conflictDeferred: CompletableDeferred<Pair<TransferConflictAction, Boolean>>? = null
+
+    private val _tasks = MutableStateFlow<List<TransferTask>>(emptyList())
+    val tasks: StateFlow<List<TransferTask>> = _tasks.asStateFlow()
+
+    private val _activeConflict = MutableStateFlow<QueueConflictPrompt?>(null)
+    val activeConflict: StateFlow<QueueConflictPrompt?> = _activeConflict.asStateFlow()
+
+    private val _overlayState = MutableStateFlow<TransferTaskState?>(null)
+    val overlayState: StateFlow<TransferTaskState?> = _overlayState.asStateFlow()
+
+    private val _completionEvents = MutableStateFlow<String?>(null)
+    val completionEvents: StateFlow<String?> = _completionEvents.asStateFlow()
+
+    init {
+        launchQueueConsumer()
+    }
+
+    fun consumeCompletionEvent() {
+        _completionEvents.value = null
+    }
+
+    fun hasPendingOrRunningWork(): Boolean = _tasks.value.any {
+        it.status == TransferTaskStatus.QUEUED ||
+            it.status == TransferTaskStatus.RUNNING ||
+            it.status == TransferTaskStatus.PAUSED ||
+            it.status == TransferTaskStatus.WAITING_CONFLICT
+    }
+
+    fun enqueueCopyOrMove(
+        context: Context,
+        sourcePaths: List<String>,
+        destDirPath: String,
+        isMove: Boolean,
+        policy: ConflictResolutionPolicy = ConflictResolutionPolicy.ASK_USER
+    ): String {
+        val taskId = UUID.randomUUID().toString().take(8)
+        val taskType = if (isMove) TransferTaskType.MOVE else TransferTaskType.COPY
+        val firstName = sourcePaths.firstOrNull()?.substringAfterLast('/') ?: "${sourcePaths.size} items"
+        val task = TransferTask(
+            id = taskId,
+            type = taskType,
+            title = if (sourcePaths.size == 1) "${taskType.label}: $firstName" else "${taskType.label} ${sourcePaths.size} items",
+            currentFileName = firstName,
+            totalFiles = sourcePaths.size,
+            status = TransferTaskStatus.QUEUED,
+            policy = policy
+        )
+        registerTask(context, task)
+        requestChannel.trySend(
+            WorkRequest.CopyOrMove(
+                taskId = taskId,
+                appContext = context.applicationContext,
+                sourcePaths = sourcePaths,
+                destDirPath = destDirPath,
+                isMove = isMove,
+                policy = policy
+            )
+        )
+        return taskId
+    }
+
+    fun enqueueWorkTask(
+        context: Context,
+        type: TransferTaskType,
+        title: String,
+        totalBytes: Long = 0L,
+        block: suspend (
+            onProgress: (currentFile: String, bytesDone: Long, total: Long) -> Unit,
+            isPaused: () -> Boolean,
+            isCancelled: () -> Boolean
+        ) -> String?
+    ): String {
+        val taskId = UUID.randomUUID().toString().take(8)
+        val task = TransferTask(
+            id = taskId,
+            type = type,
+            title = title,
+            currentFileName = title,
+            totalBytes = totalBytes,
+            status = TransferTaskStatus.QUEUED
+        )
+        registerTask(context, task)
+        requestChannel.trySend(WorkRequest.CustomWork(taskId = taskId, block = block))
+        return taskId
+    }
+
+    fun pauseTask(taskId: String) {
+        pauseFlags[taskId]?.set(true)
+        updateTask(taskId) {
+            if (it.status == TransferTaskStatus.RUNNING) it.copy(status = TransferTaskStatus.PAUSED, speedBytesPerSec = 0L) else it
+        }
+        syncLegacyOverlay()
+    }
+
+    fun resumeTask(taskId: String) {
+        pauseFlags[taskId]?.set(false)
+        updateTask(taskId) {
+            if (it.status == TransferTaskStatus.PAUSED) it.copy(status = TransferTaskStatus.RUNNING) else it
+        }
+        syncLegacyOverlay()
+    }
+
+    fun togglePauseActive() {
+        val current = _tasks.value.firstOrNull {
+            it.status == TransferTaskStatus.RUNNING || it.status == TransferTaskStatus.PAUSED
+        } ?: return
+        if (current.status == TransferTaskStatus.PAUSED) resumeTask(current.id) else pauseTask(current.id)
+    }
+
+    fun cancelTask(taskId: String) {
+        cancelFlags[taskId]?.set(true)
+        pauseFlags[taskId]?.set(false)
+        if (_activeConflict.value?.taskId == taskId) {
+            conflictDeferred?.complete(TransferConflictAction.SKIP to true)
+            conflictDeferred = null
+            _activeConflict.value = null
+        }
+        activeJobs[taskId]?.cancel()
+        updateTask(taskId) {
+            if (it.status != TransferTaskStatus.COMPLETED) {
+                it.copy(status = TransferTaskStatus.CANCELLED, speedBytesPerSec = 0L)
+            } else it
+        }
+        syncLegacyOverlay()
+    }
+
+    fun cancelActive() {
+        val current = _tasks.value.firstOrNull {
+            it.status == TransferTaskStatus.RUNNING ||
+                it.status == TransferTaskStatus.PAUSED ||
+                it.status == TransferTaskStatus.WAITING_CONFLICT ||
+                it.status == TransferTaskStatus.QUEUED
+        } ?: return
+        cancelTask(current.id)
+    }
+
+    fun resolveConflict(action: TransferConflictAction, applyToAll: Boolean) {
+        conflictDeferred?.complete(action to applyToAll)
+        conflictDeferred = null
+        _activeConflict.value = null
+        syncLegacyOverlay()
+    }
+
+    fun clearCompleted() {
+        _tasks.update { list ->
+            list.filter {
+                it.status == TransferTaskStatus.QUEUED ||
+                    it.status == TransferTaskStatus.RUNNING ||
+                    it.status == TransferTaskStatus.PAUSED ||
+                    it.status == TransferTaskStatus.WAITING_CONFLICT
+            }
+        }
+        syncLegacyOverlay()
+    }
+
+    private fun registerTask(context: Context, task: TransferTask) {
+        pauseFlags[task.id] = AtomicBoolean(false)
+        cancelFlags[task.id] = AtomicBoolean(false)
+        _tasks.update { current ->
+            (current.filter {
+                it.status != TransferTaskStatus.COMPLETED &&
+                    it.status != TransferTaskStatus.CANCELLED &&
+                    it.status != TransferTaskStatus.FAILED
+            } + task).takeLast(25)
+        }
+        syncLegacyOverlay()
+        TransferQueueService.startIfNeeded(context)
+    }
+
+    private fun launchQueueConsumer() {
+        queueScope.launch {
+            for (req in requestChannel) {
+                if (cancelFlags[req.taskId]?.get() == true) continue
+                val job = launch {
+                    when (req) {
+                        is WorkRequest.CopyOrMove -> runCopyOrMove(req)
+                        is WorkRequest.CustomWork -> runCustomWork(req)
+                    }
+                }
+                activeJobs[req.taskId] = job
+                job.join()
+                activeJobs.remove(req.taskId)
+            }
+        }
+    }
+
+    private suspend fun runCopyOrMove(req: WorkRequest.CopyOrMove) {
+        val pauseFlag = pauseFlags.getOrPut(req.taskId) { AtomicBoolean(false) }
+        val cancelFlag = cancelFlags.getOrPut(req.taskId) { AtomicBoolean(false) }
+
+        runCatching {
+            val destRoot = File(req.destDirPath).apply { mkdirs() }
+            val pairs = mutableListOf<Pair<File, File>>()
+            for (srcPath in req.sourcePaths) {
+                val src = File(srcPath)
+                if (src.exists()) collectCopyPairs(src, File(destRoot, src.name), pairs)
+            }
+
+            val totalBytes = pairs.sumOf { (src, _) -> src.length() }.coerceAtLeast(1L)
+            var copiedBytes = 0L
+            var completedCount = 0
+            val scannedPaths = mutableListOf<String>()
+            var applyAllAction: TransferConflictAction? = when (req.policy) {
+                ConflictResolutionPolicy.ASK_USER -> null
+                ConflictResolutionPolicy.REPLACE -> TransferConflictAction.REPLACE
+                ConflictResolutionPolicy.KEEP_BOTH -> TransferConflictAction.KEEP_BOTH
+                ConflictResolutionPolicy.SKIP -> TransferConflictAction.SKIP
+            }
+
+            updateTask(req.taskId) {
+                it.copy(
+                    status = TransferTaskStatus.RUNNING,
+                    totalBytes = totalBytes,
+                    totalFiles = pairs.size
+                )
+            }
+            syncLegacyOverlay()
+
+            var lastSpeedTick = System.currentTimeMillis()
+            var bytesInWindow = 0L
+            var currentSpeed = 0L
+
+            for ((srcFile, initialTarget) in pairs) {
+                if (cancelFlag.get()) break
+                var targetFile = initialTarget
+                if (targetFile.absolutePath == srcFile.absolutePath) {
+                    completedCount++
+                    continue
+                }
+
+                if (targetFile.exists()) {
+                    val resolution: Pair<TransferConflictAction, Boolean> =
+                        applyAllAction?.let { it to true }
+                            ?: awaitUserConflictResolution(req.taskId, srcFile, targetFile)
+                    if (applyAllAction == null && resolution.second) {
+                        applyAllAction = resolution.first
+                    }
+                    when (resolution.first) {
+                        TransferConflictAction.SKIP -> {
+                            copiedBytes += srcFile.length()
+                            completedCount++
+                            continue
+                        }
+                        TransferConflictAction.KEEP_BOTH -> {
+                            targetFile = uniqueTarget(targetFile.parentFile ?: destRoot, targetFile.name)
+                        }
+                        TransferConflictAction.OVERWRITE_IF_NEWER -> {
+                            if (srcFile.lastModified() <= targetFile.lastModified()) {
+                                copiedBytes += srcFile.length()
+                                completedCount++
+                                continue
+                            }
+                        }
+                        TransferConflictAction.REPLACE -> Unit
+                    }
+                }
+
+                updateTask(req.taskId) {
+                    it.copy(
+                        currentFileName = srcFile.name,
+                        status = if (pauseFlag.get()) TransferTaskStatus.PAUSED else TransferTaskStatus.RUNNING
+                    )
+                }
+                syncLegacyOverlay()
+
+                val onDelta: (Long) -> Unit = { delta ->
+                    copiedBytes += delta
+                    bytesInWindow += delta
+                    val now = System.currentTimeMillis()
+                    val elapsed = now - lastSpeedTick
+                    if (elapsed >= 320L) {
+                        currentSpeed = ((bytesInWindow * 1000L) / elapsed.coerceAtLeast(1L))
+                        lastSpeedTick = now
+                        bytesInWindow = 0L
+                        val frac = (copiedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+                        updateTask(req.taskId) {
+                            it.copy(
+                                currentFileName = srcFile.name,
+                                bytesTransferred = copiedBytes,
+                                totalBytes = totalBytes,
+                                speedBytesPerSec = if (pauseFlag.get()) 0L else currentSpeed,
+                                progressFraction = frac,
+                                completedFiles = completedCount
+                            )
+                        }
+                        syncLegacyOverlay()
+                    }
+                }
+
+                val ok = if (req.isMove) {
+                    AtomicFileOperations.atomicMove(
+                        source = srcFile,
+                        destination = targetFile,
+                        shouldPause = { pauseFlag.get() },
+                        shouldCancel = { cancelFlag.get() },
+                        onChunkCopied = onDelta
+                    )
+                } else {
+                    AtomicFileOperations.atomicCopy(
+                        source = srcFile,
+                        destination = targetFile,
+                        shouldPause = { pauseFlag.get() },
+                        shouldCancel = { cancelFlag.get() },
+                        onChunkCopied = onDelta
+                    )
+                    true
+                }
+
+                if (ok) {
+                    completedCount++
+                    scannedPaths += targetFile.absolutePath
+                    if (req.isMove) scannedPaths += srcFile.absolutePath
+                    val frac = (copiedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+                    updateTask(req.taskId) {
+                        it.copy(
+                            bytesTransferred = copiedBytes.coerceAtMost(totalBytes),
+                            progressFraction = frac,
+                            completedFiles = completedCount,
+                            speedBytesPerSec = currentSpeed
+                        )
+                    }
+                    syncLegacyOverlay()
+                }
+            }
+
+            if (scannedPaths.isNotEmpty()) {
+                runCatching { MediaScannerConnection.scanFile(req.appContext, scannedPaths.toTypedArray(), null, null) }
+            }
+
+            if (cancelFlag.get()) {
+                updateTask(req.taskId) { it.copy(status = TransferTaskStatus.CANCELLED, speedBytesPerSec = 0L) }
+                _completionEvents.value = "Transfer cancelled"
+            } else {
+                updateTask(req.taskId) {
+                    it.copy(
+                        status = TransferTaskStatus.COMPLETED,
+                        progressFraction = 1f,
+                        bytesTransferred = totalBytes,
+                        speedBytesPerSec = 0L
+                    )
+                }
+                _completionEvents.value = "${if (req.isMove) "Moved" else "Copied"} $completedCount file(s)"
+            }
+        }.onFailure { err ->
+            val finalStatus = if (cancelFlag.get()) TransferTaskStatus.CANCELLED else TransferTaskStatus.FAILED
+            updateTask(req.taskId) {
+                it.copy(status = finalStatus, errorMessage = err.localizedMessage, speedBytesPerSec = 0L)
+            }
+            _completionEvents.value = if (finalStatus == TransferTaskStatus.CANCELLED) {
+                "Transfer cancelled"
+            } else {
+                "Transfer failed: ${err.localizedMessage ?: "I/O error"}"
+            }
+        }
+        syncLegacyOverlay()
+    }
+
+    private suspend fun runCustomWork(req: WorkRequest.CustomWork) {
+        val pauseFlag = pauseFlags.getOrPut(req.taskId) { AtomicBoolean(false) }
+        val cancelFlag = cancelFlags.getOrPut(req.taskId) { AtomicBoolean(false) }
+        updateTask(req.taskId) { it.copy(status = TransferTaskStatus.RUNNING) }
+        syncLegacyOverlay()
+
+        var lastSpeedTick = System.currentTimeMillis()
+        var lastBytes = 0L
+        var speed = 0L
+
+        runCatching {
+            req.block(
+                { fileLabel, bytesDone, total ->
+                    val now = System.currentTimeMillis()
+                    val elapsed = now - lastSpeedTick
+                    if (elapsed >= 300L) {
+                        speed = (((bytesDone - lastBytes).coerceAtLeast(0L) * 1000L) / elapsed.coerceAtLeast(1L))
+                        lastBytes = bytesDone
+                        lastSpeedTick = now
+                    }
+                    val frac = if (total > 0L) (bytesDone.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+                    updateTask(req.taskId) {
+                        it.copy(
+                            currentFileName = fileLabel,
+                            bytesTransferred = bytesDone,
+                            totalBytes = total,
+                            speedBytesPerSec = if (pauseFlag.get()) 0L else speed,
+                            progressFraction = frac,
+                            status = if (pauseFlag.get()) TransferTaskStatus.PAUSED else TransferTaskStatus.RUNNING
+                        )
+                    }
+                    syncLegacyOverlay()
+                },
+                { pauseFlag.get() },
+                { cancelFlag.get() }
+            )
+        }.onSuccess { msg ->
+            if (cancelFlag.get()) {
+                updateTask(req.taskId) { it.copy(status = TransferTaskStatus.CANCELLED, speedBytesPerSec = 0L) }
+                _completionEvents.value = "Task cancelled"
+            } else {
+                updateTask(req.taskId) { it.copy(status = TransferTaskStatus.COMPLETED, progressFraction = 1f, speedBytesPerSec = 0L) }
+                if (!msg.isNullOrBlank()) _completionEvents.value = msg
+            }
+        }.onFailure { err ->
+            val finalStatus = if (cancelFlag.get()) TransferTaskStatus.CANCELLED else TransferTaskStatus.FAILED
+            updateTask(req.taskId) {
+                it.copy(status = finalStatus, errorMessage = err.localizedMessage, speedBytesPerSec = 0L)
+            }
+            _completionEvents.value = err.localizedMessage ?: "Task failed"
+        }
+        syncLegacyOverlay()
+    }
+
+    private suspend fun awaitUserConflictResolution(
+        taskId: String,
+        srcFile: File,
+        destFile: File
+    ): Pair<TransferConflictAction, Boolean> {
+        val deferred = CompletableDeferred<Pair<TransferConflictAction, Boolean>>()
+        conflictDeferred = deferred
+        val prompt = TransferConflictPrompt(
+            sourceName = srcFile.name,
+            destPath = destFile.absolutePath,
+            sourceSizeLabel = formatFileSize(srcFile.length()),
+            destSizeLabel = formatFileSize(destFile.length()),
+            sourceNewer = srcFile.lastModified() > destFile.lastModified()
+        )
+        _activeConflict.value = QueueConflictPrompt(taskId, prompt)
+        updateTask(taskId) { it.copy(status = TransferTaskStatus.WAITING_CONFLICT, currentFileName = srcFile.name) }
+        syncLegacyOverlay()
+        val chosen = deferred.await()
+        conflictDeferred = null
+        _activeConflict.value = null
+        updateTask(taskId) { it.copy(status = TransferTaskStatus.RUNNING) }
+        syncLegacyOverlay()
+        return chosen
+    }
+
+    private fun collectCopyPairs(src: File, target: File, out: MutableList<Pair<File, File>>) {
+        if (src.isDirectory) {
+            src.listFiles().orEmpty().forEach { child ->
+                collectCopyPairs(child, File(target, child.name), out)
+            }
+        } else {
+            out += src to target
+        }
+    }
+
+    private fun uniqueTarget(parent: File, baseName: String): File {
+        var candidate = File(parent, baseName)
+        if (!candidate.exists()) return candidate
+        val stem = baseName.substringBeforeLast('.', baseName)
+        val ext = if (baseName.contains('.')) ".${baseName.substringAfterLast('.')}" else ""
+        var i = 1
+        while (candidate.exists()) {
+            candidate = File(parent, "$stem ($i)$ext")
+            i++
+        }
+        return candidate
+    }
+
+    private fun updateTask(taskId: String, transform: (TransferTask) -> TransferTask) {
+        _tasks.update { list -> list.map { if (it.id == taskId) transform(it) else it } }
+    }
+
+    private fun syncLegacyOverlay() {
+        val list = _tasks.value
+        val active = list.firstOrNull {
+            it.status == TransferTaskStatus.RUNNING ||
+                it.status == TransferTaskStatus.PAUSED ||
+                it.status == TransferTaskStatus.WAITING_CONFLICT
+        } ?: list.firstOrNull { it.status == TransferTaskStatus.QUEUED }
+
+        if (active == null) {
+            _overlayState.value = null
+            return
+        }
+        val queuedRemaining = list.count { it.status == TransferTaskStatus.QUEUED }
+        _overlayState.value = TransferTaskState(
+            currentFileName = active.currentFileName.ifBlank { active.title },
+            bytesCopied = active.bytesTransferred,
+            totalBytes = active.totalBytes.coerceAtLeast(1L),
+            speedBytesPerSec = active.speedBytesPerSec,
+            progressFraction = active.progressFraction,
+            isPaused = active.status == TransferTaskStatus.PAUSED,
+            queuedCount = (active.totalFiles - active.completedFiles).coerceAtLeast(queuedRemaining),
+            completedCount = active.completedFiles,
+            isMove = active.type == TransferTaskType.MOVE,
+            pendingConflict = _activeConflict.value?.prompt
+        )
+    }
+}

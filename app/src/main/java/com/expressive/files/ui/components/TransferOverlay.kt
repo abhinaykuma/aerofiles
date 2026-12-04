@@ -8,16 +8,24 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
@@ -31,27 +39,37 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.expressive.files.data.TransferConflictAction
 import com.expressive.files.data.TransferTaskState
 import com.expressive.files.data.formatFileSize
+import com.expressive.files.domain.transfer.TransferTask
+import com.expressive.files.domain.transfer.TransferTaskStatus
 import com.expressive.files.ui.motion.MotionSpecs
 import com.expressive.files.ui.motion.bouncyClick
 import com.expressive.files.ui.theme.ExpressiveRadius
 
 /**
- * Floating M3 Expressive Transfer Progress Pill + Smart Collision ModalBottomSheet.
+ * Floating M3 Expressive Transfer Progress Pill + Live Queue BottomSheet + Collision ModalBottomSheet.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TransferProgressAndConflictOverlay(
     transferState: TransferTaskState?,
+    queueTasks: List<TransferTask> = emptyList(),
     onTogglePause: () -> Unit,
     onCancel: () -> Unit,
+    onPauseTask: (String) -> Unit = {},
+    onResumeTask: (String) -> Unit = {},
+    onCancelTask: (String) -> Unit = {},
+    onClearCompletedTasks: () -> Unit = {},
     onResolveConflict: (TransferConflictAction, Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var showQueueSheet by remember { mutableStateOf(false) }
+
     AnimatedVisibility(
         visible = transferState != null,
         enter = MotionSpecs.BouncyEnter,
@@ -66,21 +84,24 @@ fun TransferProgressAndConflictOverlay(
                 color = MaterialTheme.colorScheme.secondaryContainer,
                 contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                 shadowElevation = 6.dp,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(24.dp))
+                    .bouncyClick(pressedScale = 0.98f) { showQueueSheet = true }
             ) {
                 Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "${if (state.isPaused) "Paused" else if (state.isMove) "Moving" else "Copying"}: ${state.currentFileName}",
+                                text = "${if (state.isPaused) "Paused" else if (state.isMove) "Moving" else "Working"}: ${state.currentFileName}",
                                 style = MaterialTheme.typography.titleSmall,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            val speedLabel = if (state.speedBytesPerSec > 0L) "${formatFileSize(state.speedBytesPerSec)}/s" else "Waiting"
+                            val queueLabel = if (queueTasks.size > 1) " • ${queueTasks.size} in queue" else ""
                             Text(
-                                text = "${formatFileSize(state.bytesCopied)} / ${formatFileSize(state.totalBytes)} • ${
-                                    if (state.speedBytesPerSec > 0L) "${formatFileSize(state.speedBytesPerSec)}/s" else "Waiting"
-                                }",
+                                text = "${formatFileSize(state.bytesCopied)} / ${formatFileSize(state.totalBytes)} • $speedLabel$queueLabel",
                                 style = MaterialTheme.typography.bodyMedium
                             )
                         }
@@ -106,6 +127,133 @@ fun TransferProgressAndConflictOverlay(
                         color = MaterialTheme.colorScheme.primary,
                         height = 6.dp
                     )
+                }
+            }
+        }
+    }
+
+    if (showQueueSheet && queueTasks.isNotEmpty()) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showQueueSheet = false },
+            sheetState = sheetState,
+            shape = RoundedCornerShape(topStart = ExpressiveRadius.Sheet, topEnd = ExpressiveRadius.Sheet),
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Rounded.SwapVert, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Text("Transfer & Task Queue", style = MaterialTheme.typography.titleLarge)
+                    }
+                    if (queueTasks.any {
+                            it.status == TransferTaskStatus.COMPLETED ||
+                                it.status == TransferTaskStatus.CANCELLED ||
+                                it.status == TransferTaskStatus.FAILED
+                        }
+                    ) {
+                        BouncyButton(
+                            onClick = onClearCompletedTasks,
+                            text = "Clear Done",
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            contentColor = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 380.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    items(queueTasks, key = { it.id }) { task ->
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = task.title,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        val detail = when (task.status) {
+                                            TransferTaskStatus.RUNNING -> {
+                                                val spd = if (task.speedBytesPerSec > 0L) " • ${formatFileSize(task.speedBytesPerSec)}/s" else ""
+                                                "${(task.progressFraction * 100f).toInt()}%$spd"
+                                            }
+                                            TransferTaskStatus.PAUSED -> "Paused • ${(task.progressFraction * 100f).toInt()}%"
+                                            TransferTaskStatus.QUEUED -> "Queued"
+                                            TransferTaskStatus.WAITING_CONFLICT -> "Waiting for conflict choice"
+                                            TransferTaskStatus.COMPLETED -> "Completed"
+                                            TransferTaskStatus.FAILED -> task.errorMessage ?: "Failed"
+                                            TransferTaskStatus.CANCELLED -> "Cancelled"
+                                        }
+                                        Text(
+                                            text = "${task.type.label} • $detail",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    when (task.status) {
+                                        TransferTaskStatus.RUNNING, TransferTaskStatus.PAUSED, TransferTaskStatus.QUEUED -> {
+                                            BouncyIconButton(
+                                                onClick = {
+                                                    if (task.status == TransferTaskStatus.PAUSED) onResumeTask(task.id)
+                                                    else onPauseTask(task.id)
+                                                },
+                                                icon = if (task.status == TransferTaskStatus.PAUSED) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                                                contentDescription = if (task.status == TransferTaskStatus.PAUSED) "Resume" else "Pause",
+                                                size = 34.dp
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            BouncyIconButton(
+                                                onClick = { onCancelTask(task.id) },
+                                                icon = Icons.Rounded.Close,
+                                                contentDescription = "Cancel",
+                                                containerColor = MaterialTheme.colorScheme.errorContainer,
+                                                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                                                size = 34.dp
+                                            )
+                                        }
+                                        TransferTaskStatus.COMPLETED -> {
+                                            Icon(Icons.Rounded.CheckCircle, contentDescription = "Done", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
+                                        }
+                                        TransferTaskStatus.FAILED, TransferTaskStatus.CANCELLED -> {
+                                            Icon(Icons.Rounded.ErrorOutline, contentDescription = "Error", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(22.dp))
+                                        }
+                                        else -> Unit
+                                    }
+                                }
+                                if (task.status == TransferTaskStatus.RUNNING || task.status == TransferTaskStatus.PAUSED) {
+                                    BouncyProgressBar(
+                                        fraction = task.progressFraction,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        height = 6.dp
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

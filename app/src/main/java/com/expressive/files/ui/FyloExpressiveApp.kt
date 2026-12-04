@@ -43,6 +43,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.paging.compose.collectAsLazyPagingItems
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -101,6 +102,8 @@ fun FyloExpressiveApp(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val audioDetails by viewModel.audioTrackDetails.collectAsStateWithLifecycle()
+    val transferQueueTasks by viewModel.transferQueueTasks.collectAsStateWithLifecycle()
+    val pagedDirectoryFiles = viewModel.pagedDirectoryItems.collectAsLazyPagingItems()
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
@@ -456,6 +459,7 @@ fun FyloExpressiveApp(
 
                         AppDestination.BROWSE -> BrowseScreen(
                             state = state,
+                            pagedFiles = pagedDirectoryFiles,
                             onRequestStoragePermission = requestStorageAccess,
                             onRequestShizuku = viewModel::requestShizukuPermission,
                             onSelectVolume = { vol -> viewModel.openVolume(vol, promptBiometricVault) },
@@ -485,7 +489,8 @@ fun FyloExpressiveApp(
                             onRecoverAllFromBin = {
                                 val paths = state.directoryItems.map { it.path }
                                 viewModel.restoreSelectedFromTrash(paths)
-                            }
+                            },
+                            onDeleteAllFromBin = viewModel::shredAllFromTrash
                         )
 
                         AppDestination.TOOLS -> ToolsScreen(
@@ -541,8 +546,13 @@ fun FyloExpressiveApp(
 
                 TransferProgressAndConflictOverlay(
                     transferState = state.transferState,
+                    queueTasks = transferQueueTasks,
                     onTogglePause = viewModel::toggleTransferPause,
                     onCancel = viewModel::cancelTransfer,
+                    onPauseTask = viewModel::pauseTransferTask,
+                    onResumeTask = viewModel::resumeTransferTask,
+                    onCancelTask = viewModel::cancelTransferTask,
+                    onClearCompletedTasks = viewModel::clearCompletedTransferTasks,
                     onResolveConflict = viewModel::resolveTransferConflict,
                     modifier = Modifier.align(Alignment.TopCenter)
                 )

@@ -46,6 +46,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
+import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -61,10 +62,15 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Splitscreen
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.paging.compose.LazyPagingItems
+import androidx.paging.compose.itemContentType
+import androidx.paging.compose.itemKey
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -104,6 +110,7 @@ import com.expressive.files.ui.theme.LocalExpressiveCornerRadius
 @Composable
 fun BrowseScreen(
     state: FileManagerUiState,
+    pagedFiles: LazyPagingItems<FileItem>? = null,
     onRequestStoragePermission: () -> Unit,
     onRequestShizuku: () -> Unit,
     onSelectVolume: (StorageVolumeInfo) -> Unit,
@@ -129,6 +136,7 @@ fun BrowseScreen(
     onCloseTab: (Int) -> Unit = {},
     onRecoverFile: (FileItem) -> Unit = {},
     onRecoverAllFromBin: () -> Unit = {},
+    onDeleteAllFromBin: () -> Unit = {},
     onChangeVaultLock: () -> Unit = {},
     onLockVault: () -> Unit = {},
     modifier: Modifier = Modifier
@@ -581,7 +589,31 @@ fun BrowseScreen(
             }
         }
 
-        // Bin quick-recovery banner
+        // Bin quick-recovery & delete-all banner
+        var showEmptyBinDialog by remember { mutableStateOf(false) }
+        if (showEmptyBinDialog) {
+            AlertDialog(
+                onDismissRequest = { showEmptyBinDialog = false },
+                title = { Text("Delete all items in Bin?") },
+                text = { Text("All ${visibleItems.size} item(s) in the Bin will be permanently shredded and cannot be recovered.") },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            showEmptyBinDialog = false
+                            onDeleteAllFromBin()
+                        }
+                    ) {
+                        Text("Delete All", color = MaterialTheme.colorScheme.error)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showEmptyBinDialog = false }) {
+                        Text("Cancel")
+                    }
+                }
+            )
+        }
+
         AnimatedVisibility(
             visible = state.currentVolumeKind == StorageVolumeKind.TRASH &&
                 visibleItems.isNotEmpty() &&
@@ -597,20 +629,30 @@ fun BrowseScreen(
                 color = MaterialTheme.colorScheme.secondaryContainer,
                 contentColor = MaterialTheme.colorScheme.onSecondaryContainer
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
+                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
                         text = "${visibleItems.size} item(s) in Bin",
                         style = MaterialTheme.typography.labelLarge
                     )
-                    BouncyButton(
-                        onClick = onRecoverAllFromBin,
-                        leadingIcon = Icons.Rounded.RestoreFromTrash,
-                        text = "Recover All"
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        BouncyButton(
+                            onClick = onRecoverAllFromBin,
+                            leadingIcon = Icons.Rounded.RestoreFromTrash,
+                            text = "Recover All",
+                            modifier = Modifier.weight(1f)
+                        )
+                        BouncyButton(
+                            onClick = { showEmptyBinDialog = true },
+                            leadingIcon = Icons.Rounded.DeleteForever,
+                            text = "Delete All",
+                            containerColor = MaterialTheme.colorScheme.errorContainer,
+                            contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
             }
         }
@@ -790,6 +832,10 @@ fun BrowseScreen(
             }
         } else if (state.isGridView) {
             val gridState = rememberLazyGridState()
+            val usePagedGrid = !isAudioMode &&
+                state.searchQuery.isBlank() &&
+                pagedFiles != null &&
+                pagedFiles.itemCount > 0
             LazyVerticalGrid(
                 state = gridState,
                 columns = GridCells.Fixed(2),
@@ -805,31 +851,56 @@ fun BrowseScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                itemsIndexed(
-                    items = visibleItems,
-                    key = { _, it -> it.path },
-                    contentType = { _, it -> if (it.isDirectory) "folder" else it.mimeCategory }
-                ) { idx, file ->
-                    val isPlaying = file.path == currentPlayingPath
-                    FileGridCard(
-                        file = file,
-                        corner = corner,
-                        selectionMode = state.isSelectionMode,
-                        selected = file.path in state.selectedPaths,
-                        isPlaying = isPlaying,
-                        onClick = {
-                            if (!state.isSelectionMode && isAudioMode) {
-                                onPlayAudioQueue(visibleItems, idx)
-                            } else {
-                                onOpenFileOrFolder(file)
-                            }
-                        },
-                        onLongClick = { onToggleFileSelection(file.path) }
-                    )
+                if (usePagedGrid) {
+                    val pFiles = pagedFiles!!
+                    items(
+                        count = pFiles.itemCount,
+                        key = pFiles.itemKey { it.path },
+                        contentType = pFiles.itemContentType { if (it.isDirectory) "folder" else it.mimeCategory }
+                    ) { idx ->
+                        val file = pFiles[idx] ?: return@items
+                        val isPlaying = file.path == currentPlayingPath
+                        FileGridCard(
+                            file = file,
+                            corner = corner,
+                            selectionMode = state.isSelectionMode,
+                            selected = file.path in state.selectedPaths,
+                            isPlaying = isPlaying,
+                            onClick = { onOpenFileOrFolder(file) },
+                            onLongClick = { onToggleFileSelection(file.path) }
+                        )
+                    }
+                } else {
+                    itemsIndexed(
+                        items = visibleItems,
+                        key = { _, it -> it.path },
+                        contentType = { _, it -> if (it.isDirectory) "folder" else it.mimeCategory }
+                    ) { idx, file ->
+                        val isPlaying = file.path == currentPlayingPath
+                        FileGridCard(
+                            file = file,
+                            corner = corner,
+                            selectionMode = state.isSelectionMode,
+                            selected = file.path in state.selectedPaths,
+                            isPlaying = isPlaying,
+                            onClick = {
+                                if (!state.isSelectionMode && isAudioMode) {
+                                    onPlayAudioQueue(visibleItems, idx)
+                                } else {
+                                    onOpenFileOrFolder(file)
+                                }
+                            },
+                            onLongClick = { onToggleFileSelection(file.path) }
+                        )
+                    }
                 }
             }
         } else {
             val listState = rememberLazyListState()
+            val usePagedList = !isAudioMode &&
+                state.searchQuery.isBlank() &&
+                pagedFiles != null &&
+                pagedFiles.itemCount > 0
             Box(modifier = Modifier.fillMaxSize()) {
                 LazyColumn(
                     state = listState,
@@ -844,7 +915,7 @@ fun BrowseScreen(
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 132.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    val isRestrictedAndroidDir = (
+                    val isRestrictedAndroidDir = state.currentVolumeKind != StorageVolumeKind.TRASH && (
                         state.currentPath.contains("/Android/data", ignoreCase = true) ||
                             state.currentPath.contains("/Android/obb", ignoreCase = true)
                         ) && !state.shizukuGranted
@@ -904,6 +975,27 @@ fun BrowseScreen(
                                     )
                                 }
                             }
+                        }
+                    } else if (usePagedList) {
+                        val pFiles = pagedFiles!!
+                        items(
+                            count = pFiles.itemCount,
+                            key = pFiles.itemKey { it.path },
+                            contentType = pFiles.itemContentType { if (it.isDirectory) "folder" else it.mimeCategory }
+                        ) { idx ->
+                            val file = pFiles[idx] ?: return@items
+                            val isPlaying = file.path == currentPlayingPath
+                            FileListRowCard(
+                                file = file,
+                                corner = corner,
+                                selectionMode = state.isSelectionMode,
+                                selected = file.path in state.selectedPaths,
+                                isPlaying = isPlaying,
+                                onClick = { onOpenFileOrFolder(file) },
+                                onDetails = { onOpenFileDetails(file) },
+                                onRecover = { onRecoverFile(file) },
+                                onLongClick = { onToggleFileSelection(file.path) }
+                            )
                         }
                     } else {
                         itemsIndexed(
@@ -1068,7 +1160,7 @@ private fun FileListRowCard(
             FileThumbnailBox(
                 file = file,
                 size = 46.dp,
-                decodeSizePx = 128
+                decodeSizePx = 256
             )
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
@@ -1174,7 +1266,7 @@ private fun FileGridCard(
                 FileThumbnailBox(
                     file = file,
                     size = 56.dp,
-                    decodeSizePx = 200
+                    decodeSizePx = 256
                 )
                 if (selectionMode) {
                     SquircleCheckbox(checked = selected)

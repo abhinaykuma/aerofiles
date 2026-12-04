@@ -8,6 +8,8 @@ import android.provider.OpenableColumns
 import android.util.LruCache
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.paging.PagingData
+import androidx.paging.cachedIn
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import com.expressive.files.BuildConfig
@@ -45,6 +47,12 @@ import com.expressive.files.data.TransferConflictAction
 import com.expressive.files.data.UpdateChecker
 import com.expressive.files.data.VaultAuthType
 import com.expressive.files.data.formatFileSize
+import com.expressive.files.data.paging.DirectoryPagingSource
+import com.expressive.files.domain.transfer.TransferQueueManager
+import com.expressive.files.domain.transfer.TransferTask
+import com.expressive.files.domain.transfer.TransferTaskType
+import com.expressive.files.domain.updater.ApkVerificationResult
+import com.expressive.files.domain.updater.ApkVerifier
 import com.expressive.files.service.AudioPlaybackManager
 import com.expressive.files.service.AudioTrackDetails
 import com.expressive.files.service.FileTransferService
@@ -54,12 +62,18 @@ import com.expressive.files.shizuku.ShizukuBridge
 import com.expressive.files.ui.theme.ThemeMode
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -83,6 +97,71 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     private val _uiState = MutableStateFlow(createInitialState())
     val uiState: StateFlow<FileManagerUiState> = _uiState.asStateFlow()
     val audioTrackDetails: StateFlow<AudioTrackDetails?> = audioPlayer.trackDetails
+    val transferQueueTasks: StateFlow<List<TransferTask>> = TransferQueueManager.tasks
+
+    private data class PagingKey(
+        val path: String,
+        val volumeKind: StorageVolumeKind,
+        val category: FileCategory,
+        val colorTag: ColorTag?,
+        val sortOrder: SortOrder,
+        val showHiddenFiles: Boolean,
+        val generation: Long
+    )
+
+    private val pagingGeneration = MutableStateFlow(0L)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val pagedDirectoryItems: Flow<PagingData<FileItem>> = combine(
+        _uiState.map {
+            PagingKey(
+                path = it.currentPath,
+                volumeKind = it.currentVolumeKind,
+                category = it.activeCategoryFilter,
+                colorTag = it.activeColorTagFilter,
+                sortOrder = it.sortOrder,
+                showHiddenFiles = it.showHiddenFiles,
+                generation = 0L
+            )
+        }.distinctUntilChanged(),
+        pagingGeneration
+    ) { key, gen -> key.copy(generation = gen) }
+        .flatMapLatest { key ->
+            DirectoryPagingSource.createDirectoryPager(pageSize = DirectoryPagingSource.DEFAULT_PAGE_SIZE) {
+                val current = _uiState.value
+                val sameActiveContext = current.currentPath == key.path &&
+                    current.currentVolumeKind == key.volumeKind &&
+                    current.activeCategoryFilter == key.category &&
+                    current.activeColorTagFilter == key.colorTag &&
+                    current.sortOrder == key.sortOrder &&
+                    current.showHiddenFiles == key.showHiddenFiles &&
+                    current.directoryItems.isNotEmpty()
+                if (sameActiveContext) {
+                    current.directoryItems
+                } else if (key.volumeKind == StorageVolumeKind.VAULT && !current.isVaultUnlocked) {
+                    emptyList()
+                } else if (key.category != FileCategory.ALL && key.volumeKind == StorageVolumeKind.INTERNAL) {
+                    val queried = repository.queryCategory(
+                        category = key.category,
+                        sortOrder = key.sortOrder,
+                        bookmarks = current.bookmarks,
+                        colorTags = current.colorTags
+                    )
+                    if (key.colorTag != null) queried.filter { it.colorTag == key.colorTag } else queried
+                } else {
+                    val listed = repository.listDirectory(
+                        dirPath = key.path,
+                        volumeKind = key.volumeKind,
+                        sortOrder = key.sortOrder,
+                        bookmarks = current.bookmarks,
+                        colorTags = current.colorTags,
+                        showHiddenFiles = key.showHiddenFiles
+                    )
+                    if (key.colorTag != null) listed.filter { it.colorTag == key.colorTag } else listed
+                }
+            }
+        }
+        .cachedIn(viewModelScope)
 
     private var listJob: Job? = null
     private var refreshJob: Job? = null
@@ -228,16 +307,27 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     private fun observeTransferService() {
-        viewModelScope.launch {
-            FileTransferService.transferState.collect { tState ->
-                _uiState.update { it.copy(transferState = tState) }
+        viewModelScope.launch(safeHandler) {
+            TransferQueueManager.overlayState.collect { qState ->
+                _uiState.update { it.copy(transferState = qState) }
             }
         }
-        viewModelScope.launch {
+        viewModelScope.launch(safeHandler) {
+            TransferQueueManager.completionEvents.collect { msg ->
+                if (!msg.isNullOrBlank()) {
+                    _uiState.update { it.copy(statusBanner = msg) }
+                    TransferQueueManager.consumeCompletionEvent()
+                    pagingGeneration.value++
+                    refreshAll()
+                }
+            }
+        }
+        viewModelScope.launch(safeHandler) {
             FileTransferService.completionEvents.collect { msg ->
                 if (!msg.isNullOrBlank()) {
                     _uiState.update { it.copy(statusBanner = msg) }
                     FileTransferService.consumeCompletionEvent()
+                    pagingGeneration.value++
                     refreshAll()
                 }
             }
@@ -931,7 +1021,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         val clip = _uiState.value.clipboard ?: return
         val destPath = _uiState.value.currentPath
         val isMove = clip.mode == ClipboardMode.MOVE
-        FileTransferService.enqueue(
+        TransferQueueManager.enqueueCopyOrMove(
             context = getApplication(),
             sourcePaths = clip.items.map { it.path },
             destDirPath = destPath,
@@ -940,21 +1030,26 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         _uiState.update {
             it.copy(
                 clipboard = null,
-                statusBanner = "${if (isMove) "Moving" else "Copying"} ${clip.items.size} item(s) in background…"
+                statusBanner = "${if (isMove) "Moving" else "Copying"} ${clip.items.size} item(s) in foreground queue…"
             )
         }
     }
 
     fun toggleTransferPause() {
-        FileTransferService.togglePause()
+        TransferQueueManager.togglePauseActive()
     }
 
     fun cancelTransfer() {
-        FileTransferService.cancelTransfer()
+        TransferQueueManager.cancelActive()
     }
 
+    fun pauseTransferTask(taskId: String) = TransferQueueManager.pauseTask(taskId)
+    fun resumeTransferTask(taskId: String) = TransferQueueManager.resumeTask(taskId)
+    fun cancelTransferTask(taskId: String) = TransferQueueManager.cancelTask(taskId)
+    fun clearCompletedTransferTasks() = TransferQueueManager.clearCompleted()
+
     fun resolveTransferConflict(action: TransferConflictAction, applyToAll: Boolean) {
-        FileTransferService.resolveConflict(action, applyToAll)
+        TransferQueueManager.resolveConflict(action, applyToAll)
     }
 
     fun batchRenameFiles(renames: List<Pair<String, String>>) {
@@ -988,37 +1083,78 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             dismissSheet()
             return
         }
-        viewModelScope.launch {
+        val destDirPath = state.currentPath
+        val targetPaths = targets.map { it.path }
+        val totalSize = targets.sumOf { it.sizeBytes }.coerceAtLeast(1L)
+        _uiState.update {
+            it.copy(
+                selectedPaths = emptySet(),
+                activeSheet = ActiveSheet.None,
+                statusBanner = "Compressing into $archiveName in foreground queue…"
+            )
+        }
+        TransferQueueManager.enqueueWorkTask(
+            context = getApplication(),
+            type = TransferTaskType.ARCHIVE_CREATE,
+            title = "Zip: $archiveName",
+            totalBytes = totalSize
+        ) { onProgress, _, _ ->
+            onProgress(archiveName, 0L, totalSize)
             val res = repository.compressToZip(
-                sourcePaths = targets.map { it.path },
-                destDirPath = state.currentPath,
+                sourcePaths = targetPaths,
+                destDirPath = destDirPath,
                 archiveName = archiveName
             )
-            _uiState.update {
-                it.copy(
-                    selectedPaths = emptySet(),
-                    activeSheet = ActiveSheet.None,
-                    statusBanner = res.fold(
-                        onSuccess = { z -> "Created ${z.name} (${formatFileSize(z.length())})" },
-                        onFailure = { e -> "Compression failed: ${e.message}" }
-                    )
-                )
-            }
-            refreshAll()
+            res.fold(
+                onSuccess = { z ->
+                    onProgress(z.name, totalSize, totalSize)
+                    "Created ${z.name} (${formatFileSize(z.length())})"
+                },
+                onFailure = { e -> throw e }
+            )
         }
     }
 
     fun extractArchive(archive: FileItem) {
         val destParent = File(archive.path).parent ?: _uiState.value.currentPath
-        viewModelScope.launch {
+        _uiState.update {
+            it.copy(
+                activeViewer = ActiveViewer.None,
+                activeSheet = ActiveSheet.None,
+                statusBanner = "Extracting ${archive.name} in foreground queue…"
+            )
+        }
+        TransferQueueManager.enqueueWorkTask(
+            context = getApplication(),
+            type = TransferTaskType.ARCHIVE_EXTRACT,
+            title = "Extract: ${archive.name}",
+            totalBytes = archive.sizeBytes.coerceAtLeast(1L)
+        ) { onProgress, _, _ ->
+            onProgress(archive.name, 0L, archive.sizeBytes.coerceAtLeast(1L))
             val res = repository.extractArchive(archive.path, destParent)
+            res.fold(
+                onSuccess = { d ->
+                    onProgress(d.name, archive.sizeBytes.coerceAtLeast(1L), archive.sizeBytes.coerceAtLeast(1L))
+                    "Extracted into \"${d.name}\""
+                },
+                onFailure = { e -> throw e }
+            )
+        }
+    }
+
+    fun shredAllFromTrash() {
+        val state = _uiState.value
+        if (state.currentVolumeKind != StorageVolumeKind.TRASH) return
+        val allPaths = state.directoryItems.map { it.path }
+        if (allPaths.isEmpty()) return
+        viewModelScope.launch(safeHandler) {
+            val res = repository.shredPermanently(allPaths)
             _uiState.update {
                 it.copy(
-                    activeViewer = ActiveViewer.None,
-                    activeSheet = ActiveSheet.None,
+                    selectedPaths = emptySet(),
                     statusBanner = res.fold(
-                        onSuccess = { d -> "Extracted into \"${d.name}\"" },
-                        onFailure = { e -> "Extract failed: ${e.message}" }
+                        onSuccess = { n -> "Permanently deleted $n item(s) from Bin" },
+                        onFailure = { e -> "Delete failed: ${e.message}" }
                     )
                 )
             }
@@ -2092,26 +2228,49 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         onLaunchInstaller: (Intent) -> Unit
     ) {
         val ctx = getApplication<Application>()
-        if (!UpdateChecker.canRequestPackageInstalls(ctx)) {
+        viewModelScope.launch(safeHandler) {
+            val expected = _uiState.value.updateState.availableUpdate
+            val verification = ApkVerifier.verifyDownloadedApk(
+                context = ctx,
+                apkFile = apkFile,
+                expectedSizeBytes = expected?.assetSizeBytes ?: 0L,
+                expectedSha256Hex = expected?.expectedSha256
+            )
+            if (verification is ApkVerificationResult.Invalid) {
+                _uiState.update {
+                    it.copy(
+                        updateState = it.updateState.copy(
+                            downloadedApkPath = null,
+                            downloadProgress = 0f,
+                            errorMessage = verification.reason,
+                            statusLabel = "Verification failed — tap Retry"
+                        ),
+                        statusBanner = verification.reason
+                    )
+                }
+                return@launch
+            }
+            if (!UpdateChecker.canRequestPackageInstalls(ctx)) {
+                _uiState.update {
+                    it.copy(
+                        updateState = it.updateState.copy(
+                            awaitingInstallPermission = true,
+                            statusLabel = "Allow install from unknown sources"
+                        ),
+                        statusBanner = "Enable 'Allow from this source' to finish installing the update"
+                    )
+                }
+                onNeedInstallPermission(UpdateChecker.buildInstallPermissionIntent(ctx))
+                return@launch
+            }
             _uiState.update {
                 it.copy(
-                    updateState = it.updateState.copy(
-                        awaitingInstallPermission = true,
-                        statusLabel = "Allow install from unknown sources"
-                    ),
-                    statusBanner = "Enable 'Allow from this source' to finish installing the update"
+                    activeSheet = ActiveSheet.None,
+                    updateState = it.updateState.copy(awaitingInstallPermission = false)
                 )
             }
-            onNeedInstallPermission(UpdateChecker.buildInstallPermissionIntent(ctx))
-            return
+            onLaunchInstaller(UpdateChecker.buildPackageInstallerIntent(ctx, apkFile))
         }
-        _uiState.update {
-            it.copy(
-                activeSheet = ActiveSheet.None,
-                updateState = it.updateState.copy(awaitingInstallPermission = false)
-            )
-        }
-        onLaunchInstaller(UpdateChecker.buildPackageInstallerIntent(ctx, apkFile))
     }
 
     fun resumePendingUpdateInstall(onLaunchInstaller: (Intent) -> Unit) {
@@ -2191,7 +2350,8 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                             volumeKind = state.currentVolumeKind,
                             sortOrder = state.sortOrder,
                             bookmarks = state.bookmarks,
-                            colorTags = state.colorTags
+                            colorTags = state.colorTags,
+                            showHiddenFiles = state.showHiddenFiles
                         )
                     }
                 }
@@ -2227,6 +2387,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                     current.copy(categoryStates = updatedCategoryStates)
                 }
             }
+            pagingGeneration.value++
         }
     }
 

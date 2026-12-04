@@ -29,6 +29,7 @@ import com.expressive.files.data.JanitorRule
 import com.expressive.files.data.JanitorTriggerType
 import com.expressive.files.data.PreferencesDataStore
 import com.expressive.files.data.RealFileRepository
+import com.expressive.files.domain.fileops.AtomicFileOperations
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -132,10 +133,7 @@ class DownloadJanitorWorker(
                     val destDir = File(rule.destinationFolderPath).apply { mkdirs() }
                     for (file in matchedFiles) {
                         val dest = repo.uniqueChild(destDir, file.name)
-                        val ok = file.renameTo(dest) || run {
-                            file.copyTo(dest, overwrite = true)
-                            file.delete()
-                        }
+                        val ok = runCatching { AtomicFileOperations.atomicMove(file, dest) }.getOrDefault(false)
                         if (ok) {
                             records += AutomationActionRecord(file.absolutePath, dest.absolutePath, rule.actionType)
                             scanTargets += dest.absolutePath
@@ -147,7 +145,7 @@ class DownloadJanitorWorker(
                     val destDir = File(rule.destinationFolderPath).apply { mkdirs() }
                     for (file in matchedFiles) {
                         val dest = repo.uniqueChild(destDir, file.name)
-                        val ok = runCatching { file.copyTo(dest, overwrite = true); true }.getOrDefault(false)
+                        val ok = runCatching { AtomicFileOperations.atomicCopy(file, dest); true }.getOrDefault(false)
                         if (ok) {
                             records += AutomationActionRecord(file.absolutePath, dest.absolutePath, rule.actionType)
                             scanTargets += dest.absolutePath
@@ -167,9 +165,8 @@ class DownloadJanitorWorker(
                                     if (!out.canonicalPath.startsWith(targetDir.canonicalPath)) return@forEach
                                     if (entry.isDirectory) out.mkdirs()
                                     else {
-                                        out.parentFile?.mkdirs()
                                         zf.getInputStream(entry).use { ins ->
-                                            FileOutputStream(out).use { fos -> ins.copyTo(fos) }
+                                            AtomicFileOperations.atomicWrite(out) { fos -> ins.copyTo(fos) }
                                         }
                                     }
                                 }
@@ -200,7 +197,7 @@ class DownloadJanitorWorker(
                             Bitmap.CompressFormat.WEBP
                         }
                         val ok = runCatching {
-                            FileOutputStream(outFile).use { fos -> bmp.compress(fmt, 85, fos) }
+                            AtomicFileOperations.atomicWrite(outFile) { fos -> bmp.compress(fmt, 85, fos) }
                             true
                         }.getOrDefault(false)
                         bmp.recycle()

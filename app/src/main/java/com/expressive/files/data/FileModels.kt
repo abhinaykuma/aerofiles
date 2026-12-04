@@ -466,6 +466,7 @@ data class FileManagerUiState(
     val secondaryPath: String = "",
     val isDualPane: Boolean = false,
     val isGridView: Boolean = false,
+    val showHiddenFiles: Boolean = false,
     val activeCategoryFilter: FileCategory = FileCategory.ALL,
     val categoryStates: Map<FileCategory, CategoryUiState> = emptyMap(),
     val activeColorTagFilter: ColorTag? = null,

@@ -60,12 +60,12 @@ object ThumbnailLoader {
                 }
                 .memoryCache {
                     MemoryCache.Builder()
-                        .maxSizePercent(context.applicationContext, 0.22)
+                        .maxSizePercent(context.applicationContext, 0.20)
                         .build()
                 }
                 .diskCache {
                     DiskCache.Builder()
-                        .directory(context.applicationContext.cacheDir.resolve("coil_thumbs"))
+                        .directory(context.applicationContext.cacheDir.resolve("image_cache"))
                         .maxSizeBytes(150L * 1024L * 1024L)
                         .build()
                 }
@@ -83,7 +83,7 @@ object ThumbnailLoader {
 fun FileThumbnailBox(
     file: FileItem,
     size: Dp = 46.dp,
-    decodeSizePx: Int = 128,
+    decodeSizePx: Int = 256,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
