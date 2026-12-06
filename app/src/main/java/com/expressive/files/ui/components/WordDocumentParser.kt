@@ -1,5 +1,9 @@
 package com.expressive.files.ui.components
 
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
 import android.util.Base64
 import android.util.Xml
 import org.apache.poi.hwpf.HWPFDocument
@@ -7,8 +11,10 @@ import org.apache.poi.hwpf.usermodel.Paragraph
 import org.apache.poi.hwpf.usermodel.Range
 import org.apache.poi.hwpf.usermodel.TableIterator
 import org.xmlpull.v1.XmlPullParser
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.InputStream
 import java.util.zip.ZipFile
 
@@ -18,25 +24,49 @@ import java.util.zip.ZipFile
  */
 object WordDocumentParser {
 
+    private const val MAX_IMAGE_DIM_PX = 1080
+    private const val MAX_PASSTHROUGH_IMAGE_BYTES = 512 * 1024
+    private const val MAX_TOTAL_IMAGE_B64_CHARS = 10 * 1024 * 1024
+
     fun parseToHtml(
         filePath: String,
         bgHex: String,
         cardHex: String,
         textHex: String,
-        accentHex: String
+        accentHex: String,
+        context: Context? = null,
+        contentUri: String? = null
     ): String {
-        val file = File(filePath)
-        if (!file.exists() || !file.canRead()) {
-            throw IllegalStateException("File cannot be read")
-        }
-
-        val bodyHtml = if (isZipHeader(file)) {
-            parseDocxZipToBodyHtml(file)
+        var tempStaged: File? = null
+        val file = if (!filePath.startsWith("content://") && File(filePath).let { it.exists() && it.canRead() }) {
+            File(filePath)
         } else {
-            parseLegacyDocToBodyHtml(file)
+            val uri = if (filePath.startsWith("content://")) {
+                Uri.parse(filePath)
+            } else {
+                contentUri?.let { Uri.parse(it) }
+                    ?: throw IllegalStateException("File cannot be read")
+            }
+            val ctx = context ?: throw IllegalStateException("Context required to open content URI")
+            val staged = File.createTempFile("word_parse_", ".tmp", ctx.cacheDir)
+            tempStaged = staged
+            ctx.contentResolver.openInputStream(uri)?.use { ins ->
+                FileOutputStream(staged).use { out -> ins.copyTo(out) }
+            } ?: throw IllegalStateException("Cannot open Word document stream")
+            staged
         }
 
-        return buildMaterialHtml(bgHex, cardHex, textHex, accentHex, bodyHtml)
+        try {
+            val bodyHtml = if (isZipHeader(file)) {
+                parseDocxZipToBodyHtml(file)
+            } else {
+                parseLegacyDocToBodyHtml(file)
+            }
+
+            return buildMaterialHtml(bgHex, cardHex, textHex, accentHex, bodyHtml)
+        } finally {
+            tempStaged?.let { runCatching { it.delete() } }
+        }
     }
 
     private fun parseDocxZipToBodyHtml(file: File): String {
@@ -47,11 +77,14 @@ object WordDocumentParser {
             }
 
             val mediaDataUris = mutableMapOf<String, String>()
+            var totalB64Chars = 0
             relsMap.forEach { (rId, target) ->
+                if (totalB64Chars >= MAX_TOTAL_IMAGE_B64_CHARS) return@forEach
                 val cleanTarget = target.removePrefix("/").let {
                     if (it.startsWith("word/")) it else "word/$it"
                 }
                 zip.getEntry(cleanTarget)?.let { mediaEntry ->
+                    if (mediaEntry.size > 16L * 1024 * 1024) return@let
                     val bytes = zip.getInputStream(mediaEntry).use { it.readBytes() }
                     val ext = cleanTarget.substringAfterLast('.', "png").lowercase()
                     val mime = when (ext) {
@@ -61,8 +94,10 @@ object WordDocumentParser {
                         "bmp" -> "image/bmp"
                         else -> "image/png"
                     }
-                    val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
-                    mediaDataUris[rId] = "data:$mime;base64,$b64"
+                    encodeBoundedImageDataUri(bytes, mime)?.let { dataUri ->
+                        mediaDataUris[rId] = dataUri
+                        totalB64Chars += dataUri.length
+                    }
                 }
             }
 
@@ -92,13 +127,13 @@ object WordDocumentParser {
                 val range: Range = doc.range
                 val sb = StringBuilder()
 
-                // Collect embedded pictures at the top or end if available cleanly
+                // Collect embedded pictures at the top or end if available cleanly (downsampled to prevent OOM)
                 val picDataUris = runCatching {
-                    doc.picturesTable.allPictures.mapNotNull { pic ->
+                    doc.picturesTable.allPictures.take(12).mapNotNull { pic ->
                         val bytes = pic.content ?: return@mapNotNull null
                         if (bytes.isEmpty()) return@mapNotNull null
                         val mime = pic.mimeType?.takeIf { it.startsWith("image/") } ?: "image/png"
-                        "data:$mime;base64,${Base64.encodeToString(bytes, Base64.NO_WRAP)}"
+                        encodeBoundedImageDataUri(bytes, mime)
                     }
                 }.getOrDefault(emptyList())
 
@@ -425,6 +460,63 @@ object WordDocumentParser {
 
     private fun escapeHtml(text: String): String =
         text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+    private fun encodeBoundedImageDataUri(
+        rawBytes: ByteArray,
+        fallbackMime: String,
+        maxDimPx: Int = MAX_IMAGE_DIM_PX
+    ): String? = runCatching {
+        if (rawBytes.isEmpty()) return@runCatching null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+        val outW = bounds.outWidth
+        val outH = bounds.outHeight
+        if (outW <= 0 || outH <= 0) {
+            if (rawBytes.size <= MAX_PASSTHROUGH_IMAGE_BYTES) {
+                return@runCatching "data:$fallbackMime;base64,${Base64.encodeToString(rawBytes, Base64.NO_WRAP)}"
+            }
+            return@runCatching null
+        }
+
+        if (maxOf(outW, outH) <= maxDimPx && rawBytes.size <= MAX_PASSTHROUGH_IMAGE_BYTES) {
+            return@runCatching "data:$fallbackMime;base64,${Base64.encodeToString(rawBytes, Base64.NO_WRAP)}"
+        }
+
+        var sample = 1
+        while (maxOf(outW, outH) / sample > maxDimPx * 2) {
+            sample *= 2
+        }
+        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+        val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts)
+            ?: return@runCatching null
+
+        var scaled: Bitmap? = null
+        try {
+            val working = if (maxOf(decoded.width, decoded.height) > maxDimPx) {
+                val ratio = maxDimPx.toFloat() / maxOf(decoded.width, decoded.height).toFloat()
+                val targetW = (decoded.width * ratio).toInt().coerceAtLeast(1)
+                val targetH = (decoded.height * ratio).toInt().coerceAtLeast(1)
+                Bitmap.createScaledBitmap(decoded, targetW, targetH, true).also { scaled = it }
+            } else {
+                decoded
+            }
+
+            val usePng = working.hasAlpha() && fallbackMime == "image/png"
+            val outMime = if (usePng) "image/png" else "image/jpeg"
+            val compressFmt = if (usePng) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
+            val baos = ByteArrayOutputStream()
+            working.compress(compressFmt, 82, baos)
+            val compact = baos.toByteArray()
+            "data:$outMime;base64,${Base64.encodeToString(compact, Base64.NO_WRAP)}"
+        } finally {
+            if (scaled != null && scaled != decoded && !scaled!!.isRecycled) {
+                scaled!!.recycle()
+            }
+            if (!decoded.isRecycled) {
+                decoded.recycle()
+            }
+        }
+    }.getOrNull()
 
     internal fun isZipHeader(file: File): Boolean = runCatching {
         file.inputStream().use { ins ->

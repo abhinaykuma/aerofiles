@@ -1,0 +1,3 @@
+- Full PDF Suite in Tools: Convert to PDF (Image, Word, Excel, PPT, TXT, HTML) and Convert from PDF (Word, PPT, Excel, TXT).
+- PDF Security & Organize: Lock, Unlock, Edit/Annotate, Split, Merge, and Print PDFs natively on-device.
+- Android 10–17 Stability Hardening: Temp-file PDF streaming to prevent OOMs, foreground service timeout guards, isolated Vault/Network Keystore aliases, and crash-safe Paging & URI staging.

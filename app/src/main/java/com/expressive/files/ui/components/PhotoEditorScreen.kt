@@ -132,16 +132,19 @@ fun PhotoEditorScreen(
         )
     }
     var isSaving by remember { mutableStateOf(false) }
+    var canReplaceOriginal by remember(file.path, file.contentUri) { mutableStateOf(false) }
 
-    LaunchedEffect(file.path) {
-        previewBitmap = withContext(Dispatchers.IO) {
-            runCatching {
-                val physical = File(file.path)
+    LaunchedEffect(file.path, file.contentUri) {
+        val (loadedBmp, writable) = withContext(Dispatchers.IO) {
+            val isPhysicalReadable = !file.path.startsWith("content://") && File(file.path).let { it.exists() && it.canRead() }
+            val isWritable = !file.path.startsWith("content://") && File(file.path).let { it.exists() && it.canWrite() }
+            val bmp = runCatching {
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                if (physical.exists()) {
-                    BitmapFactory.decodeFile(physical.absolutePath, bounds)
+                if (isPhysicalReadable) {
+                    BitmapFactory.decodeFile(file.path, bounds)
                 } else {
-                    val uri = file.contentUri?.let { Uri.parse(it) } ?: return@runCatching null
+                    val uri = if (file.path.startsWith("content://")) Uri.parse(file.path)
+                    else file.contentUri?.let { Uri.parse(it) } ?: return@runCatching null
                     context.contentResolver.openInputStream(uri)?.use {
                         BitmapFactory.decodeStream(it, null, bounds)
                     }
@@ -151,16 +154,20 @@ fun PhotoEditorScreen(
                     sample *= 2
                 }
                 val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-                if (physical.exists()) {
-                    BitmapFactory.decodeFile(physical.absolutePath, opts)
+                if (isPhysicalReadable) {
+                    BitmapFactory.decodeFile(file.path, opts)
                 } else {
-                    val uri = file.contentUri?.let { Uri.parse(it) } ?: return@runCatching null
+                    val uri = if (file.path.startsWith("content://")) Uri.parse(file.path)
+                    else file.contentUri?.let { Uri.parse(it) } ?: return@runCatching null
                     context.contentResolver.openInputStream(uri)?.use {
                         BitmapFactory.decodeStream(it, null, opts)
                     }
                 }
             }.getOrNull()
+            bmp to isWritable
         }
+        previewBitmap = loadedBmp
+        canReplaceOriginal = writable
     }
 
     val colorMatrix = remember(brightness, contrast, saturation, preset) {
@@ -190,7 +197,10 @@ fun PhotoEditorScreen(
         if (isSaving) return
         isSaving = true
         scope.launch {
-            val source = if (File(file.path).exists()) file.path else (file.contentUri ?: file.path)
+            val source = withContext(Dispatchers.IO) {
+                if (!file.path.startsWith("content://") && File(file.path).exists()) file.path
+                else (file.contentUri ?: file.path)
+            }
             val res = ImageProcessor.applyPhotoEditsAndSave(
                 context = context,
                 sourcePathOrUri = source,
@@ -461,7 +471,7 @@ fun PhotoEditorScreen(
                                     text = "Save Copy",
                                     modifier = Modifier.weight(1f)
                                 )
-                                if (File(file.path).exists() && File(file.path).canWrite()) {
+                                if (canReplaceOriginal) {
                                     BouncyButton(
                                         onClick = { triggerSave(overwrite = true) },
                                         enabled = !isSaving,

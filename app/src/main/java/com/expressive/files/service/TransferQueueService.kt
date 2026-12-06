@@ -1,5 +1,6 @@
 package com.expressive.files.service
 
+import android.app.ActivityManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -23,6 +24,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 /**
@@ -56,10 +60,12 @@ class TransferQueueService : Service() {
                 it.status == TransferTaskStatus.QUEUED ||
                 it.status == TransferTaskStatus.WAITING_CONFLICT
         }
-        startForegroundSafe(activeTask)
+        if (!startForegroundSafe(activeTask)) {
+            return START_NOT_STICKY
+        }
 
         if (!TransferQueueManager.hasPendingOrRunningWork()) {
-            stopServiceCleanly()
+            stopServiceCleanly(startId)
             return START_NOT_STICKY
         }
 
@@ -83,15 +89,27 @@ class TransferQueueService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun startForegroundSafe(task: TransferTask?) {
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        TransferQueueManager.cancelActive()
+        _serviceStatusMessage.value = "Background transfer timed out by system limit"
+        stopServiceCleanly(startId)
+    }
+
+    private fun startForegroundSafe(task: TransferTask?): Boolean {
         ensureChannel()
         val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
         } else {
             0
         }
-        runCatching {
+        return try {
             ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(task), fgsType)
+            true
+        } catch (t: Throwable) {
+            _serviceStatusMessage.value =
+                "Background notification unavailable: ${t.localizedMessage ?: "System restriction"}"
+            stopServiceCleanly()
+            false
         }
     }
 
@@ -149,11 +167,11 @@ class TransferQueueService : Service() {
             .build()
     }
 
-    private fun stopServiceCleanly() {
+    private fun stopServiceCleanly(startId: Int? = null) {
         observerJob?.cancel()
         observerJob = null
         runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
-        stopSelf()
+        if (startId != null) stopSelf(startId) else stopSelf()
     }
 
     private fun ensureChannel() {
@@ -180,12 +198,36 @@ class TransferQueueService : Service() {
         private const val ACTION_TOGGLE_PAUSE = "com.expressive.files.action.QUEUE_TOGGLE_PAUSE"
         private const val ACTION_CANCEL = "com.expressive.files.action.QUEUE_CANCEL"
 
+        private val _serviceStatusMessage = MutableStateFlow<String?>(null)
+        val serviceStatusMessage: StateFlow<String?> = _serviceStatusMessage.asStateFlow()
+
+        fun consumeServiceStatusMessage() {
+            _serviceStatusMessage.value = null
+        }
+
+        fun canStartForegroundService(context: Context): Boolean {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return false
+            val pkg = context.packageName
+            return am.runningAppProcesses.orEmpty().any { proc ->
+                proc.processName == pkg && (
+                    proc.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND ||
+                        proc.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE
+                    )
+            }
+        }
+
         fun startIfNeeded(context: Context) {
+            if (!canStartForegroundService(context)) {
+                _serviceStatusMessage.value = "Transfer running in-app (background service restricted)"
+                return
+            }
             val intent = Intent(context, TransferQueueService::class.java).setAction(ACTION_START)
-            runCatching {
+            try {
                 ContextCompat.startForegroundService(context, intent)
-            }.onFailure {
-                runCatching { context.startService(intent) }
+            } catch (err: Throwable) {
+                _serviceStatusMessage.value =
+                    "Background notification unavailable: ${err.localizedMessage ?: "System restriction"}"
             }
         }
     }

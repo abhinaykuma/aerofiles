@@ -1,5 +1,6 @@
 package com.expressive.files.service
 
+import android.app.ActivityManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -13,6 +14,7 @@ import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import com.expressive.files.MainActivity
 import com.expressive.files.data.TransferConflictAction
 import com.expressive.files.data.TransferConflictPrompt
 import com.expressive.files.data.TransferTaskState
@@ -50,29 +52,56 @@ class FileTransferService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_TOGGLE_PAUSE -> togglePauseInternal()
-            ACTION_CANCEL -> cancelInternal()
+            ACTION_TOGGLE_PAUSE -> {
+                togglePauseInternal()
+                val cur = _transferState.value
+                val pct = ((cur?.progressFraction ?: 0f) * 100f).toInt().coerceIn(0, 100)
+                if (!startForegroundCompat(cur?.currentFileName ?: "File transfer", pct, isPausedFlag)) {
+                    return START_NOT_STICKY
+                }
+                if (!isWorkerRunning) stopSelf(startId)
+            }
+            ACTION_CANCEL -> {
+                cancelInternal()
+                if (!startForegroundCompat("Cancelling transfer…", 0, false)) {
+                    return START_NOT_STICKY
+                }
+                if (!isWorkerRunning) stopSelf(startId)
+            }
             ACTION_START_TRANSFER -> {
                 val sources = intent.getStringArrayListExtra(EXTRA_SOURCES) ?: arrayListOf()
                 val dest = intent.getStringExtra(EXTRA_DEST_DIR) ?: ""
                 val isMove = intent.getBooleanExtra(EXTRA_IS_MOVE, false)
                 if (sources.isNotEmpty() && dest.isNotBlank()) {
+                    if (!startForegroundCompat("Preparing transfer…", 0, false)) {
+                        return START_NOT_STICKY
+                    }
                     jobQueue.add(QueuedJob(sources, dest, isMove))
-                    startForegroundCompat("Preparing transfer…", 0, false)
                     launchWorkerIfNeeded()
                 } else {
                     startForegroundCompat("Transfer idle", 0, false)
-                    stopSelf()
+                    stopSelf(startId)
                 }
             }
             else -> {
+                if (!startForegroundCompat("File transfer", 0, false)) {
+                    return START_NOT_STICKY
+                }
                 if (!isWorkerRunning) {
-                    startForegroundCompat("File transfer", 0, false)
-                    stopSelf()
+                    stopSelf(startId)
                 }
             }
         }
         return START_NOT_STICKY
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        cancelInternal()
+        jobQueue.clear()
+        _transferState.value = null
+        _completionEvents.value = "Background transfer timed out by system limit"
+        runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
+        stopSelf(startId)
     }
 
     private fun launchWorkerIfNeeded() {
@@ -315,15 +344,22 @@ class FileTransferService : Service() {
         updateNotification(fileName, (fraction * 100).toInt(), isPausedFlag)
     }
 
-    private fun startForegroundCompat(title: String, percent: Int, paused: Boolean) {
+    private fun startForegroundCompat(title: String, percent: Int, paused: Boolean): Boolean {
         ensureNotificationChannel()
         val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
         } else {
             0
         }
-        runCatching {
+        return try {
             ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(title, percent, paused), fgsType)
+            true
+        } catch (t: Throwable) {
+            _transferState.value = null
+            _completionEvents.value = "Transfer could not start in foreground: ${t.localizedMessage ?: "Background restriction"}"
+            runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
+            stopSelf()
+            false
         }
     }
 
@@ -333,6 +369,12 @@ class FileTransferService : Service() {
     }
 
     private fun buildNotification(fileName: String, percent: Int, paused: Boolean): android.app.Notification {
+        val openAppIntent = PendingIntent.getActivity(
+            this,
+            100,
+            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
         val pauseIntent = PendingIntent.getService(
             this, 101,
             Intent(this, FileTransferService::class.java).setAction(ACTION_TOGGLE_PAUSE),
@@ -347,6 +389,7 @@ class FileTransferService : Service() {
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setContentTitle(if (paused) "Paused: $fileName" else "Transferring: $fileName")
             .setContentText("$percent% complete")
+            .setContentIntent(openAppIntent)
             .setProgress(100, percent.coerceIn(0, 100), false)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -364,6 +407,7 @@ class FileTransferService : Service() {
     }
 
     override fun onDestroy() {
+        cancelInternal()
         serviceScope.cancel()
         super.onDestroy()
     }
@@ -402,20 +446,33 @@ class FileTransferService : Service() {
             _completionEvents.value = null
         }
 
+        fun canStartForegroundService(context: Context): Boolean {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return false
+            val pkg = context.packageName
+            return am.runningAppProcesses.orEmpty().any { proc ->
+                proc.processName == pkg && (
+                    proc.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND ||
+                        proc.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE
+                    )
+            }
+        }
+
         fun enqueue(context: Context, sourcePaths: List<String>, destDirPath: String, isMove: Boolean) {
+            if (!canStartForegroundService(context)) {
+                _completionEvents.value = "Could not start background transfer: open AeroFiles to begin"
+                return
+            }
             val intent = Intent(context, FileTransferService::class.java).apply {
                 action = ACTION_START_TRANSFER
                 putStringArrayListExtra(EXTRA_SOURCES, ArrayList(sourcePaths))
                 putExtra(EXTRA_DEST_DIR, destDirPath)
                 putExtra(EXTRA_IS_MOVE, isMove)
             }
-            runCatching {
+            try {
                 ContextCompat.startForegroundService(context, intent)
-            }.onFailure {
-                runCatching { context.startService(intent) }
-                    .onFailure { err ->
-                        _completionEvents.value = "Could not start background transfer: ${err.localizedMessage}"
-                    }
+            } catch (err: Throwable) {
+                _completionEvents.value = "Could not start background transfer: ${err.localizedMessage ?: "System restriction"}"
             }
         }
 

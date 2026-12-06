@@ -1,5 +1,6 @@
 package com.expressive.files.ui.viewmodel
 
+import android.app.Activity
 import android.app.Application
 import android.content.Intent
 import android.net.Uri
@@ -37,6 +38,7 @@ import com.expressive.files.data.JanitorActionType
 import com.expressive.files.data.JanitorLogEntry
 import com.expressive.files.data.JanitorRule
 import com.expressive.files.data.MessagingCleanerRepository
+import com.expressive.files.data.PdfToolsProcessor
 import com.expressive.files.data.PreferencesDataStore
 import com.expressive.files.data.RealFileRepository
 import com.expressive.files.data.SortOrder
@@ -99,6 +101,15 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     val audioTrackDetails: StateFlow<AudioTrackDetails?> = audioPlayer.trackDetails
     val transferQueueTasks: StateFlow<List<TransferTask>> = TransferQueueManager.tasks
 
+    private data class DirectoryContextKey(
+        val path: String,
+        val volumeKind: StorageVolumeKind,
+        val category: FileCategory,
+        val colorTag: ColorTag?,
+        val sortOrder: SortOrder,
+        val showHiddenFiles: Boolean
+    )
+
     private data class PagingKey(
         val path: String,
         val volumeKind: StorageVolumeKind,
@@ -109,7 +120,31 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         val generation: Long
     )
 
+    private fun FileManagerUiState.toContextKey() = DirectoryContextKey(
+        path = currentPath,
+        volumeKind = currentVolumeKind,
+        category = activeCategoryFilter,
+        colorTag = activeColorTagFilter,
+        sortOrder = sortOrder,
+        showHiddenFiles = showHiddenFiles
+    )
+
     private val pagingGeneration = MutableStateFlow(0L)
+
+    @Volatile
+    private var loadedContextKey: DirectoryContextKey? = null
+
+    @Volatile
+    private var cachedInternalRoot: String = ""
+
+    @Volatile
+    private var cachedDownloadsPath: String = ""
+
+    private fun resolveInternalRootFallback(): String {
+        if (cachedInternalRoot.isNotBlank()) return cachedInternalRoot
+        return _uiState.value.volumes.firstOrNull { it.kind == StorageVolumeKind.INTERNAL }?.rootPath
+            ?: "/storage/emulated/0"
+    }
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val pagedDirectoryItems: Flow<PagingData<FileItem>> = combine(
@@ -129,16 +164,23 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         .flatMapLatest { key ->
             DirectoryPagingSource.createDirectoryPager(pageSize = DirectoryPagingSource.DEFAULT_PAGE_SIZE) {
                 val current = _uiState.value
-                val sameActiveContext = current.currentPath == key.path &&
-                    current.currentVolumeKind == key.volumeKind &&
-                    current.activeCategoryFilter == key.category &&
-                    current.activeColorTagFilter == key.colorTag &&
-                    current.sortOrder == key.sortOrder &&
-                    current.showHiddenFiles == key.showHiddenFiles &&
-                    current.directoryItems.isNotEmpty()
-                if (sameActiveContext) {
+                val contextKey = DirectoryContextKey(
+                    path = key.path,
+                    volumeKind = key.volumeKind,
+                    category = key.category,
+                    colorTag = key.colorTag,
+                    sortOrder = key.sortOrder,
+                    showHiddenFiles = key.showHiddenFiles
+                )
+                val sameActiveContext = loadedContextKey == contextKey &&
+                    current.toContextKey() == contextKey &&
+                    !current.isLoading &&
+                    current.searchQuery.isBlank()
+                val items = if (sameActiveContext) {
                     current.directoryItems
                 } else if (key.volumeKind == StorageVolumeKind.VAULT && !current.isVaultUnlocked) {
+                    emptyList()
+                } else if (key.path.isBlank()) {
                     emptyList()
                 } else if (key.category != FileCategory.ALL && key.volumeKind == StorageVolumeKind.INTERNAL) {
                     val queried = repository.queryCategory(
@@ -148,6 +190,17 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                         colorTags = current.colorTags
                     )
                     if (key.colorTag != null) queried.filter { it.colorTag == key.colorTag } else queried
+                } else if (key.volumeKind == StorageVolumeKind.INTERNAL &&
+                    shizukuBridge.isRestrictedAndroidDataPath(key.path) &&
+                    shizukuBridge.hasShizukuPermission()
+                ) {
+                    val shizukuItems = shizukuBridge.listDirectory(
+                        dirPath = key.path,
+                        bookmarks = current.bookmarks,
+                        colorTags = current.colorTags
+                    )
+                    val sorted = repository.sortItems(shizukuItems, key.sortOrder)
+                    if (key.colorTag != null) sorted.filter { it.colorTag == key.colorTag } else sorted
                 } else {
                     val listed = repository.listDirectory(
                         dirPath = key.path,
@@ -159,6 +212,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                     )
                     if (key.colorTag != null) listed.filter { it.colorTag == key.colorTag } else listed
                 }
+                items.distinctBy { it.path }
             }
         }
         .cachedIn(viewModelScope)
@@ -166,7 +220,11 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     private var listJob: Job? = null
     private var refreshJob: Job? = null
     private var globalSearchJob: Job? = null
+    private var mediaObserverJob: Job? = null
     private var lastFullRefreshAtMillis: Long = 0L
+    private var lastLightHomeRefreshAtMillis: Long = 0L
+    @Volatile
+    private var suppressMediaObserverUntilMillis: Long = 0L
     private var wifiServer: WifiTransferServer? = null
     private var unregisterMediaObserver: (() -> Unit)? = null
     private var pendingVaultSetupAfterUnlock: Boolean = false
@@ -174,6 +232,10 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     private val safeHandler = CoroutineExceptionHandler { _, throwable ->
         val msg = throwable.localizedMessage?.takeIf { it.isNotBlank() } ?: "Handled background error safely"
         _uiState.update { it.copy(statusBanner = msg, isLoading = false, isGlobalSearching = false) }
+    }
+
+    private fun markSelfMediaWrite(durationMs: Long = 3500L) {
+        suppressMediaObserverUntilMillis = System.currentTimeMillis() + durationMs
     }
 
     private data class NavSnapshot(
@@ -193,8 +255,18 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         observeAudioPlayer()
         runCatching {
             unregisterMediaObserver = storageCache.observeMediaStoreChanges {
-                categoryLruCache.evictAll()
-                refreshAll()
+                if (System.currentTimeMillis() < suppressMediaObserverUntilMillis) {
+                    return@observeMediaStoreChanges
+                }
+                mediaObserverJob?.cancel()
+                mediaObserverJob = viewModelScope.launch(safeHandler) {
+                    delay(1500L)
+                    if (System.currentTimeMillis() < suppressMediaObserverUntilMillis) {
+                        return@launch
+                    }
+                    categoryLruCache.evictAll()
+                    refreshActiveListingLight()
+                }
             }
         }
         loadCachedSnapshotThenRefresh()
@@ -202,52 +274,96 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     private fun schedulePostFirstFrameUpdateCheck() {
-        runCatching { UpdateChecker.scheduleBackgroundUpdateChecks(getApplication()) }
-        if (!BuildConfig.ENABLE_SELF_UPDATER) return
         viewModelScope.launch(safeHandler) {
+            withContext(Dispatchers.IO) {
+                runCatching { UpdateChecker.scheduleBackgroundUpdateChecks(getApplication()) }
+            }
+            if (!BuildConfig.ENABLE_SELF_UPDATER) return@launch
             delay(1600L)
             checkForUpdates(userInitiated = false)
         }
     }
 
+    private data class InitialEnvSnapshot(
+        val internalRoot: String,
+        val downloadsPath: String,
+        val allAccess: Boolean,
+        val mediaAccess: Boolean
+    )
+
+    private data class AccessStatusSnapshot(
+        val allAccess: Boolean,
+        val mediaAccess: Boolean,
+        val shizukuRunning: Boolean,
+        val shizukuPerm: Boolean
+    )
+
     private fun loadCachedSnapshotThenRefresh() {
         viewModelScope.launch(safeHandler) {
+            val env = withContext(Dispatchers.IO) {
+                InitialEnvSnapshot(
+                    internalRoot = Environment.getExternalStorageDirectory().absolutePath,
+                    downloadsPath = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).absolutePath,
+                    allAccess = repository.hasAllFilesAccess(),
+                    mediaAccess = repository.hasAnyReadableAccess()
+                )
+            }
+            val rootPath = env.internalRoot
+            val dlPath = env.downloadsPath
+            cachedInternalRoot = rootPath
+            cachedDownloadsPath = dlPath
+            val initialCrumbs = buildBreadcrumbs(rootPath, rootPath)
+
             val cached = runCatching { storageCache.loadCachedSnapshot() }.getOrNull()
-            if (cached != null && (cached.volumes.isNotEmpty() || cached.categoryBuckets.isNotEmpty())) {
-                _uiState.update { state ->
-                    state.copy(
-                        volumes = if (state.volumes.isEmpty()) cached.volumes else state.volumes,
-                        categoryBuckets = if (state.categoryBuckets.isEmpty()) {
-                            applyCategoryOrder(cached.categoryBuckets, state.categoryOrder)
-                        } else {
-                            state.categoryBuckets
-                        },
-                        recentFiles = if (state.recentFiles.isEmpty()) cached.recentFiles else state.recentFiles
+            _uiState.update { state ->
+                val needsInitialPaths = state.currentPath.isBlank()
+                val updatedTabs = if (needsInitialPaths && state.browserTabs.isNotEmpty()) {
+                    val first = state.browserTabs.first().copy(
+                        currentPath = rootPath,
+                        pathBreadcrumbs = initialCrumbs
                     )
+                    listOf(first) + state.browserTabs.drop(1)
+                } else {
+                    state.browserTabs
                 }
+                state.copy(
+                    hasAllFilesAccess = env.allAccess,
+                    hasMediaAccess = env.mediaAccess,
+                    currentPath = if (needsInitialPaths) rootPath else state.currentPath,
+                    pathBreadcrumbs = if (needsInitialPaths) initialCrumbs else state.pathBreadcrumbs,
+                    secondaryPath = state.secondaryPath.ifBlank { dlPath },
+                    browserTabs = updatedTabs,
+                    volumes = if (cached != null && state.volumes.isEmpty() && cached.volumes.isNotEmpty()) {
+                        cached.volumes
+                    } else {
+                        state.volumes
+                    },
+                    categoryBuckets = if (cached != null && state.categoryBuckets.isEmpty() && cached.categoryBuckets.isNotEmpty()) {
+                        applyCategoryOrder(cached.categoryBuckets, state.categoryOrder)
+                    } else {
+                        state.categoryBuckets
+                    },
+                    recentFiles = if (cached != null && state.recentFiles.isEmpty() && cached.recentFiles.isNotEmpty()) {
+                        cached.recentFiles
+                    } else {
+                        state.recentFiles
+                    }
+                )
             }
             refreshAll()
         }
     }
 
     private fun createInitialState(): FileManagerUiState {
-        val internalRoot = Environment.getExternalStorageDirectory().absolutePath
-        val downloadsPath = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).absolutePath
-        val crumbs = buildBreadcrumbs(internalRoot, internalRoot)
         val firstTab = BrowserTabState(
             id = "tab_1",
             title = "Internal",
             currentVolumeId = "internal",
             currentVolumeKind = StorageVolumeKind.INTERNAL,
-            currentPath = internalRoot,
-            pathBreadcrumbs = crumbs
+            currentPath = "",
+            pathBreadcrumbs = emptyList()
         )
         return FileManagerUiState(
-            hasAllFilesAccess = repository.hasAllFilesAccess(),
-            hasMediaAccess = repository.hasAnyReadableAccess(),
-            currentPath = internalRoot,
-            pathBreadcrumbs = crumbs,
-            secondaryPath = downloadsPath,
             browserTabs = listOf(firstTab),
             activeBrowserTabIndex = 0
         )
@@ -276,7 +392,9 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch {
             dataStore.janitorRulesFlow.collect { rules ->
                 _uiState.update { it.copy(janitorRules = rules) }
-                JanitorScheduler.syncSchedules(getApplication(), rules)
+                withContext(Dispatchers.IO) {
+                    JanitorScheduler.syncSchedules(getApplication(), rules)
+                }
             }
         }
         viewModelScope.launch {
@@ -315,9 +433,11 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch(safeHandler) {
             TransferQueueManager.completionEvents.collect { msg ->
                 if (!msg.isNullOrBlank()) {
+                    markSelfMediaWrite()
                     _uiState.update { it.copy(statusBanner = msg) }
                     TransferQueueManager.consumeCompletionEvent()
-                    pagingGeneration.value++
+                    loadedContextKey = null
+                    pagingGeneration.update { it + 1L }
                     refreshAll()
                 }
             }
@@ -325,12 +445,49 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch(safeHandler) {
             FileTransferService.completionEvents.collect { msg ->
                 if (!msg.isNullOrBlank()) {
+                    markSelfMediaWrite()
                     _uiState.update { it.copy(statusBanner = msg) }
                     FileTransferService.consumeCompletionEvent()
-                    pagingGeneration.value++
+                    loadedContextKey = null
+                    pagingGeneration.update { it + 1L }
                     refreshAll()
                 }
             }
+        }
+    }
+
+    private fun refreshActiveListingLight() {
+        val state = _uiState.value
+        when (state.currentDestination) {
+            AppDestination.BROWSE -> {
+                loadedContextKey = null
+                reloadCurrentList(silent = true)
+                if (state.isDualPane) reloadSecondaryPane()
+            }
+            AppDestination.HOME -> {
+                val now = System.currentTimeMillis()
+                if (now - lastLightHomeRefreshAtMillis < 10_000L) return
+                lastLightHomeRefreshAtMillis = now
+                viewModelScope.launch(safeHandler) {
+                    val volumesDeferred = async { repository.loadStorageVolumes() }
+                    val inventoryDeferred = async { repository.loadDeviceInventory(state.bookmarks, state.colorTags) }
+                    val volumes = volumesDeferred.await()
+                    val inventory = inventoryDeferred.await()
+                    _uiState.update { s ->
+                        s.copy(
+                            volumes = volumes,
+                            categoryBuckets = applyCategoryOrder(inventory.buckets, s.categoryOrder),
+                            recentFiles = inventory.recentFiles
+                        )
+                    }
+                    storageCache.saveSnapshot(
+                        volumes = volumes,
+                        categoryBuckets = inventory.buckets,
+                        recentFiles = inventory.recentFiles
+                    )
+                }
+            }
+            AppDestination.TOOLS -> Unit
         }
     }
 
@@ -343,20 +500,30 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         }
         lastFullRefreshAtMillis = now
 
-        val allAccess = repository.hasAllFilesAccess()
-        val mediaAccess = repository.hasAnyReadableAccess()
-        val shizukuRunning = shizukuBridge.isShizukuRunning()
-        val shizukuPerm = shizukuBridge.hasShizukuPermission()
-        _uiState.update {
-            it.copy(
-                hasAllFilesAccess = allAccess,
-                hasMediaAccess = mediaAccess,
-                shizukuAvailable = shizukuRunning,
-                shizukuGranted = shizukuPerm
-            )
-        }
         refreshJob?.cancel()
-        refreshJob = viewModelScope.launch {
+        refreshJob = viewModelScope.launch(safeHandler) {
+            val access = withContext(Dispatchers.IO) {
+                val all = repository.hasAllFilesAccess()
+                val media = repository.hasAnyReadableAccess()
+                val shizRun = shizukuBridge.isShizukuRunning()
+                val shizPerm = if (shizRun) shizukuBridge.hasShizukuPermission() else false
+                AccessStatusSnapshot(
+                    allAccess = all,
+                    mediaAccess = media,
+                    shizukuRunning = shizRun,
+                    shizukuPerm = shizPerm
+                )
+            }
+            val allAccess = access.allAccess
+            _uiState.update {
+                it.copy(
+                    hasAllFilesAccess = access.allAccess,
+                    hasMediaAccess = access.mediaAccess,
+                    shizukuAvailable = access.shizukuRunning,
+                    shizukuGranted = access.shizukuPerm
+                )
+            }
+
             val state = _uiState.value
             val volumesDeferred = async { repository.loadStorageVolumes() }
             val inventoryDeferred = async { repository.loadDeviceInventory(state.bookmarks, state.colorTags) }
@@ -375,6 +542,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 categoryBuckets = inventory.buckets,
                 recentFiles = inventory.recentFiles
             )
+            loadedContextKey = null
             reloadCurrentList()
             if (_uiState.value.isDualPane) reloadSecondaryPane()
 
@@ -466,6 +634,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 continue
             }
             val leavingVault = s.isVaultUnlocked && prev.volumeKind != StorageVolumeKind.VAULT
+            loadedContextKey = null
             _uiState.update { state ->
                 state.copy(
                     currentDestination = prev.destination,
@@ -476,12 +645,16 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                     activeCategoryFilter = prev.activeCategoryFilter,
                     activeColorTagFilter = prev.activeColorTagFilter,
                     searchQuery = prev.searchQuery,
+                    directoryItems = emptyList(),
+                    isLoading = prev.destination == AppDestination.BROWSE,
                     selectedPaths = emptySet(),
                     isVaultUnlocked = if (leavingVault) false else state.isVaultUnlocked,
                     showVaultUnlock = false,
                     hasBackHistory = navBackStack.isNotEmpty()
                 ).syncActiveTab()
             }
+            if (leavingVault) cleanupVaultPreviewCache()
+            pagingGeneration.update { it + 1L }
             if (prev.destination == AppDestination.BROWSE) reloadCurrentList(silent = true)
             return true
         }
@@ -512,6 +685,10 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         }
         val leavingVault = destination != AppDestination.BROWSE &&
             (current.isVaultUnlocked || current.currentVolumeKind == StorageVolumeKind.VAULT)
+        if (leavingVault) {
+            loadedContextKey = null
+            cleanupVaultPreviewCache()
+        }
         _uiState.update { s ->
             val lockedState = if (leavingVault) {
                 s.copy(
@@ -528,6 +705,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 hasBackHistory = navBackStack.isNotEmpty()
             )
         }
+        if (leavingVault) pagingGeneration.update { it + 1L }
         if (destination == AppDestination.BROWSE) reloadCurrentList()
     }
 
@@ -538,6 +716,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         }
         pushNavSnapshot(_uiState.value)
         val leavingVault = volume.kind != StorageVolumeKind.VAULT && _uiState.value.isVaultUnlocked
+        loadedContextKey = null
         _uiState.update {
             it.copy(
                 currentDestination = AppDestination.BROWSE,
@@ -548,12 +727,16 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 activeCategoryFilter = FileCategory.ALL,
                 activeColorTagFilter = null,
                 searchQuery = "",
+                directoryItems = emptyList(),
+                isLoading = true,
                 selectedPaths = emptySet(),
                 isVaultUnlocked = if (leavingVault) false else it.isVaultUnlocked,
                 showVaultUnlock = false,
                 hasBackHistory = navBackStack.isNotEmpty()
             ).syncActiveTab()
         }
+        if (leavingVault) cleanupVaultPreviewCache()
+        pagingGeneration.update { it + 1L }
         reloadCurrentList()
     }
 
@@ -566,7 +749,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     private fun switchToCategory(category: FileCategory, jumpToBrowser: Boolean) {
-        val internalRoot = Environment.getExternalStorageDirectory().absolutePath
+        val internalRoot = resolveInternalRootFallback()
         val cachedRaw = if (category != FileCategory.ALL) categoryLruCache.get(category) else null
         val currentState = _uiState.value
         if (jumpToBrowser || category != currentState.activeCategoryFilter) {
@@ -574,11 +757,15 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         }
         val cachedSorted = if (cachedRaw != null) {
             val tag = if (jumpToBrowser) null else currentState.activeColorTagFilter
-            val sorted = repository.sortItems(cachedRaw, currentState.sortOrder)
+            val sorted = repository.sortItems(cachedRaw, currentState.sortOrder).distinctBy { it.path }
             if (tag != null) sorted.filter { it.colorTag == tag } else sorted
         } else {
             emptyList()
         }
+
+        val leavingVault = jumpToBrowser && currentState.currentVolumeKind == StorageVolumeKind.VAULT
+        if (leavingVault) cleanupVaultPreviewCache()
+        loadedContextKey = null
 
         _uiState.update { state ->
             val updatedCategoryStates = if (category == FileCategory.ALL) {
@@ -589,7 +776,8 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 state.categoryStates + (category to CategoryUiState(isLoading = true, items = emptyList()))
             }
 
-            state.copy(
+            val nextItems = if (category != FileCategory.ALL) cachedSorted else emptyList()
+            val nextState = state.copy(
                 currentDestination = if (jumpToBrowser) AppDestination.BROWSE else state.currentDestination,
                 currentVolumeId = if (jumpToBrowser) "internal" else state.currentVolumeId,
                 currentVolumeKind = if (jumpToBrowser) StorageVolumeKind.INTERNAL else state.currentVolumeKind,
@@ -600,23 +788,29 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 searchQuery = if (jumpToBrowser) "" else state.searchQuery,
                 selectedPaths = emptySet(),
                 categoryStates = updatedCategoryStates,
-                directoryItems = if (category != FileCategory.ALL) cachedSorted else state.directoryItems,
-                isLoading = category != FileCategory.ALL && cachedRaw == null,
-                isVaultUnlocked = if (jumpToBrowser && state.currentVolumeKind == StorageVolumeKind.INTERNAL) {
+                directoryItems = nextItems,
+                isLoading = if (category != FileCategory.ALL) cachedRaw == null else true,
+                isVaultUnlocked = if (jumpToBrowser) {
                     false
                 } else {
                     state.isVaultUnlocked && state.currentVolumeKind == StorageVolumeKind.VAULT
                 },
                 hasBackHistory = navBackStack.isNotEmpty()
-            ).syncActiveTab()
+            ).syncActiveTab(itemsOverride = nextItems)
+            if (category != FileCategory.ALL && cachedRaw != null) {
+                loadedContextKey = nextState.toContextKey()
+            }
+            nextState
         }
-
+        pagingGeneration.update { it + 1L }
         reloadCurrentList(silent = cachedRaw != null)
     }
 
     fun addBrowserTab() {
-        val internalRoot = Environment.getExternalStorageDirectory().absolutePath
+        val internalRoot = resolveInternalRootFallback()
         val crumbs = buildBreadcrumbs(internalRoot, internalRoot)
+        val leavingVault = _uiState.value.isVaultUnlocked
+        loadedContextKey = null
         _uiState.update { state ->
             val synced = state.syncActiveTab()
             val newIndex = synced.browserTabs.size
@@ -641,22 +835,33 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 activeColorTagFilter = null,
                 selectedPaths = emptySet(),
                 directoryItems = emptyList(),
+                isLoading = true,
                 isVaultUnlocked = false,
                 showVaultUnlock = false
             )
         }
+        if (leavingVault) cleanupVaultPreviewCache()
+        pagingGeneration.update { it + 1L }
         reloadCurrentList()
     }
 
     fun selectBrowserTab(index: Int) {
         val current = _uiState.value
         if (index == current.activeBrowserTabIndex || index !in current.browserTabs.indices) return
+        loadedContextKey = null
+        var leftVault = false
         _uiState.update { state ->
             val synced = state.syncActiveTab()
             val target = synced.browserTabs[index]
             val leavingVault = synced.currentVolumeKind == StorageVolumeKind.VAULT &&
                 target.currentVolumeKind != StorageVolumeKind.VAULT
-            synced.copy(
+            leftVault = leavingVault || (synced.isVaultUnlocked && target.currentVolumeKind == StorageVolumeKind.VAULT)
+            val targetItems = if (target.currentVolumeKind == StorageVolumeKind.VAULT && !synced.isVaultUnlocked) {
+                emptyList()
+            } else {
+                target.directoryItems.distinctBy { it.path }
+            }
+            val nextState = synced.copy(
                 activeBrowserTabIndex = index,
                 currentVolumeId = target.currentVolumeId,
                 currentVolumeKind = target.currentVolumeKind,
@@ -667,11 +872,8 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 searchQuery = target.searchQuery,
                 activeColorTagFilter = null,
                 selectedPaths = emptySet(),
-                directoryItems = if (target.currentVolumeKind == StorageVolumeKind.VAULT && !synced.isVaultUnlocked) {
-                    emptyList()
-                } else {
-                    target.directoryItems
-                },
+                directoryItems = targetItems,
+                isLoading = targetItems.isEmpty(),
                 isVaultUnlocked = if (leavingVault || target.currentVolumeKind == StorageVolumeKind.VAULT) {
                     false
                 } else {
@@ -679,7 +881,13 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 },
                 showVaultUnlock = false
             )
+            if (targetItems.isNotEmpty() && target.searchQuery.isBlank()) {
+                loadedContextKey = nextState.toContextKey()
+            }
+            nextState
         }
+        if (leftVault) cleanupVaultPreviewCache()
+        pagingGeneration.update { it + 1L }
         reloadCurrentList(silent = true)
     }
 
@@ -687,6 +895,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         val current = _uiState.value
         if (current.browserTabs.size <= 1 || index !in current.browserTabs.indices) return
         var needsReload = false
+        var leftVault = false
         _uiState.update { state ->
             val synced = state.syncActiveTab()
             val updatedTabs = synced.browserTabs.toMutableList().apply { removeAt(index) }
@@ -700,6 +909,11 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             }.coerceIn(0, updatedTabs.lastIndex)
 
             val activeTab = updatedTabs[nextIdx]
+            if (needsReload) {
+                loadedContextKey = null
+                leftVault = synced.isVaultUnlocked &&
+                    (activeTab.currentVolumeKind != StorageVolumeKind.VAULT || state.currentVolumeKind == StorageVolumeKind.VAULT)
+            }
             synced.copy(
                 browserTabs = updatedTabs,
                 activeBrowserTabIndex = nextIdx,
@@ -711,7 +925,12 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 sortOrder = activeTab.sortOrder,
                 searchQuery = activeTab.searchQuery,
                 selectedPaths = emptySet(),
-                directoryItems = if (index == state.activeBrowserTabIndex) activeTab.directoryItems else state.directoryItems,
+                directoryItems = if (index == state.activeBrowserTabIndex) {
+                    if (activeTab.currentVolumeKind == StorageVolumeKind.VAULT) emptyList() else activeTab.directoryItems
+                } else {
+                    state.directoryItems
+                },
+                isLoading = if (needsReload) activeTab.directoryItems.isEmpty() else state.isLoading,
                 isVaultUnlocked = if (activeTab.currentVolumeKind == StorageVolumeKind.VAULT) {
                     false
                 } else {
@@ -720,7 +939,11 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 showVaultUnlock = false
             )
         }
-        if (needsReload) reloadCurrentList(silent = true)
+        if (leftVault) cleanupVaultPreviewCache()
+        if (needsReload) {
+            pagingGeneration.update { it + 1L }
+            reloadCurrentList(silent = true)
+        }
     }
 
     private fun FileManagerUiState.syncActiveTab(
@@ -755,7 +978,16 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun setColorTagFilter(tag: ColorTag?) {
-        _uiState.update { it.copy(activeColorTagFilter = tag, selectedPaths = emptySet()) }
+        loadedContextKey = null
+        _uiState.update {
+            it.copy(
+                activeColorTagFilter = tag,
+                selectedPaths = emptySet(),
+                directoryItems = emptyList(),
+                isLoading = true
+            )
+        }
+        pagingGeneration.update { it + 1L }
         reloadCurrentList()
     }
 
@@ -767,7 +999,8 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         if (file.isDirectory) {
             pushNavSnapshot(_uiState.value)
             val volRoot = _uiState.value.volumes.firstOrNull { it.id == _uiState.value.currentVolumeId }?.rootPath
-                ?: Environment.getExternalStorageDirectory().absolutePath
+                ?: resolveInternalRootFallback()
+            loadedContextKey = null
             _uiState.update {
                 it.copy(
                     currentPath = file.path,
@@ -775,10 +1008,13 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                     activeCategoryFilter = FileCategory.ALL,
                     activeColorTagFilter = null,
                     searchQuery = "",
+                    directoryItems = emptyList(),
+                    isLoading = true,
                     selectedPaths = emptySet(),
                     hasBackHistory = navBackStack.isNotEmpty()
-                ).syncActiveTab()
+                ).syncActiveTab(itemsOverride = emptyList())
             }
+            pagingGeneration.update { it + 1L }
             reloadCurrentList()
         } else {
             openFileViewer(file)
@@ -861,19 +1097,35 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun closeViewer() {
         _uiState.update { it.copy(activeViewer = ActiveViewer.None) }
+        cleanupVaultPreviewCache()
+    }
+
+    private fun cleanupVaultPreviewCache() {
+        val previewDir = File(getApplication<Application>().cacheDir, "vault_preview")
+        viewModelScope.launch(Dispatchers.IO) {
+            if (previewDir.exists()) {
+                previewDir.listFiles()?.forEach { file ->
+                    runCatching { file.deleteRecursively() }
+                }
+            }
+        }
     }
 
     fun navigateToBreadcrumb(targetPath: String) {
         val volRoot = _uiState.value.volumes.firstOrNull { it.id == _uiState.value.currentVolumeId }?.rootPath
-            ?: Environment.getExternalStorageDirectory().absolutePath
+            ?: resolveInternalRootFallback()
+        loadedContextKey = null
         _uiState.update {
             it.copy(
                 currentPath = targetPath,
                 pathBreadcrumbs = buildBreadcrumbs(targetPath, volRoot),
                 activeCategoryFilter = FileCategory.ALL,
+                directoryItems = emptyList(),
+                isLoading = true,
                 selectedPaths = emptySet()
-            ).syncActiveTab()
+            ).syncActiveTab(itemsOverride = emptyList())
         }
+        pagingGeneration.update { it + 1L }
         reloadCurrentList()
     }
 
@@ -895,7 +1147,16 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun setSortOrder(order: SortOrder) {
-        _uiState.update { it.copy(sortOrder = order, activeSheet = ActiveSheet.None).syncActiveTab() }
+        loadedContextKey = null
+        _uiState.update {
+            it.copy(
+                sortOrder = order,
+                activeSheet = ActiveSheet.None,
+                directoryItems = emptyList(),
+                isLoading = true
+            ).syncActiveTab(itemsOverride = emptyList())
+        }
+        pagingGeneration.update { it + 1L }
         reloadCurrentList()
     }
 
@@ -974,6 +1235,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     fun createFolder(name: String) {
         val parentPath = _uiState.value.currentPath
         viewModelScope.launch {
+            markSelfMediaWrite()
             val res = repository.createFolder(parentPath, name)
             _uiState.update {
                 it.copy(
@@ -990,6 +1252,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun renameFile(path: String, newName: String) {
         viewModelScope.launch {
+            markSelfMediaWrite()
             val res = repository.renameFile(path, newName)
             _uiState.update {
                 it.copy(
@@ -1058,6 +1321,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             return
         }
         viewModelScope.launch {
+            markSelfMediaWrite()
             var ok = 0
             renames.forEach { (oldPath, newName) ->
                 if (repository.renameFile(oldPath, newName).isSuccess) ok++
@@ -1148,6 +1412,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         val allPaths = state.directoryItems.map { it.path }
         if (allPaths.isEmpty()) return
         viewModelScope.launch(safeHandler) {
+            markSelfMediaWrite()
             val res = repository.shredPermanently(allPaths)
             _uiState.update {
                 it.copy(
@@ -1167,6 +1432,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         val paths = state.selectedPaths.toList()
         if (paths.isEmpty()) return
         viewModelScope.launch {
+            markSelfMediaWrite()
             val res = if (state.currentVolumeKind == StorageVolumeKind.TRASH ||
                 state.currentVolumeKind == StorageVolumeKind.VAULT
             ) {
@@ -1192,6 +1458,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun moveSingleToTrash(file: FileItem) {
         viewModelScope.launch {
+            markSelfMediaWrite()
             val res = repository.moveToTrash(listOf(file.path))
             _uiState.update {
                 it.copy(
@@ -1209,6 +1476,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun shredSingle(file: FileItem) {
         viewModelScope.launch {
+            markSelfMediaWrite()
             val res = repository.shredPermanently(listOf(file.path))
             _uiState.update {
                 it.copy(
@@ -1226,6 +1494,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun restoreItem(file: FileItem) {
         viewModelScope.launch {
+            markSelfMediaWrite()
             val res = if (file.volumeKind == StorageVolumeKind.VAULT) {
                 repository.restoreFromVault(file.path)
             } else {
@@ -1250,6 +1519,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         val paths = explicitPaths ?: state.selectedPaths.toList()
         if (paths.isEmpty()) return
         viewModelScope.launch {
+            markSelfMediaWrite()
             val res = if (state.currentVolumeKind == StorageVolumeKind.VAULT) {
                 var count = 0
                 paths.forEach { p -> if (repository.restoreFromVault(p).isSuccess) count++ }
@@ -1277,6 +1547,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             return
         }
         viewModelScope.launch {
+            markSelfMediaWrite()
             var ok = 0
             items.forEach { if (repository.encryptIntoVault(it.path).isSuccess) ok++ }
             _uiState.update {
@@ -1291,6 +1562,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun encryptSingleToVault(file: FileItem) {
         viewModelScope.launch {
+            markSelfMediaWrite()
             val res = repository.encryptIntoVault(file.path)
             _uiState.update {
                 it.copy(
@@ -1362,29 +1634,37 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun onVaultBiometricSuccess() {
-        val vaultVol = _uiState.value.volumes.firstOrNull { it.kind == StorageVolumeKind.VAULT }
-        val vaultPath = vaultVol?.rootPath ?: repository.getVaultDirectory().absolutePath
-        val openEditorNow = pendingVaultSetupAfterUnlock
-        pendingVaultSetupAfterUnlock = false
-        _uiState.update {
-            it.copy(
-                isVaultUnlocked = true,
-                showVaultUnlock = false,
-                activeSheet = when {
-                    openEditorNow -> ActiveSheet.VaultSetup(isChanging = true)
-                    it.activeSheet is ActiveSheet.VaultSetup -> ActiveSheet.None
-                    else -> it.activeSheet
-                },
-                currentDestination = AppDestination.BROWSE,
-                currentVolumeId = vaultVol?.id ?: "vault",
-                currentVolumeKind = StorageVolumeKind.VAULT,
-                currentPath = vaultPath,
-                pathBreadcrumbs = listOf(BreadcrumbItem(vaultPath, "Vault")),
-                activeCategoryFilter = FileCategory.ALL,
-                statusBanner = if (openEditorNow) "Vault unlocked — update your lock" else "Vault unlocked"
-            ).syncActiveTab()
+        viewModelScope.launch(safeHandler) {
+            val vaultVol = _uiState.value.volumes.firstOrNull { it.kind == StorageVolumeKind.VAULT }
+            val vaultPath = vaultVol?.rootPath ?: withContext(Dispatchers.IO) {
+                repository.getVaultDirectory().absolutePath
+            }
+            val openEditorNow = pendingVaultSetupAfterUnlock
+            pendingVaultSetupAfterUnlock = false
+            loadedContextKey = null
+            _uiState.update {
+                it.copy(
+                    isVaultUnlocked = true,
+                    showVaultUnlock = false,
+                    activeSheet = when {
+                        openEditorNow -> ActiveSheet.VaultSetup(isChanging = true)
+                        it.activeSheet is ActiveSheet.VaultSetup -> ActiveSheet.None
+                        else -> it.activeSheet
+                    },
+                    currentDestination = AppDestination.BROWSE,
+                    currentVolumeId = vaultVol?.id ?: "vault",
+                    currentVolumeKind = StorageVolumeKind.VAULT,
+                    currentPath = vaultPath,
+                    pathBreadcrumbs = listOf(BreadcrumbItem(vaultPath, "Vault")),
+                    activeCategoryFilter = FileCategory.ALL,
+                    directoryItems = emptyList(),
+                    isLoading = true,
+                    statusBanner = if (openEditorNow) "Vault unlocked — update your lock" else "Vault unlocked"
+                ).syncActiveTab(itemsOverride = emptyList())
+            }
+            pagingGeneration.update { it + 1L }
+            reloadCurrentList()
         }
-        reloadCurrentList()
     }
 
     fun lockVault() = lockVault(silent = false)
@@ -1393,23 +1673,28 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         val wasUnlockedOrInVault = _uiState.value.isVaultUnlocked ||
             _uiState.value.showVaultUnlock ||
             _uiState.value.currentVolumeKind == StorageVolumeKind.VAULT
+        cleanupVaultPreviewCache()
         if (!wasUnlockedOrInVault) return
+        loadedContextKey = null
         _uiState.update { s ->
             val sanitizedTabs = s.browserTabs.map { tab ->
                 if (tab.currentVolumeKind == StorageVolumeKind.VAULT) tab.copy(directoryItems = emptyList()) else tab
             }
+            val shouldClearDir = s.currentVolumeKind == StorageVolumeKind.VAULT
             s.copy(
                 isVaultUnlocked = false,
                 showVaultUnlock = false,
-                directoryItems = if (s.currentVolumeKind == StorageVolumeKind.VAULT) emptyList() else s.directoryItems,
+                directoryItems = if (shouldClearDir) emptyList() else s.directoryItems,
                 browserTabs = sanitizedTabs,
                 statusBanner = if (silent) s.statusBanner else "Vault locked"
             )
         }
+        pagingGeneration.update { it + 1L }
     }
 
     fun runAutoOrganize(folderPath: String) {
         viewModelScope.launch {
+            markSelfMediaWrite()
             val res = repository.autoOrganizeFolder(folderPath)
             _uiState.update {
                 it.copy(
@@ -1457,6 +1742,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     fun trashBurstRedundant(paths: List<String>) {
         if (paths.isEmpty()) return
         viewModelScope.launch {
+            markSelfMediaWrite()
             val res = repository.moveToTrash(paths)
             val state = _uiState.value
             val updated = repository.scanBurstShotGroups(state.bookmarks, state.colorTags)
@@ -1474,24 +1760,35 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun openPathInBrowser(targetPath: String) {
-        val vol = _uiState.value.volumes.firstOrNull { targetPath.startsWith(it.rootPath) }
-        val volKind = vol?.kind ?: StorageVolumeKind.INTERNAL
-        val volRoot = vol?.rootPath ?: Environment.getExternalStorageDirectory().absolutePath
-        val resolved = if (File(targetPath).isDirectory) targetPath else (File(targetPath).parent ?: volRoot)
-        _uiState.update {
-            it.copy(
-                currentDestination = AppDestination.BROWSE,
-                currentVolumeId = vol?.id ?: "internal",
-                currentVolumeKind = volKind,
-                currentPath = resolved,
-                pathBreadcrumbs = buildBreadcrumbs(resolved, volRoot),
-                activeCategoryFilter = FileCategory.ALL,
-                selectedPaths = emptySet(),
-                isVaultUnlocked = if (volKind != StorageVolumeKind.VAULT) false else it.isVaultUnlocked,
-                showVaultUnlock = false
-            ).syncActiveTab()
+        viewModelScope.launch(safeHandler) {
+            val vol = _uiState.value.volumes.firstOrNull { targetPath.startsWith(it.rootPath) }
+            val volKind = vol?.kind ?: StorageVolumeKind.INTERNAL
+            val volRoot = vol?.rootPath ?: resolveInternalRootFallback()
+            val resolved = withContext(Dispatchers.IO) {
+                val f = File(targetPath)
+                if (f.isDirectory) targetPath else (f.parent ?: volRoot)
+            }
+            val leavingVault = volKind != StorageVolumeKind.VAULT && _uiState.value.isVaultUnlocked
+            loadedContextKey = null
+            _uiState.update {
+                it.copy(
+                    currentDestination = AppDestination.BROWSE,
+                    currentVolumeId = vol?.id ?: "internal",
+                    currentVolumeKind = volKind,
+                    currentPath = resolved,
+                    pathBreadcrumbs = buildBreadcrumbs(resolved, volRoot),
+                    activeCategoryFilter = FileCategory.ALL,
+                    directoryItems = emptyList(),
+                    isLoading = true,
+                    selectedPaths = emptySet(),
+                    isVaultUnlocked = if (volKind != StorageVolumeKind.VAULT) false else it.isVaultUnlocked,
+                    showVaultUnlock = false
+                ).syncActiveTab(itemsOverride = emptyList())
+            }
+            if (leavingVault) cleanupVaultPreviewCache()
+            pagingGeneration.update { it + 1L }
+            reloadCurrentList()
         }
-        reloadCurrentList()
     }
 
     fun requestShizukuPermission() {
@@ -1499,18 +1796,22 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun onShizukuPermissionResult(granted: Boolean) {
-        _uiState.update {
-            it.copy(
-                shizukuAvailable = shizukuBridge.isShizukuRunning(),
-                shizukuGranted = granted,
-                statusBanner = if (granted) "Shizuku Android/data access granted" else "Shizuku permission denied"
-            )
+        viewModelScope.launch(safeHandler) {
+            val running = withContext(Dispatchers.IO) { shizukuBridge.isShizukuRunning() }
+            _uiState.update {
+                it.copy(
+                    shizukuAvailable = running,
+                    shizukuGranted = granted,
+                    statusBanner = if (granted) "Shizuku Android/data access granted" else "Shizuku permission denied"
+                )
+            }
+            if (granted) reloadCurrentList()
         }
-        if (granted) reloadCurrentList()
     }
 
     fun deleteDuplicateCopies(paths: List<String>) {
         viewModelScope.launch {
+            markSelfMediaWrite()
             val res = repository.moveToTrash(paths)
             val state = _uiState.value
             val updatedGroups = repository.findExactDuplicates(state.bookmarks, state.colorTags)
@@ -1543,6 +1844,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         val paths = selected.flatMap { it.filePaths }
         val bytes = selected.sumOf { it.sizeBytes }
         viewModelScope.launch {
+            markSelfMediaWrite()
             val res = repository.moveToTrash(paths)
             _uiState.update {
                 it.copy(
@@ -1569,13 +1871,22 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     fun cleanSelectedMessagingClutter() {
         val selected = _uiState.value.messagingClutter.filter { it.selected }
         if (selected.isEmpty()) return
-        val allPaths = selected.flatMap { grp ->
-            val dir = File(grp.folderPath)
-            if (dir.exists()) dir.walkTopDown().filter { it.isFile && !it.name.equals(".nomedia", true) }.map { it.absolutePath }.toList()
-            else grp.items.map { it.path }
-        }
         val bytes = selected.sumOf { it.totalBytes }
-        viewModelScope.launch {
+        viewModelScope.launch(safeHandler) {
+            markSelfMediaWrite()
+            val allPaths = withContext(Dispatchers.IO) {
+                selected.flatMap { grp ->
+                    val dir = File(grp.folderPath)
+                    if (dir.exists()) {
+                        dir.walkTopDown()
+                            .filter { it.isFile && !it.name.equals(".nomedia", true) }
+                            .map { it.absolutePath }
+                            .toList()
+                    } else {
+                        grp.items.map { it.path }
+                    }
+                }
+            }
             val res = repository.moveToTrash(allPaths)
             _uiState.update {
                 it.copy(
@@ -1622,9 +1933,12 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun runJanitorNow(singleRuleId: String? = null) {
-        val workId = JanitorScheduler.runNow(getApplication(), singleRuleId)
         showStatus(if (singleRuleId != null) "Running selected rule…" else "Automation rules running…")
-        viewModelScope.launch {
+        viewModelScope.launch(safeHandler) {
+            markSelfMediaWrite()
+            val workId = withContext(Dispatchers.IO) {
+                JanitorScheduler.runNow(getApplication(), singleRuleId)
+            }
             WorkManager.getInstance(getApplication()).getWorkInfoByIdFlow(workId).collect { info ->
                 if (info?.state == WorkInfo.State.SUCCEEDED) {
                     showStatus("Automation rules finished")
@@ -1639,6 +1953,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     fun undoAutomationLog(entry: JanitorLogEntry) {
         if (entry.undone || entry.actionRecords.isEmpty()) return
         viewModelScope.launch {
+            markSelfMediaWrite()
             var reverted = 0
             withContext(Dispatchers.IO) {
                 for (rec in entry.actionRecords) {
@@ -1647,13 +1962,20 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                             val movedFile = File(rec.destinationPath)
                             val origFile = File(rec.sourcePath)
                             if (movedFile.exists()) {
-                                origFile.parentFile?.mkdirs()
-                                val target = if (origFile.exists()) repository.uniqueChild(origFile.parentFile!!, origFile.name) else origFile
-                                val ok = movedFile.renameTo(target) || runCatching {
-                                    movedFile.copyTo(target, overwrite = true)
-                                    movedFile.delete()
-                                }.getOrDefault(false)
-                                if (ok) reverted++
+                                val parentDir = origFile.parentFile
+                                if (parentDir != null) {
+                                    parentDir.mkdirs()
+                                    val target = if (origFile.exists()) {
+                                        repository.uniqueChild(parentDir, origFile.name)
+                                    } else {
+                                        origFile
+                                    }
+                                    val ok = movedFile.renameTo(target) || runCatching {
+                                        movedFile.copyTo(target, overwrite = true)
+                                        movedFile.delete()
+                                    }.getOrDefault(false)
+                                    if (ok) reverted++
+                                }
                             }
                         }
                         JanitorActionType.COPY_TO_FOLDER, JanitorActionType.COMPRESS_WEBP -> {
@@ -1733,25 +2055,32 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     fun toggleWifiTransferServer() {
         val server = wifiServer
         if (server != null) {
-            runCatching { server.stop() }
             wifiServer = null
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching { server.stop() }
+            }
             _uiState.update { it.copy(wifiServerRunning = false, wifiServerUrl = "", statusBanner = "Wi-Fi server stopped") }
         } else {
-            runCatching {
-                val created = WifiTransferServer(Environment.getExternalStorageDirectory(), 8080)
-                created.start()
-                wifiServer = created
-                val ip = WifiTransferServer.resolveDeviceIpAddress(getApplication())
-                val url = "http://$ip:8080"
-                _uiState.update {
-                    it.copy(
-                        wifiServerRunning = true,
-                        wifiServerUrl = url,
-                        statusBanner = "Wi-Fi server live at $url"
-                    )
+            viewModelScope.launch(safeHandler) {
+                runCatching {
+                    val (created, url) = withContext(Dispatchers.IO) {
+                        val rootDir = File(resolveInternalRootFallback())
+                        val srv = WifiTransferServer(rootDir, 8080)
+                        srv.start()
+                        val ip = WifiTransferServer.resolveDeviceIpAddress(getApplication())
+                        srv to "http://$ip:8080"
+                    }
+                    wifiServer = created
+                    _uiState.update {
+                        it.copy(
+                            wifiServerRunning = true,
+                            wifiServerUrl = url,
+                            statusBanner = "Wi-Fi server live at $url"
+                        )
+                    }
+                }.onFailure { err ->
+                    showStatus("Could not start Wi-Fi server: ${err.message}")
                 }
-            }.onFailure { err ->
-                showStatus("Could not start Wi-Fi server: ${err.message}")
             }
         }
     }
@@ -1960,91 +2289,198 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         showStatus("Overview layout reset")
     }
 
-    fun openExternalContentUri(uri: Uri) {
-        viewModelScope.launch {
-            val fileItem = withContext(Dispatchers.IO) {
-                runCatching {
-                    val ctx = getApplication<Application>()
-                    val cr = ctx.contentResolver
-                    val mime = cr.getType(uri).orEmpty()
-                    var displayName = cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                        if (c.moveToFirst()) c.getString(0) else null
-                    }
-                    if (displayName.isNullOrBlank()) {
-                        val lastSeg = uri.lastPathSegment?.substringAfterLast('/')?.takeIf { '.' in it }
-                        displayName = lastSeg ?: run {
-                            val extGuess = when {
-                                mime.contains("pdf") -> "pdf"
-                                mime.contains("wordprocessingml") -> "docx"
-                                mime.contains("msword") -> "doc"
-                                mime.contains("presentationml") -> "pptx"
-                                mime.contains("ms-powerpoint") -> "ppt"
-                                mime.contains("spreadsheetml") -> "xlsx"
-                                mime.contains("ms-excel") -> "xls"
-                                mime.contains("csv") -> "csv"
-                                mime.contains("epub") -> "epub"
-                                mime.contains("zip") -> "zip"
-                                mime.startsWith("image/") -> mime.substringAfter("image/").substringBefore('+')
-                                mime.startsWith("video/") -> mime.substringAfter("video/").substringBefore('+')
-                                mime.startsWith("audio/") -> mime.substringAfter("audio/").substringBefore('+')
-                                else -> "bin"
-                            }
-                            "shared_file_${System.currentTimeMillis() % 10000}.$extGuess"
-                        }
-                    }
+    private fun activeViewerPath(): String? = when (val viewer = _uiState.value.activeViewer) {
+        is ActiveViewer.ImageViewer -> viewer.file.path
+        is ActiveViewer.VideoViewer -> viewer.file.path
+        is ActiveViewer.AudioViewer -> viewer.file.path
+        is ActiveViewer.PdfViewer -> viewer.file.path
+        is ActiveViewer.TextViewer -> viewer.file.path
+        is ActiveViewer.WordViewer -> viewer.file.path
+        is ActiveViewer.PptViewer -> viewer.file.path
+        is ActiveViewer.ExcelViewer -> viewer.file.path
+        is ActiveViewer.FontPreviewer -> viewer.file.path
+        is ActiveViewer.ArchiveViewer -> viewer.file.path
+        ActiveViewer.None -> null
+    }
 
-                    val targetFile: File = if (uri.scheme == "file" && !uri.path.isNullOrBlank() && File(uri.path!!).exists()) {
-                        File(uri.path!!)
-                    } else {
-                        val cacheDir = File(ctx.cacheDir, "external_open").apply { mkdirs() }
-                        val safeName = displayName.replace(Regex("""[\\/:*?"<>|]"""), "_")
-                        val dest = File(cacheDir, safeName)
-                        cr.openInputStream(uri)?.use { ins ->
-                            FileOutputStream(dest).use { fos -> ins.copyTo(fos) }
-                        } ?: throw IllegalStateException("Cannot read file stream")
-                        dest
-                    }
+    private fun cleanupOldExternalCache(cacheDir: File, activePath: String?) {
+        val cutoffMillis = System.currentTimeMillis() - 6L * 60L * 60L * 1000L
+        val files = cacheDir.listFiles()?.sortedByDescending { it.lastModified() }.orEmpty()
+        files.forEachIndexed { idx, file ->
+            if (file.absolutePath != activePath && (idx >= 12 || file.lastModified() < cutoffMillis)) {
+                runCatching { file.delete() }
+            }
+        }
+    }
 
-                    val ext = targetFile.extension.lowercase()
-                    val category = when {
-                        mime.startsWith("image/") || ext in setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif") -> FileCategory.IMAGES
-                        mime.startsWith("video/") || ext in setOf("mp4", "mkv", "mov", "avi", "webm", "m4v", "3gp") -> FileCategory.VIDEOS
-                        mime.startsWith("audio/") || ext in setOf("mp3", "flac", "wav", "m4a", "aac", "ogg", "opus") -> FileCategory.AUDIO
-                        ext == "pdf" -> FileCategory.PDFS
-                        ext in FileOpener.WORD_EXTENSIONS -> FileCategory.WORD
-                        ext in FileOpener.PPT_EXTENSIONS -> FileCategory.PPT
-                        ext in FileOpener.EXCEL_EXTENSIONS -> FileCategory.EXCEL
-                        ext in setOf("epub", "mobi", "azw3") -> FileCategory.EBOOKS
-                        ext in FileOpener.ARCHIVE_EXTENSIONS -> FileCategory.ARCHIVES
-                        else -> FileCategory.DOCUMENTS
+    private suspend fun resolveUriToFileItem(
+        uri: Uri,
+        forcePdfExtension: Boolean = false
+    ): Result<FileItem> = withContext(Dispatchers.IO) {
+        runCatching {
+            val ctx = getApplication<Application>()
+            val cr = ctx.contentResolver
+            val mime = cr.getType(uri).orEmpty()
+            var displayName = cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+            if (displayName.isNullOrBlank()) {
+                val lastSeg = uri.lastPathSegment?.substringAfterLast('/')?.takeIf { '.' in it }
+                displayName = lastSeg ?: run {
+                    val extGuess = when {
+                        forcePdfExtension -> "pdf"
+                        mime.contains("pdf") -> "pdf"
+                        mime.contains("wordprocessingml") -> "docx"
+                        mime.contains("msword") -> "doc"
+                        mime.contains("presentationml") -> "pptx"
+                        mime.contains("ms-powerpoint") -> "ppt"
+                        mime.contains("spreadsheetml") -> "xlsx"
+                        mime.contains("ms-excel") -> "xls"
+                        mime.contains("csv") -> "csv"
+                        mime.contains("epub") -> "epub"
+                        mime.contains("zip") -> "zip"
+                        mime.startsWith("image/") -> mime.substringAfter("image/").substringBefore('+')
+                        mime.startsWith("video/") -> mime.substringAfter("video/").substringBefore('+')
+                        mime.startsWith("audio/") -> mime.substringAfter("audio/").substringBefore('+')
+                        else -> "bin"
                     }
-                    val size = targetFile.length()
-                    val mod = targetFile.lastModified().takeIf { it > 0L } ?: System.currentTimeMillis()
-                    FileItem(
-                        id = targetFile.absolutePath,
-                        name = displayName,
-                        path = targetFile.absolutePath,
-                        parentPath = targetFile.parent ?: "",
-                        volumeKind = StorageVolumeKind.INTERNAL,
-                        isDirectory = false,
-                        category = category,
-                        extension = ext,
-                        mimeCategory = mime.ifBlank { FileOpener.resolveMimeType(targetFile.name) },
-                        sizeBytes = size,
-                        formattedSize = formatFileSize(size),
-                        modifiedMillis = mod,
-                        formattedDate = SimpleDateFormat("MMM d, yyyy", Locale.getDefault()).format(Date(mod)),
-                        mimeType = mime.ifBlank { FileOpener.resolveMimeType(targetFile.name) },
-                        contentUri = uri.toString()
-                    )
+                    "shared_file_${System.currentTimeMillis() % 10000}.$extGuess"
                 }
             }
-            fileItem.onSuccess { item ->
-                _uiState.update { it.copy(statusBanner = "Opened \"${item.name}\"") }
-                launchViewerForPlainFile(item)
-            }.onFailure { err ->
-                showStatus("Could not open shared file: ${err.message}")
+            if (forcePdfExtension && !displayName.endsWith(".pdf", ignoreCase = true)) {
+                displayName = "${displayName.substringBeforeLast('.', displayName)}.pdf"
             }
+
+            val cacheDir = File(ctx.cacheDir, "external_open").apply { mkdirs() }
+            cleanupOldExternalCache(cacheDir, activeViewerPath())
+
+            val directPath = if (uri.scheme == "file") uri.path?.takeIf { it.isNotBlank() } else null
+            val directFile = directPath?.let { File(it) }
+            val targetFile: File = if (directFile != null && directFile.exists() && directFile.canRead()) {
+                directFile
+            } else {
+                val safeName = displayName.replace(Regex("""[\\/:*?"<>|]"""), "_")
+                val uriHash = Integer.toHexString(uri.toString().hashCode())
+                val uniquePrefix = "${System.currentTimeMillis()}_${uriHash}_"
+                val dest = File(cacheDir, "$uniquePrefix$safeName")
+                val copiedFromResolver = cr.openInputStream(uri)?.use { ins ->
+                    FileOutputStream(dest).use { fos -> ins.copyTo(fos) }
+                    true
+                } ?: false
+                if (!copiedFromResolver) {
+                    if (directFile != null && directFile.exists()) {
+                        runCatching {
+                            directFile.inputStream().use { ins ->
+                                FileOutputStream(dest).use { fos -> ins.copyTo(fos) }
+                            }
+                        }.getOrElse { throw IllegalStateException("Cannot read file stream", it) }
+                    } else {
+                        throw IllegalStateException("Cannot read file stream")
+                    }
+                }
+                dest
+            }
+
+            val ext = if (forcePdfExtension) "pdf" else targetFile.extension.lowercase()
+            val category = when {
+                forcePdfExtension || ext == "pdf" -> FileCategory.PDFS
+                mime.startsWith("image/") || ext in setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif") -> FileCategory.IMAGES
+                mime.startsWith("video/") || ext in setOf("mp4", "mkv", "mov", "avi", "webm", "m4v", "3gp") -> FileCategory.VIDEOS
+                mime.startsWith("audio/") || ext in setOf("mp3", "flac", "wav", "m4a", "aac", "ogg", "opus") -> FileCategory.AUDIO
+                ext in FileOpener.WORD_EXTENSIONS -> FileCategory.WORD
+                ext in FileOpener.PPT_EXTENSIONS -> FileCategory.PPT
+                ext in FileOpener.EXCEL_EXTENSIONS -> FileCategory.EXCEL
+                ext in setOf("epub", "mobi", "azw3") -> FileCategory.EBOOKS
+                ext in FileOpener.ARCHIVE_EXTENSIONS -> FileCategory.ARCHIVES
+                else -> FileCategory.DOCUMENTS
+            }
+            val size = targetFile.length()
+            val mod = targetFile.lastModified().takeIf { it > 0L } ?: System.currentTimeMillis()
+            val resolvedMime = if (forcePdfExtension) {
+                "application/pdf"
+            } else {
+                mime.ifBlank { FileOpener.resolveMimeType(targetFile.name) }
+            }
+            FileItem(
+                id = targetFile.absolutePath,
+                name = displayName,
+                path = targetFile.absolutePath,
+                parentPath = targetFile.parent ?: "",
+                volumeKind = StorageVolumeKind.INTERNAL,
+                isDirectory = false,
+                category = category,
+                extension = ext,
+                mimeCategory = resolvedMime,
+                sizeBytes = size,
+                formattedSize = formatFileSize(size),
+                modifiedMillis = mod,
+                formattedDate = SimpleDateFormat("MMM d, yyyy", Locale.getDefault()).format(Date(mod)),
+                mimeType = resolvedMime,
+                contentUri = uri.toString()
+            )
+        }
+    }
+
+    fun openExternalContentUri(uri: Uri) {
+        viewModelScope.launch {
+            resolveUriToFileItem(uri)
+                .onSuccess { item ->
+                    _uiState.update { it.copy(statusBanner = "Opened \"${item.name}\"") }
+                    launchViewerForPlainFile(item)
+                }
+                .onFailure { err ->
+                    showStatus("Could not open shared file: ${err.message}")
+                }
+        }
+    }
+
+    fun openPickedPdfForEditing(uri: Uri) {
+        viewModelScope.launch(safeHandler) {
+            resolveUriToFileItem(uri, forcePdfExtension = true)
+                .onSuccess { item ->
+                    _uiState.update {
+                        it.copy(
+                            activeSheet = ActiveSheet.None,
+                            activeViewer = ActiveViewer.PdfViewer(item)
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    showStatus("Could not open PDF for editing: ${err.message}")
+                }
+        }
+    }
+
+    fun openPdfFileForEditing(file: FileItem) {
+        _uiState.update {
+            it.copy(
+                activeSheet = ActiveSheet.None,
+                activeViewer = ActiveViewer.PdfViewer(file)
+            )
+        }
+    }
+
+    fun printPickedPdf(activity: Activity?, uri: Uri) {
+        if (activity == null) {
+            showStatus("Print requires an active window")
+            return
+        }
+        viewModelScope.launch(safeHandler) {
+            val jobName = withContext(Dispatchers.IO) {
+                val cr = activity.contentResolver
+                val queried = runCatching {
+                    cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                        if (c.moveToFirst()) c.getString(0) else null
+                    }
+                }.getOrNull()
+                queried?.takeIf { it.isNotBlank() }
+                    ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+                    ?: "AeroFiles Document"
+            }
+            PdfToolsProcessor.printPdf(activity, uri, jobName)
+                .onFailure { err ->
+                    showStatus("Print failed: ${err.message}")
+                }
         }
     }
 
@@ -2054,10 +2490,13 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             return
         }
         viewModelScope.launch {
+            markSelfMediaWrite()
             showStatus("Running built-in OCR & building searchable PDF…")
             val result = DocsProcessor.saveScannedPdfWithOcr(getApplication(), pageUris, fallbackPdfUri)
             result.onSuccess { (pdfFile, ocrText) ->
-                repository.scanMedia(listOf(pdfFile.absolutePath))
+                withContext(Dispatchers.IO) {
+                    repository.scanMedia(listOf(pdfFile.absolutePath))
+                }
                 val size = pdfFile.length()
                 val mod = pdfFile.lastModified().takeIf { it > 0L } ?: System.currentTimeMillis()
                 val scannedItem = FileItem(
@@ -2158,31 +2597,39 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         if (!BuildConfig.ENABLE_SELF_UPDATER) return
         val currentUpdate = _uiState.value.updateState
         val existingPath = currentUpdate.downloadedApkPath
-        if (existingPath != null && File(existingPath).exists()) {
-            triggerApkInstallOrRequestPermission(File(existingPath), onNeedInstallPermission, onLaunchInstaller)
-            return
-        }
-
-        val info = currentUpdate.availableUpdate ?: return
+        val info = currentUpdate.availableUpdate
         if (currentUpdate.isDownloading) return
 
-        _uiState.update {
-            it.copy(
-                updateState = it.updateState.copy(
-                    isDownloading = true,
-                    downloadProgress = 0f,
-                    downloadedBytes = 0L,
-                    totalDownloadBytes = info.assetSizeBytes,
-                    errorMessage = null,
-                    statusLabel = "Downloading ${info.versionTag}…"
-                )
-            )
-        }
+        viewModelScope.launch(safeHandler) {
+            val existingFile = if (existingPath != null) {
+                withContext(Dispatchers.IO) {
+                    File(existingPath).takeIf { it.exists() }
+                }
+            } else {
+                null
+            }
+            if (existingFile != null) {
+                triggerApkInstallOrRequestPermission(existingFile, onNeedInstallPermission, onLaunchInstaller)
+                return@launch
+            }
+            val updateInfo = info ?: return@launch
 
-        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    updateState = it.updateState.copy(
+                        isDownloading = true,
+                        downloadProgress = 0f,
+                        downloadedBytes = 0L,
+                        totalDownloadBytes = updateInfo.assetSizeBytes,
+                        errorMessage = null,
+                        statusLabel = "Downloading ${updateInfo.versionTag}…"
+                    )
+                )
+            }
+
             val res = UpdateChecker.downloadUpdateApk(
                 context = getApplication(),
-                update = info
+                update = updateInfo
             ) { frac, downloaded, total ->
                 _uiState.update { state ->
                     state.copy(
@@ -2203,7 +2650,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                             isDownloading = false,
                             downloadProgress = 1f,
                             downloadedApkPath = apkFile.absolutePath,
-                            statusLabel = "Ready to install ${info.versionTag}"
+                            statusLabel = "Ready to install ${updateInfo.versionTag}"
                         )
                     )
                 }
@@ -2277,30 +2724,50 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         val state = _uiState.value.updateState
         if (!state.awaitingInstallPermission) return
         val path = state.downloadedApkPath ?: return
-        val apkFile = File(path)
         val ctx = getApplication<Application>()
-        if (apkFile.exists() && UpdateChecker.canRequestPackageInstalls(ctx)) {
-            _uiState.update {
-                it.copy(
-                    activeSheet = ActiveSheet.None,
-                    updateState = it.updateState.copy(
-                        awaitingInstallPermission = false,
-                        statusLabel = "Installing ${state.availableUpdate?.versionTag ?: "update"}…"
-                    )
-                )
+        viewModelScope.launch(safeHandler) {
+            val apkFile = File(path)
+            val ready = withContext(Dispatchers.IO) {
+                apkFile.exists() && UpdateChecker.canRequestPackageInstalls(ctx)
             }
-            onLaunchInstaller(UpdateChecker.buildPackageInstallerIntent(ctx, apkFile))
+            if (ready) {
+                _uiState.update {
+                    it.copy(
+                        activeSheet = ActiveSheet.None,
+                        updateState = it.updateState.copy(
+                            awaitingInstallPermission = false,
+                            statusLabel = "Installing ${state.availableUpdate?.versionTag ?: "update"}…"
+                        )
+                    )
+                }
+                onLaunchInstaller(UpdateChecker.buildPackageInstallerIntent(ctx, apkFile))
+            }
         }
     }
 
     private fun reloadCurrentList(silent: Boolean = false) {
         listJob?.cancel()
-        listJob = viewModelScope.launch {
+        listJob = viewModelScope.launch(safeHandler) {
             val state = _uiState.value
             val requestCategory = state.activeCategoryFilter
             val requestPath = state.currentPath
             val requestQuery = state.searchQuery
             val requestVolume = state.currentVolumeKind
+            val requestColorTag = state.activeColorTagFilter
+            val requestSortOrder = state.sortOrder
+            val requestShowHidden = state.showHiddenFiles
+            val requestContextKey = DirectoryContextKey(
+                path = requestPath,
+                volumeKind = requestVolume,
+                category = requestCategory,
+                colorTag = requestColorTag,
+                sortOrder = requestSortOrder,
+                showHiddenFiles = requestShowHidden
+            )
+
+            if (requestPath.isBlank() && requestVolume != StorageVolumeKind.VAULT && requestCategory == FileCategory.ALL) {
+                return@launch
+            }
 
             if (!silent) {
                 _uiState.update { current ->
@@ -2313,23 +2780,23 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             }
 
             val items = when {
-                state.currentVolumeKind == StorageVolumeKind.VAULT && !state.isVaultUnlocked -> emptyList()
-                state.searchQuery.isNotBlank() -> {
+                requestVolume == StorageVolumeKind.VAULT && !state.isVaultUnlocked -> emptyList()
+                requestQuery.isNotBlank() -> {
                     _uiState.update { it.copy(isSearchingPdfContent = state.searchInsidePdfContent) }
                     repository.universalSearch(
-                        query = state.searchQuery,
-                        volumeKind = state.currentVolumeKind,
-                        currentPath = state.currentPath,
+                        query = requestQuery,
+                        volumeKind = requestVolume,
+                        currentPath = requestPath,
                         searchInsidePdfAndText = state.searchInsidePdfContent,
-                        sortOrder = state.sortOrder,
+                        sortOrder = requestSortOrder,
                         bookmarks = state.bookmarks,
                         colorTags = state.colorTags
                     )
                 }
-                requestCategory != FileCategory.ALL && state.currentVolumeKind == StorageVolumeKind.INTERNAL -> {
+                requestCategory != FileCategory.ALL && requestVolume == StorageVolumeKind.INTERNAL -> {
                     val queried = repository.queryCategory(
                         category = requestCategory,
-                        sortOrder = state.sortOrder,
+                        sortOrder = requestSortOrder,
                         bookmarks = state.bookmarks,
                         colorTags = state.colorTags
                     )
@@ -2337,29 +2804,35 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                     queried
                 }
                 else -> {
-                    if (shizukuBridge.isRestrictedAndroidDataPath(state.currentPath) && shizukuBridge.hasShizukuPermission()) {
+                    val useShizuku = withContext(Dispatchers.IO) {
+                        shizukuBridge.isRestrictedAndroidDataPath(requestPath) && shizukuBridge.hasShizukuPermission()
+                    }
+                    if (useShizuku) {
                         val shizukuItems = shizukuBridge.listDirectory(
-                            dirPath = state.currentPath,
+                            dirPath = requestPath,
                             bookmarks = state.bookmarks,
                             colorTags = state.colorTags
                         )
-                        repository.sortItems(shizukuItems, state.sortOrder)
+                        repository.sortItems(shizukuItems, requestSortOrder)
                     } else {
                         repository.listDirectory(
-                            dirPath = state.currentPath,
-                            volumeKind = state.currentVolumeKind,
-                            sortOrder = state.sortOrder,
+                            dirPath = requestPath,
+                            volumeKind = requestVolume,
+                            sortOrder = requestSortOrder,
                             bookmarks = state.bookmarks,
                             colorTags = state.colorTags,
-                            showHiddenFiles = state.showHiddenFiles
+                            showHiddenFiles = requestShowHidden
                         )
                     }
                 }
             }
-            val filteredByTag = if (state.activeColorTagFilter != null) {
-                items.filter { it.colorTag == state.activeColorTagFilter }
-            } else items
+            val filteredByTag = (if (requestColorTag != null) {
+                items.filter { it.colorTag == requestColorTag }
+            } else {
+                items
+            }).distinctBy { it.path }
 
+            var shouldBumpPaging = false
             _uiState.update { current ->
                 val updatedCategoryStates = if (requestCategory != FileCategory.ALL) {
                     current.categoryStates + (
@@ -2374,9 +2847,16 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 val isStillActiveRequest = current.activeCategoryFilter == requestCategory &&
                     current.currentPath == requestPath &&
                     current.searchQuery == requestQuery &&
-                    current.currentVolumeKind == requestVolume
+                    current.currentVolumeKind == requestVolume &&
+                    current.activeColorTagFilter == requestColorTag &&
+                    current.sortOrder == requestSortOrder &&
+                    current.showHiddenFiles == requestShowHidden
 
                 if (isStillActiveRequest) {
+                    if (requestQuery.isBlank()) {
+                        loadedContextKey = requestContextKey
+                        shouldBumpPaging = true
+                    }
                     current.copy(
                         directoryItems = filteredByTag,
                         categoryStates = updatedCategoryStates,
@@ -2387,7 +2867,9 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                     current.copy(categoryStates = updatedCategoryStates)
                 }
             }
-            pagingGeneration.value++
+            if (shouldBumpPaging) {
+                pagingGeneration.update { it + 1L }
+            }
         }
     }
 
@@ -2407,7 +2889,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     private fun buildBreadcrumbs(currentPath: String, rootPath: String): List<BreadcrumbItem> {
         if (currentPath.isBlank() || rootPath.isBlank()) return emptyList()
-        val rootLabel = if (rootPath == Environment.getExternalStorageDirectory().absolutePath) {
+        val rootLabel = if (rootPath == resolveInternalRootFallback()) {
             "Internal"
         } else {
             rootPath.substringAfterLast('/').ifBlank { "Storage" }
@@ -2462,8 +2944,12 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     override fun onCleared() {
         unregisterMediaObserver?.invoke()
+        mediaObserverJob?.cancel()
         audioPlayer.release()
         runCatching { wifiServer?.stop() }
+        runCatching {
+            File(getApplication<Application>().cacheDir, "vault_preview").deleteRecursively()
+        }
         super.onCleared()
     }
 }

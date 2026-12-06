@@ -1,6 +1,7 @@
 package com.expressive.files.data
 
 import androidx.compose.runtime.Immutable
+import com.expressive.files.ui.screens.DocsToolEntry
 import com.expressive.files.ui.theme.ThemeMode
 import kotlinx.serialization.Serializable
 
@@ -375,8 +376,15 @@ sealed interface ActiveSheet {
     data object AppUpdate : ActiveSheet
     data class VaultSetup(val isChanging: Boolean = false) : ActiveSheet
     data class ImageStudioTool(val mode: ImageEditMode) : ActiveSheet
-    data object DocsConverter : ActiveSheet
-    data class DocsCompressor(val mode: DocsCompressorMode = DocsCompressorMode.COMPRESS_SIZE) : ActiveSheet
+    data class DocsConverter(val preset: DocsToolEntry? = null) : ActiveSheet
+    data class DocsCompressor(
+        val mode: DocsCompressorMode = DocsCompressorMode.COMPRESS_SIZE,
+        val initialLockUnlock: Boolean? = null
+    ) : ActiveSheet
+    data object ImagesToPdf : ActiveSheet
+    data object HtmlToPdf : ActiveSheet
+    data object SplitPdf : ActiveSheet
+    data object MergePdf : ActiveSheet
     data class OcrResult(val pdfFile: FileItem, val extractedText: String) : ActiveSheet
     data object PrivacyPolicy : ActiveSheet
 }

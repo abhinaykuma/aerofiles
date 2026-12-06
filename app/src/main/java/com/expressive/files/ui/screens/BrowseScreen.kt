@@ -68,6 +68,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.paging.LoadState
 import androidx.paging.compose.LazyPagingItems
 import androidx.paging.compose.itemContentType
 import androidx.paging.compose.itemKey
@@ -203,7 +204,7 @@ fun BrowseScreen(
     }
 
     val visibleItems = remember(state.directoryItems, isAudioMode, activeAudioGroupKey, audioBuckets) {
-        if (!isAudioMode || activeAudioGroupKey == null) {
+        val raw = if (!isAudioMode || activeAudioGroupKey == null) {
             state.directoryItems
         } else {
             (audioBuckets.first + audioBuckets.second + audioBuckets.third)
@@ -211,10 +212,27 @@ fun BrowseScreen(
                 ?.tracks
                 ?: state.directoryItems
         }
+        raw.distinctBy { it.path }
     }
 
     val currentPlayingPath = state.audioState.currentTrack?.path
-    val itemKeys = remember(visibleItems) { visibleItems.map { it.path } }
+    val isPagedCandidate = !isAudioMode && state.searchQuery.isBlank() && pagedFiles != null
+    val isPagedLoading = isPagedCandidate && pagedFiles?.loadState?.refresh is LoadState.Loading
+    val usePagedSource = isPagedCandidate &&
+        (pagedFiles?.itemCount ?: 0) > 0 &&
+        !(state.isLoading && state.directoryItems.isEmpty())
+    val pagedSnapshotKeys = if (usePagedSource) {
+        pagedFiles?.itemSnapshotList?.items?.map { it.path }
+    } else {
+        null
+    }
+    val itemKeys = remember(usePagedSource, pagedSnapshotKeys, visibleItems) {
+        if (usePagedSource && pagedSnapshotKeys != null) {
+            pagedSnapshotKeys
+        } else {
+            visibleItems.map { it.path }
+        }
+    }
 
     Column(
         modifier = modifier
@@ -764,7 +782,9 @@ fun BrowseScreen(
                     modifier = Modifier.weight(1f)
                 )
             }
-        } else if (state.isLoading && state.directoryItems.isEmpty()) {
+        } else if ((state.isLoading && state.directoryItems.isEmpty()) ||
+            (isPagedLoading && visibleItems.isEmpty() && !usePagedSource)
+        ) {
             CategorySkeletonShimmer(
                 isGridView = state.isGridView,
                 corner = corner,
@@ -832,75 +852,94 @@ fun BrowseScreen(
             }
         } else if (state.isGridView) {
             val gridState = rememberLazyGridState()
-            val usePagedGrid = !isAudioMode &&
-                state.searchQuery.isBlank() &&
-                pagedFiles != null &&
-                pagedFiles.itemCount > 0
-            LazyVerticalGrid(
-                state = gridState,
-                columns = GridCells.Fixed(2),
-                modifier = Modifier
-                    .fillMaxSize()
-                    .photoGridDragSelect(
-                        lazyGridState = gridState,
-                        itemKeys = itemKeys,
-                        selectedPaths = state.selectedPaths,
-                        onSelectionChange = onSelectionChange
-                    ),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 132.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                if (usePagedGrid) {
-                    val pFiles = pagedFiles!!
-                    items(
-                        count = pFiles.itemCount,
-                        key = pFiles.itemKey { it.path },
-                        contentType = pFiles.itemContentType { if (it.isDirectory) "folder" else it.mimeCategory }
-                    ) { idx ->
-                        val file = pFiles[idx] ?: return@items
-                        val isPlaying = file.path == currentPlayingPath
-                        FileGridCard(
-                            file = file,
-                            corner = corner,
-                            selectionMode = state.isSelectionMode,
-                            selected = file.path in state.selectedPaths,
-                            isPlaying = isPlaying,
-                            onClick = { onOpenFileOrFolder(file) },
-                            onLongClick = { onToggleFileSelection(file.path) }
-                        )
+            val pFiles = pagedFiles
+            val usePagedGrid = usePagedSource && pFiles != null
+            if (!usePagedGrid && visibleItems.isEmpty() && !state.isLoading && !isPagedLoading) {
+                Box(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
+                    Surface(
+                        shape = RoundedCornerShape(corner),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(28.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text("No files here", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                if (state.searchQuery.isNotBlank()) "No filename or PDF text matched \"${state.searchQuery}\"."
+                                else if (isAudioMode) "No audio files matched in this view."
+                                else "Tap + to create a folder or paste copied items.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
-                } else {
-                    itemsIndexed(
-                        items = visibleItems,
-                        key = { _, it -> it.path },
-                        contentType = { _, it -> if (it.isDirectory) "folder" else it.mimeCategory }
-                    ) { idx, file ->
-                        val isPlaying = file.path == currentPlayingPath
-                        FileGridCard(
-                            file = file,
-                            corner = corner,
-                            selectionMode = state.isSelectionMode,
-                            selected = file.path in state.selectedPaths,
-                            isPlaying = isPlaying,
-                            onClick = {
-                                if (!state.isSelectionMode && isAudioMode) {
-                                    onPlayAudioQueue(visibleItems, idx)
-                                } else {
-                                    onOpenFileOrFolder(file)
-                                }
-                            },
-                            onLongClick = { onToggleFileSelection(file.path) }
-                        )
+                }
+            } else {
+                LazyVerticalGrid(
+                    state = gridState,
+                    columns = GridCells.Fixed(2),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .photoGridDragSelect(
+                            lazyGridState = gridState,
+                            itemKeys = itemKeys,
+                            selectedPaths = state.selectedPaths,
+                            onSelectionChange = onSelectionChange
+                        ),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 132.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    if (usePagedGrid && pFiles != null) {
+                        items(
+                            count = pFiles.itemCount,
+                            key = pFiles.itemKey { it.path },
+                            contentType = pFiles.itemContentType { if (it.isDirectory) "folder" else it.mimeCategory }
+                        ) { idx ->
+                            val file = pFiles[idx] ?: return@items
+                            val isPlaying = file.path == currentPlayingPath
+                            FileGridCard(
+                                file = file,
+                                corner = corner,
+                                selectionMode = state.isSelectionMode,
+                                selected = file.path in state.selectedPaths,
+                                isPlaying = isPlaying,
+                                onClick = { onOpenFileOrFolder(file) },
+                                onLongClick = { onToggleFileSelection(file.path) }
+                            )
+                        }
+                    } else {
+                        itemsIndexed(
+                            items = visibleItems,
+                            key = { _, it -> it.path },
+                            contentType = { _, it -> if (it.isDirectory) "folder" else it.mimeCategory }
+                        ) { idx, file ->
+                            val isPlaying = file.path == currentPlayingPath
+                            FileGridCard(
+                                file = file,
+                                corner = corner,
+                                selectionMode = state.isSelectionMode,
+                                selected = file.path in state.selectedPaths,
+                                isPlaying = isPlaying,
+                                onClick = {
+                                    if (!state.isSelectionMode && isAudioMode) {
+                                        onPlayAudioQueue(visibleItems, idx)
+                                    } else {
+                                        onOpenFileOrFolder(file)
+                                    }
+                                },
+                                onLongClick = { onToggleFileSelection(file.path) }
+                            )
+                        }
                     }
                 }
             }
         } else {
             val listState = rememberLazyListState()
-            val usePagedList = !isAudioMode &&
-                state.searchQuery.isBlank() &&
-                pagedFiles != null &&
-                pagedFiles.itemCount > 0
+            val pFiles = pagedFiles
+            val usePagedList = usePagedSource && pFiles != null
             Box(modifier = Modifier.fillMaxSize()) {
                 LazyColumn(
                     state = listState,
@@ -954,7 +993,7 @@ fun BrowseScreen(
                             }
                         }
                     }
-                    if (visibleItems.isEmpty() && !state.isLoading) {
+                    if (!usePagedList && visibleItems.isEmpty() && !state.isLoading && !isPagedLoading) {
                         item(key = "empty", contentType = "empty") {
                             Surface(
                                 shape = RoundedCornerShape(corner),
@@ -976,8 +1015,7 @@ fun BrowseScreen(
                                 }
                             }
                         }
-                    } else if (usePagedList) {
-                        val pFiles = pagedFiles!!
+                    } else if (usePagedList && pFiles != null) {
                         items(
                             count = pFiles.itemCount,
                             key = pFiles.itemKey { it.path },
@@ -1026,7 +1064,7 @@ fun BrowseScreen(
                 }
 
                 // Direct drag-to-select checkbox column overlay when in Selection Mode
-                if (state.isSelectionMode && visibleItems.isNotEmpty()) {
+                if (state.isSelectionMode && itemKeys.isNotEmpty()) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.CenterStart)

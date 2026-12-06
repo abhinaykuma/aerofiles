@@ -339,7 +339,8 @@ fun FileActionSheets(
                         onRefreshAll()
                         onDismiss()
                     },
-                    onStatusMessage = onStatusMessage
+                    onStatusMessage = onStatusMessage,
+                    initialPreset = activeSheet.preset
                 )
 
                 is ActiveSheet.DocsCompressor -> DocsCompressorSheetContent(
@@ -349,7 +350,44 @@ fun FileActionSheets(
                         onRefreshAll()
                         onDismiss()
                     },
-                    onStatusMessage = onStatusMessage
+                    onStatusMessage = onStatusMessage,
+                    initialLockUnlock = activeSheet.initialLockUnlock
+                )
+
+                is ActiveSheet.ImagesToPdf -> ImagesToPdfSheetContent(
+                    onDismiss = onDismiss,
+                    onCreated = { file ->
+                        onStatusMessage("Created ${file.name}")
+                        onRefreshAll()
+                        onDismiss()
+                    }
+                )
+
+                is ActiveSheet.HtmlToPdf -> HtmlToPdfSheetContent(
+                    onDismiss = onDismiss,
+                    onCreated = { file ->
+                        onStatusMessage("Created ${file.name}")
+                        onRefreshAll()
+                        onDismiss()
+                    }
+                )
+
+                is ActiveSheet.SplitPdf -> SplitPdfSheetContent(
+                    onDismiss = onDismiss,
+                    onCompleted = { files ->
+                        onStatusMessage("Split into ${files.size} PDF file(s)")
+                        onRefreshAll()
+                        onDismiss()
+                    }
+                )
+
+                is ActiveSheet.MergePdf -> MergePdfSheetContent(
+                    onDismiss = onDismiss,
+                    onCreated = { file ->
+                        onStatusMessage("Merged ${file.name}")
+                        onRefreshAll()
+                        onDismiss()
+                    }
                 )
 
                 is ActiveSheet.OcrResult -> OcrResultSheetContent(
@@ -845,8 +883,9 @@ private fun ApkInspectorSheetContent(
     var query by remember { mutableStateOf("") }
     var inspected by remember { mutableStateOf<InstalledAppInfo?>(null) }
 
-    if (inspected != null) {
-        val app = inspected!!
+    val inspectedApp = inspected
+    if (inspectedApp != null) {
+        val app = inspectedApp
         Text(app.appName, style = MaterialTheme.typography.titleLarge)
         Text("${app.packageName} • v${app.versionName} (${app.versionCode})", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(modifier = Modifier.height(10.dp))
@@ -895,8 +934,11 @@ private fun ApkInspectorSheetContent(
 private fun NetworkBrowserSheetContent(onDownloaded: (String) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val repo = remember { NetworkRepository(context) }
-    var saved by remember { mutableStateOf(repo.loadSavedConnections()) }
+    val repo = remember(context) { NetworkRepository(context) }
+    var saved by remember { mutableStateOf<List<NetworkConnectionConfig>>(emptyList()) }
+    LaunchedEffect(repo) {
+        saved = withContext(Dispatchers.IO) { repo.loadSavedConnections() }
+    }
     var protocol by remember { mutableStateOf(NetworkProtocol.SMB) }
     var name by remember { mutableStateOf("Studio NAS") }
     var host by remember { mutableStateOf("192.168.1.20") }
@@ -909,9 +951,10 @@ private fun NetworkBrowserSheetContent(onDownloaded: (String) -> Unit) {
     var currentSubPath by remember { mutableStateOf("") }
     var statusMsg by remember { mutableStateOf<String?>(null) }
 
+    val active = activeConfig
     Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("SMB / FTP / WebDAV Clients", style = MaterialTheme.typography.titleLarge)
-        if (activeConfig == null) {
+        if (active == null) {
             if (saved.isNotEmpty()) {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(saved, key = { it.id }) { cfg ->
@@ -921,7 +964,8 @@ private fun NetworkBrowserSheetContent(onDownloaded: (String) -> Unit) {
                                 activeConfig = cfg
                                 currentSubPath = ""
                                 scope.launch {
-                                    repo.listRemoteDirectory(cfg, repo.getPassword(cfg.id), "")
+                                    val pwd = withContext(Dispatchers.IO) { repo.getPassword(cfg.id) }
+                                    repo.listRemoteDirectory(cfg, pwd, "")
                                         .onSuccess { remoteEntries = it; statusMsg = null }
                                         .onFailure { statusMsg = "Connect failed: ${it.message}" }
                                 }
@@ -969,11 +1013,14 @@ private fun NetworkBrowserSheetContent(onDownloaded: (String) -> Unit) {
                         shareOrBasePath = sharePath.trim(),
                         username = username.trim()
                     )
-                    repo.saveConnection(cfg, password)
-                    saved = repo.loadSavedConnections()
                     activeConfig = cfg
                     currentSubPath = ""
                     scope.launch {
+                        val updatedSaved = withContext(Dispatchers.IO) {
+                            repo.saveConnection(cfg, password)
+                            repo.loadSavedConnections()
+                        }
+                        saved = updatedSaved
                         repo.listRemoteDirectory(cfg, password, "")
                             .onSuccess { remoteEntries = it; statusMsg = null }
                             .onFailure { statusMsg = "Connection error: ${it.message}" }
@@ -985,7 +1032,7 @@ private fun NetworkBrowserSheetContent(onDownloaded: (String) -> Unit) {
             )
             statusMsg?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
         } else {
-            val cfg = activeConfig!!
+            val cfg = active
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text("${cfg.name} / $currentSubPath", style = MaterialTheme.typography.titleSmall)
                 BouncyButton(onClick = { activeConfig = null; remoteEntries = emptyList() }, text = "Disconnect", containerColor = MaterialTheme.colorScheme.surfaceContainerHigh, contentColor = MaterialTheme.colorScheme.onSurface)
@@ -997,14 +1044,16 @@ private fun NetworkBrowserSheetContent(onDownloaded: (String) -> Unit) {
                     color = MaterialTheme.colorScheme.surfaceContainer,
                     modifier = Modifier.fillMaxWidth().bouncyClick {
                         scope.launch {
-                            val pwd = repo.getPassword(cfg.id)
+                            val pwd = withContext(Dispatchers.IO) { repo.getPassword(cfg.id) }
                             if (entry.isDirectory) {
                                 currentSubPath = entry.remotePath
                                 repo.listRemoteDirectory(cfg, pwd, entry.remotePath)
                                     .onSuccess { remoteEntries = it }
                                     .onFailure { statusMsg = it.message }
                             } else {
-                                val dl = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS)
+                                val dl = withContext(Dispatchers.IO) {
+                                    android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS)
+                                }
                                 repo.downloadRemoteFile(cfg, pwd, entry.remotePath, entry.name, dl)
                                     .onSuccess { onDownloaded("Downloaded ${it.name} to Downloads") }
                                     .onFailure { statusMsg = "Download failed: ${it.message}" }

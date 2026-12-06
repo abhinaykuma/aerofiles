@@ -47,6 +47,7 @@ import androidx.paging.compose.collectAsLazyPagingItems
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -80,6 +81,7 @@ import com.expressive.files.ui.motion.bouncyClick
 import com.expressive.files.ui.motion.predictiveBackGesture
 import com.expressive.files.ui.screens.AutomationScreen
 import com.expressive.files.ui.screens.BrowseScreen
+import com.expressive.files.ui.screens.DocsToolEntry
 import com.expressive.files.ui.screens.GlobalSearchOverlay
 import com.expressive.files.ui.screens.HomeScreen
 import com.expressive.files.ui.screens.SettingsScreen
@@ -103,7 +105,6 @@ fun FyloExpressiveApp(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val audioDetails by viewModel.audioTrackDetails.collectAsStateWithLifecycle()
     val transferQueueTasks by viewModel.transferQueueTasks.collectAsStateWithLifecycle()
-    val pagedDirectoryFiles = viewModel.pagedDirectoryItems.collectAsLazyPagingItems()
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
@@ -144,6 +145,22 @@ fun FyloExpressiveApp(
     ) { uris ->
         if (uris.isNotEmpty()) {
             viewModel.handleScannedDocumentResult(uris, null)
+        }
+    }
+
+    val editPdfPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.openPickedPdfForEditing(uri)
+        }
+    }
+
+    val printPdfPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.printPickedPdf(context as? Activity, uri)
         }
     }
 
@@ -457,48 +474,86 @@ fun FyloExpressiveApp(
                             onQuickClean = viewModel::runSelectedCleanup
                         )
 
-                        AppDestination.BROWSE -> BrowseScreen(
-                            state = state,
-                            pagedFiles = pagedDirectoryFiles,
-                            onRequestStoragePermission = requestStorageAccess,
-                            onRequestShizuku = viewModel::requestShizukuPermission,
-                            onSelectVolume = { vol -> viewModel.openVolume(vol, promptBiometricVault) },
-                            onSelectCategoryFilter = viewModel::setCategoryFilter,
-                            onSelectColorTagFilter = viewModel::setColorTagFilter,
-                            onSearchQueryChange = viewModel::updateSearchQuery,
-                            onTogglePdfContentSearch = viewModel::toggleSearchInsidePdf,
-                            onOpenSortSheet = { viewModel.openSheet(ActiveSheet.SortOptions) },
-                            onToggleGridView = viewModel::toggleGridView,
-                            onToggleDualPane = viewModel::toggleDualPane,
-                            onBreadcrumbClick = viewModel::navigateToBreadcrumb,
-                            onNavigateUp = { viewModel.navigateUp() },
-                            onOpenFileOrFolder = viewModel::openFileOrFolder,
-                            onOpenFileDetails = { viewModel.openSheet(ActiveSheet.FileDetails(it)) },
-                            onSelectionChange = viewModel::setSelectionPaths,
-                            onToggleFileSelection = viewModel::toggleFileSelection,
-                            onPasteClipboard = viewModel::pasteClipboard,
-                            onUnlockVault = promptBiometricVault,
-                            onChangeVaultLock = viewModel::openVaultLockEditor,
-                            onLockVault = viewModel::lockVault,
-                            onPlayAudioQueue = viewModel::playAudioQueue,
-                            onShuffleAudioQueue = viewModel::shuffleAudioQueue,
-                            onAddTab = viewModel::addBrowserTab,
-                            onSelectTab = viewModel::selectBrowserTab,
-                            onCloseTab = viewModel::closeBrowserTab,
-                            onRecoverFile = viewModel::restoreItem,
-                            onRecoverAllFromBin = {
-                                val paths = state.directoryItems.map { it.path }
-                                viewModel.restoreSelectedFromTrash(paths)
-                            },
-                            onDeleteAllFromBin = viewModel::shredAllFromTrash
-                        )
+                        AppDestination.BROWSE -> {
+                            val pagedDirectoryFiles = viewModel.pagedDirectoryItems.collectAsLazyPagingItems()
+                            BrowseScreen(
+                                state = state,
+                                pagedFiles = pagedDirectoryFiles,
+                                onRequestStoragePermission = requestStorageAccess,
+                                onRequestShizuku = viewModel::requestShizukuPermission,
+                                onSelectVolume = { vol -> viewModel.openVolume(vol, promptBiometricVault) },
+                                onSelectCategoryFilter = viewModel::setCategoryFilter,
+                                onSelectColorTagFilter = viewModel::setColorTagFilter,
+                                onSearchQueryChange = viewModel::updateSearchQuery,
+                                onTogglePdfContentSearch = viewModel::toggleSearchInsidePdf,
+                                onOpenSortSheet = { viewModel.openSheet(ActiveSheet.SortOptions) },
+                                onToggleGridView = viewModel::toggleGridView,
+                                onToggleDualPane = viewModel::toggleDualPane,
+                                onBreadcrumbClick = viewModel::navigateToBreadcrumb,
+                                onNavigateUp = { viewModel.navigateUp() },
+                                onOpenFileOrFolder = viewModel::openFileOrFolder,
+                                onOpenFileDetails = { viewModel.openSheet(ActiveSheet.FileDetails(it)) },
+                                onSelectionChange = viewModel::setSelectionPaths,
+                                onToggleFileSelection = viewModel::toggleFileSelection,
+                                onPasteClipboard = viewModel::pasteClipboard,
+                                onUnlockVault = promptBiometricVault,
+                                onChangeVaultLock = viewModel::openVaultLockEditor,
+                                onLockVault = viewModel::lockVault,
+                                onPlayAudioQueue = viewModel::playAudioQueue,
+                                onShuffleAudioQueue = viewModel::shuffleAudioQueue,
+                                onAddTab = viewModel::addBrowserTab,
+                                onSelectTab = viewModel::selectBrowserTab,
+                                onCloseTab = viewModel::closeBrowserTab,
+                                onRecoverFile = viewModel::restoreItem,
+                                onRecoverAllFromBin = {
+                                    val paths = state.directoryItems.map { it.path }
+                                    viewModel.restoreSelectedFromTrash(paths)
+                                },
+                                onDeleteAllFromBin = viewModel::shredAllFromTrash
+                            )
+                        }
 
                         AppDestination.TOOLS -> ToolsScreen(
                             state = state,
                             onLaunchDocumentScanner = launchDocumentScanner,
                             onOpenImageTool = { mode -> viewModel.openSheet(ActiveSheet.ImageStudioTool(mode)) },
-                            onOpenDocsConverter = { viewModel.openSheet(ActiveSheet.DocsConverter) },
-                            onOpenDocsCompressor = { mode -> viewModel.openSheet(ActiveSheet.DocsCompressor(mode)) },
+                            onOpenDocsTool = { entry ->
+                                when (entry) {
+                                    DocsToolEntry.IMAGE_TO_PDF -> viewModel.openSheet(ActiveSheet.ImagesToPdf)
+                                    DocsToolEntry.WORD_TO_PDF,
+                                    DocsToolEntry.EXCEL_TO_PDF,
+                                    DocsToolEntry.PPT_TO_PDF,
+                                    DocsToolEntry.TXT_TO_PDF,
+                                    DocsToolEntry.PDF_TO_WORD,
+                                    DocsToolEntry.PDF_TO_EXCEL,
+                                    DocsToolEntry.PDF_TO_PPT -> viewModel.openSheet(ActiveSheet.DocsConverter(entry))
+                                    DocsToolEntry.HTML_TO_PDF -> viewModel.openSheet(ActiveSheet.HtmlToPdf)
+                                    DocsToolEntry.LOCK_PDF -> viewModel.openSheet(
+                                        ActiveSheet.DocsCompressor(
+                                            mode = DocsCompressorMode.PDF_PASSWORD,
+                                            initialLockUnlock = true
+                                        )
+                                    )
+                                    DocsToolEntry.UNLOCK_PDF -> viewModel.openSheet(
+                                        ActiveSheet.DocsCompressor(
+                                            mode = DocsCompressorMode.PDF_PASSWORD,
+                                            initialLockUnlock = false
+                                        )
+                                    )
+                                    DocsToolEntry.EDIT_PDF -> editPdfPicker.launch(arrayOf("application/pdf"))
+                                    DocsToolEntry.SPLIT_PDF -> viewModel.openSheet(ActiveSheet.SplitPdf)
+                                    DocsToolEntry.MERGE_PDF -> viewModel.openSheet(ActiveSheet.MergePdf)
+                                    DocsToolEntry.PRINT_PDF -> printPdfPicker.launch(arrayOf("application/pdf"))
+                                }
+                            },
+                            onOpenCompressDocs = {
+                                viewModel.openSheet(
+                                    ActiveSheet.DocsCompressor(
+                                        mode = DocsCompressorMode.COMPRESS_SIZE,
+                                        initialLockUnlock = null
+                                    )
+                                )
+                            },
                             onOpenApkInspector = viewModel::openApkInspector,
                             onOpenAutomation = viewModel::openAutomationOverlay,
                             onOpenVault = {
@@ -691,6 +746,11 @@ fun FyloExpressiveApp(
                 )
             }
 
+        val imageSource = state.categoryStates[FileCategory.IMAGES]?.items ?: state.recentFiles
+        val recentImages = remember(imageSource) {
+            imageSource.filter { it.category == FileCategory.IMAGES }
+        }
+
         FileActionSheets(
             activeSheet = state.activeSheet,
             currentSortOrder = state.sortOrder,
@@ -698,8 +758,7 @@ fun FyloExpressiveApp(
             duplicateGroups = state.duplicateGroups,
             burstGroups = state.burstGroups,
             installedApps = state.installedApps,
-            recentImages = (state.categoryStates[FileCategory.IMAGES]?.items ?: state.recentFiles)
-                .filter { it.category == FileCategory.IMAGES },
+            recentImages = recentImages,
             wifiServerRunning = state.wifiServerRunning,
             wifiServerUrl = state.wifiServerUrl,
             updateState = state.updateState,

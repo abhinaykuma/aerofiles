@@ -20,25 +20,30 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Android
+import androidx.compose.material.icons.rounded.Article
 import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.CallMerge
+import androidx.compose.material.icons.rounded.CallSplit
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Compress
+import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.DocumentScanner
+import androidx.compose.material.icons.rounded.EditNote
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.LocalCafe
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Policy
+import androidx.compose.material.icons.rounded.Print
 import androidx.compose.material.icons.rounded.Security
-import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.Slideshow
+import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -48,7 +53,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.expressive.files.data.DocsCompressorMode
 import com.expressive.files.data.FileManagerUiState
 import com.expressive.files.data.ImageEditMode
 import com.expressive.files.ui.components.BouncyButton
@@ -56,11 +60,43 @@ import com.expressive.files.ui.components.BouncyIconButton
 import com.expressive.files.ui.motion.bouncyClick
 import com.expressive.files.ui.theme.LocalExpressiveCornerRadius
 
+enum class DocsToolCategory(val title: String) {
+    CONVERT_TO_PDF("Convert to PDF"),
+    CONVERT_FROM_PDF("Convert from PDF"),
+    SECURITY_AND_ORGANIZE("Security & organize")
+}
+
+enum class DocsToolEntry(
+    val label: String,
+    val category: DocsToolCategory,
+    val icon: ImageVector
+) {
+    IMAGE_TO_PDF("Image to PDF", DocsToolCategory.CONVERT_TO_PDF, Icons.Rounded.Image),
+    WORD_TO_PDF("Word to PDF", DocsToolCategory.CONVERT_TO_PDF, Icons.Rounded.Description),
+    EXCEL_TO_PDF("Excel to PDF", DocsToolCategory.CONVERT_TO_PDF, Icons.Rounded.TableChart),
+    PPT_TO_PDF("PPT to PDF", DocsToolCategory.CONVERT_TO_PDF, Icons.Rounded.Slideshow),
+    TXT_TO_PDF("TXT to PDF", DocsToolCategory.CONVERT_TO_PDF, Icons.Rounded.Article),
+    HTML_TO_PDF("HTML to PDF", DocsToolCategory.CONVERT_TO_PDF, Icons.Rounded.Code),
+
+    PDF_TO_WORD("PDF to Word", DocsToolCategory.CONVERT_FROM_PDF, Icons.Rounded.Description),
+    PDF_TO_EXCEL("PDF to Excel", DocsToolCategory.CONVERT_FROM_PDF, Icons.Rounded.TableChart),
+    PDF_TO_PPT("PDF to PPT", DocsToolCategory.CONVERT_FROM_PDF, Icons.Rounded.Slideshow),
+
+    LOCK_PDF("Lock PDF", DocsToolCategory.SECURITY_AND_ORGANIZE, Icons.Rounded.Lock),
+    UNLOCK_PDF("Unlock PDF", DocsToolCategory.SECURITY_AND_ORGANIZE, Icons.Rounded.LockOpen),
+    EDIT_PDF("Edit PDF", DocsToolCategory.SECURITY_AND_ORGANIZE, Icons.Rounded.EditNote),
+    SPLIT_PDF("Split PDF", DocsToolCategory.SECURITY_AND_ORGANIZE, Icons.Rounded.CallSplit),
+    MERGE_PDF("Merge PDF", DocsToolCategory.SECURITY_AND_ORGANIZE, Icons.Rounded.CallMerge),
+    PRINT_PDF("Print PDF", DocsToolCategory.SECURITY_AND_ORGANIZE, Icons.Rounded.Print)
+}
+
 /**
  * Categorized Tools Screen:
- * - Capture & Scan (ML Kit Document Scanner)
+ * - Convert to PDF (Image, Word, Excel, PPT, TXT, HTML -> PDF)
+ * - Convert from PDF (PDF -> Word, Excel, PPT)
+ * - Security & organize (Lock, Unlock, Edit, Split, Merge, Print PDF)
  * - Image Edit Studio (Target KB Compressor, Pixel Compressor, Dimension Resizer)
- * - File Utilities & Cleaners (APK Inspector, Exact Duplicates, Burst Cleaner, System Clutter)
+ * - Utilities (APK Inspector, Automation Hub, Compress Docs)
  * - Security & Vault (Private AES-256 Vault + Lock Settings)
  * - Privacy Policy & Support Footer (On-Device Privacy Policy + Buy Me a Coffee + Signature)
  */
@@ -69,8 +105,8 @@ fun ToolsScreen(
     state: FileManagerUiState,
     onLaunchDocumentScanner: () -> Unit,
     onOpenImageTool: (ImageEditMode) -> Unit,
-    onOpenDocsConverter: () -> Unit,
-    onOpenDocsCompressor: (DocsCompressorMode) -> Unit,
+    onOpenDocsTool: (DocsToolEntry) -> Unit,
+    onOpenCompressDocs: () -> Unit,
     onOpenApkInspector: () -> Unit,
     onOpenAutomation: () -> Unit = {},
     onOpenVault: () -> Unit,
@@ -112,7 +148,28 @@ fun ToolsScreen(
             }
         }
 
-        // Category 1: Image Edit Studio
+        // Category 1: PDF & Docs Studio (3 categorized 3-column grids)
+        DocsToolCategory.entries.forEach { category ->
+            val entries = DocsToolEntry.entries.filter { it.category == category }
+            item(key = "cat_${category.name}", contentType = "cat_header") {
+                Text(
+                    text = category.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(start = 4.dp, top = 6.dp)
+                )
+            }
+
+            item(key = "grid_${category.name}", contentType = "docs_grid") {
+                DocsToolSectionGrid(
+                    entries = entries,
+                    onClick = onOpenDocsTool
+                )
+            }
+        }
+
+        // Category 2: Image Edit Studio
         item(key = "cat_image_edit", contentType = "cat_header") {
             ToolsCategoryLabel("Image Edit Studio")
         }
@@ -129,69 +186,41 @@ fun ToolsScreen(
             )
         }
 
-        // Category 2: Docs (Converter, Compressor, PDF Password)
-        item(key = "cat_docs", contentType = "cat_header") {
-            ToolsCategoryLabel("Docs")
-        }
-
-        item(key = "docs_tools_grid", contentType = "grid") {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                ToolTile(
-                    title = "Docs Converter",
-                    subtitle = "PDF ↔ Word, PPT, Excel & TXT",
-                    icon = Icons.Rounded.SwapHoriz,
-                    active = false,
-                    corner = corner,
-                    onClick = onOpenDocsConverter,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    ToolTile(
-                        title = "Compress Docs",
-                        subtitle = "PDF, Excel & PPT to KB",
-                        icon = Icons.Rounded.Compress,
-                        active = false,
-                        corner = corner,
-                        onClick = { onOpenDocsCompressor(DocsCompressorMode.COMPRESS_SIZE) },
-                        modifier = Modifier.weight(1f)
-                    )
-                    ToolTile(
-                        title = "PDF Password",
-                        subtitle = "Lock or remove password",
-                        icon = Icons.Rounded.Lock,
-                        active = false,
-                        corner = corner,
-                        onClick = { onOpenDocsCompressor(DocsCompressorMode.PDF_PASSWORD) },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
-        }
-
         // Category 3: Utilities & Automation
         item(key = "cat_utilities", contentType = "cat_header") {
             ToolsCategoryLabel("Utilities")
         }
 
         item(key = "apk_automation_row", contentType = "grid") {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    ToolTile(
+                        title = "APK Inspector",
+                        subtitle = "Export & signatures",
+                        icon = Icons.Rounded.Android,
+                        active = false,
+                        corner = corner,
+                        onClick = onOpenApkInspector,
+                        modifier = Modifier.weight(1f)
+                    )
+                    ToolTile(
+                        title = "Automation Hub",
+                        subtitle = "Smart rules, Drive & WhatsApp",
+                        icon = Icons.Rounded.AutoFixHigh,
+                        active = false,
+                        corner = corner,
+                        onClick = onOpenAutomation,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
                 ToolTile(
-                    title = "APK Inspector",
-                    subtitle = "Export & signatures",
-                    icon = Icons.Rounded.Android,
+                    title = "Compress Docs",
+                    subtitle = "Shrink PDF, Excel & PPT to target KB size",
+                    icon = Icons.Rounded.Compress,
                     active = false,
                     corner = corner,
-                    onClick = onOpenApkInspector,
-                    modifier = Modifier.weight(1f)
-                )
-                ToolTile(
-                    title = "Automation Hub",
-                    subtitle = "Smart rules, Drive & WhatsApp",
-                    icon = Icons.Rounded.AutoFixHigh,
-                    active = false,
-                    corner = corner,
-                    onClick = onOpenAutomation,
-                    modifier = Modifier.weight(1f)
+                    onClick = onOpenCompressDocs,
+                    modifier = Modifier.fillMaxWidth()
                 )
             }
         }
@@ -366,6 +395,94 @@ fun ToolsScreen(
                     modifier = Modifier.fillMaxWidth()
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun DocsToolSectionGrid(
+    entries: List<DocsToolEntry>,
+    onClick: (DocsToolEntry) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        entries.chunked(3).forEach { rowEntries ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                rowEntries.forEach { entry ->
+                    DocsGridTile(
+                        entry = entry,
+                        onClick = { onClick(entry) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                repeat(3 - rowEntries.size) {
+                    Spacer(modifier = Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DocsGridTile(
+    entry: DocsToolEntry,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isHighlighted = entry == DocsToolEntry.IMAGE_TO_PDF
+    val badgeBg = if (isHighlighted) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+    }
+    val iconTint = when {
+        isHighlighted -> MaterialTheme.colorScheme.onPrimary
+        entry.category == DocsToolCategory.CONVERT_FROM_PDF -> MaterialTheme.colorScheme.secondary
+        else -> MaterialTheme.colorScheme.primary
+    }
+    val tileShape = RoundedCornerShape(18.dp)
+
+    Surface(
+        shape = tileShape,
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+        modifier = modifier
+            .clip(tileShape)
+            .bouncyClick(pressedScale = 0.94f, onClick = onClick)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(46.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(badgeBg),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = entry.icon,
+                    contentDescription = entry.label,
+                    tint = iconTint,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = entry.label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

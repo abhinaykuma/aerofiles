@@ -2,14 +2,22 @@ package com.expressive.files.ui.components
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -18,18 +26,22 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Compress
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -39,6 +51,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
@@ -58,29 +71,177 @@ import com.expressive.files.data.FileItem
 import com.expressive.files.data.FileOpener
 import com.expressive.files.data.StorageVolumeKind
 import com.expressive.files.data.formatFileSize
+import com.expressive.files.ui.motion.bouncyContentSize
+import com.expressive.files.ui.screens.DocsToolEntry
+import com.expressive.files.ui.theme.ExpressiveRadius
 import kotlinx.coroutines.launch
+
+private data class ConverterPresetConfig(
+    val title: String,
+    val subtitle: String,
+    val pickLabel: String,
+    val mimeFilters: Array<String>,
+    val defaultTarget: DocFormat,
+    val availableTargets: List<DocFormat>
+)
+
+private fun resolveConverterPreset(preset: DocsToolEntry?): ConverterPresetConfig = when (preset) {
+    DocsToolEntry.WORD_TO_PDF -> ConverterPresetConfig(
+        title = "Word to PDF",
+        subtitle = "Convert .doc or .docx documents to PDF on your device.",
+        pickLabel = "Pick Word Document (.doc / .docx)",
+        mimeFilters = arrayOf(
+            "application/msword",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        ),
+        defaultTarget = DocFormat.PDF,
+        availableTargets = listOf(DocFormat.PDF)
+    )
+    DocsToolEntry.EXCEL_TO_PDF -> ConverterPresetConfig(
+        title = "Excel to PDF",
+        subtitle = "Convert .xls, .xlsx or .csv spreadsheets to PDF on your device.",
+        pickLabel = "Pick Excel / CSV File",
+        mimeFilters = arrayOf(
+            "application/vnd.ms-excel",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "text/csv",
+            "text/comma-separated-values"
+        ),
+        defaultTarget = DocFormat.PDF,
+        availableTargets = listOf(DocFormat.PDF)
+    )
+    DocsToolEntry.PPT_TO_PDF -> ConverterPresetConfig(
+        title = "PPT to PDF",
+        subtitle = "Convert .ppt or .pptx presentations to PDF on your device.",
+        pickLabel = "Pick PowerPoint File (.ppt / .pptx)",
+        mimeFilters = arrayOf(
+            "application/vnd.ms-powerpoint",
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+        ),
+        defaultTarget = DocFormat.PDF,
+        availableTargets = listOf(DocFormat.PDF)
+    )
+    DocsToolEntry.TXT_TO_PDF -> ConverterPresetConfig(
+        title = "TXT to PDF",
+        subtitle = "Convert plain text (.txt) files to formatted PDF on your device.",
+        pickLabel = "Pick Text File (.txt)",
+        mimeFilters = arrayOf("text/plain"),
+        defaultTarget = DocFormat.PDF,
+        availableTargets = listOf(DocFormat.PDF)
+    )
+    DocsToolEntry.PDF_TO_WORD -> ConverterPresetConfig(
+        title = "PDF to Word",
+        subtitle = "Extract PDF content into an editable Word (.docx) document.",
+        pickLabel = "Pick PDF File (.pdf)",
+        mimeFilters = arrayOf("application/pdf"),
+        defaultTarget = DocFormat.DOCX,
+        availableTargets = listOf(DocFormat.DOCX, DocFormat.XLSX, DocFormat.PPTX, DocFormat.TXT)
+    )
+    DocsToolEntry.PDF_TO_EXCEL -> ConverterPresetConfig(
+        title = "PDF to Excel",
+        subtitle = "Extract structured PDF tables into an Excel (.xlsx) workbook.",
+        pickLabel = "Pick PDF File (.pdf)",
+        mimeFilters = arrayOf("application/pdf"),
+        defaultTarget = DocFormat.XLSX,
+        availableTargets = listOf(DocFormat.DOCX, DocFormat.XLSX, DocFormat.PPTX, DocFormat.TXT)
+    )
+    DocsToolEntry.PDF_TO_PPT -> ConverterPresetConfig(
+        title = "PDF to PPT",
+        subtitle = "Convert PDF pages into PowerPoint (.pptx) presentation slides.",
+        pickLabel = "Pick PDF File (.pdf)",
+        mimeFilters = arrayOf("application/pdf"),
+        defaultTarget = DocFormat.PPTX,
+        availableTargets = listOf(DocFormat.DOCX, DocFormat.XLSX, DocFormat.PPTX, DocFormat.TXT)
+    )
+    else -> ConverterPresetConfig(
+        title = "Docs Converter",
+        subtitle = "Convert PDF ↔ Word, PPT, Excel & TXT completely on your device.",
+        pickLabel = "Pick PDF / Word / PPT / Excel / TXT",
+        mimeFilters = arrayOf(
+            "application/pdf",
+            "application/msword",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "application/vnd.ms-powerpoint",
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            "application/vnd.ms-excel",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "text/*"
+        ),
+        defaultTarget = DocFormat.DOCX,
+        availableTargets = DocFormat.entries
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DocsConverterSheet(
+    onDismiss: () -> Unit,
+    onDone: (String) -> Unit,
+    onStatusMessage: (String) -> Unit,
+    initialPreset: DocsToolEntry? = null
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        shape = RoundedCornerShape(
+            topStart = ExpressiveRadius.Sheet,
+            topEnd = ExpressiveRadius.Sheet
+        ),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        tonalElevation = 0.dp,
+        dragHandle = {
+            Box(
+                modifier = Modifier
+                    .padding(vertical = 12.dp)
+                    .width(42.dp)
+                    .height(5.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.outlineVariant)
+            )
+        }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp)
+                .bouncyContentSize()
+        ) {
+            DocsConverterSheetContent(
+                onDone = onDone,
+                onStatusMessage = onStatusMessage,
+                initialPreset = initialPreset
+            )
+        }
+    }
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DocsConverterSheetContent(
     onDone: (String) -> Unit,
-    onStatusMessage: (String) -> Unit
+    onStatusMessage: (String) -> Unit,
+    initialPreset: DocsToolEntry? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val presetConfig = remember(initialPreset) { resolveConverterPreset(initialPreset) }
 
-    var selectedSource by remember { mutableStateOf<String?>(null) }
-    var sourceInfo by remember { mutableStateOf<DocSourceInfo?>(null) }
-    var targetFormat by remember { mutableStateOf(DocFormat.DOCX) }
+    var selectedSource by remember(initialPreset) { mutableStateOf<String?>(null) }
+    var sourceInfo by remember(initialPreset) { mutableStateOf<DocSourceInfo?>(null) }
+    var targetFormat by remember(initialPreset) { mutableStateOf(presetConfig.defaultTarget) }
     var isProcessing by remember { mutableStateOf(false) }
-    var resultInfo by remember { mutableStateOf<DocProcessResult?>(null) }
-    var errorMsg by remember { mutableStateOf<String?>(null) }
+    var resultInfo by remember(initialPreset) { mutableStateOf<DocProcessResult?>(null) }
+    var errorMsg by remember(initialPreset) { mutableStateOf<String?>(null) }
 
     val docPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
             selectedSource = uri.toString()
+            sourceInfo = null
             resultInfo = null
             errorMsg = null
         }
@@ -88,12 +249,16 @@ fun DocsConverterSheetContent(
 
     LaunchedEffect(selectedSource) {
         val src = selectedSource ?: return@LaunchedEffect
-        DocsProcessor.inspectDocSource(context, src).onSuccess { info ->
-            sourceInfo = info
-            if (info.ext.equals(targetFormat.ext, ignoreCase = true)) {
-                targetFormat = if (info.ext == "pdf") DocFormat.DOCX else DocFormat.PDF
+        DocsProcessor.inspectDocSource(context, src)
+            .onSuccess { info ->
+                sourceInfo = info
+                if (initialPreset == null && info.ext.equals(targetFormat.ext, ignoreCase = true)) {
+                    targetFormat = if (info.ext == "pdf") DocFormat.DOCX else DocFormat.PDF
+                }
             }
-        }
+            .onFailure { err ->
+                errorMsg = err.message ?: "Unable to inspect selected document"
+            }
     }
 
     Column(
@@ -102,9 +267,9 @@ fun DocsConverterSheetContent(
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("Docs Converter", style = MaterialTheme.typography.titleLarge)
+        Text(presetConfig.title, style = MaterialTheme.typography.titleLarge)
         Text(
-            text = "Convert PDF ↔ Word, PPT, Excel & TXT completely on your device.",
+            text = presetConfig.subtitle,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -117,22 +282,9 @@ fun DocsConverterSheetContent(
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("1. Source Document", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                 BouncyButton(
-                    onClick = {
-                        docPicker.launch(
-                            arrayOf(
-                                "application/pdf",
-                                "application/msword",
-                                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                                "application/vnd.ms-powerpoint",
-                                "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-                                "application/vnd.ms-excel",
-                                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                                "text/*"
-                            )
-                        )
-                    },
+                    onClick = { docPicker.launch(presetConfig.mimeFilters) },
                     leadingIcon = Icons.Rounded.Description,
-                    text = if (selectedSource == null) "Pick PDF / Word / PPT / Excel / TXT" else "Choose Different File",
+                    text = if (selectedSource == null) presetConfig.pickLabel else "Choose Different File",
                     containerColor = MaterialTheme.colorScheme.secondaryContainer,
                     contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                     modifier = Modifier.fillMaxWidth()
@@ -154,7 +306,7 @@ fun DocsConverterSheetContent(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    DocFormat.entries.forEach { fmt ->
+                    presetConfig.availableTargets.forEach { fmt ->
                         BouncyFilterChip(
                             selected = targetFormat == fmt,
                             onClick = { targetFormat = fmt },
@@ -166,7 +318,7 @@ fun DocsConverterSheetContent(
         }
 
         errorMsg?.let { msg ->
-            Text(text = msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            DocErrorBanner(msg)
         }
 
         BouncyButton(
@@ -176,7 +328,10 @@ fun DocsConverterSheetContent(
                 errorMsg = null
                 scope.launch {
                     DocsProcessor.convertDocument(context, src, targetFormat)
-                        .onSuccess { res -> resultInfo = res }
+                        .onSuccess { res ->
+                            resultInfo = res
+                            onStatusMessage("Saved ${res.outputFile.name}")
+                        }
                         .onFailure { err ->
                             val m = err.message ?: "Conversion failed"
                             errorMsg = m
@@ -201,29 +356,85 @@ fun DocsConverterSheetContent(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DocsCompressorSheet(
+    initialMode: DocsCompressorMode = DocsCompressorMode.COMPRESS_SIZE,
+    onDismiss: () -> Unit,
+    onDone: (String) -> Unit,
+    onStatusMessage: (String) -> Unit,
+    initialLockUnlock: Boolean? = null
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        shape = RoundedCornerShape(
+            topStart = ExpressiveRadius.Sheet,
+            topEnd = ExpressiveRadius.Sheet
+        ),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        tonalElevation = 0.dp,
+        dragHandle = {
+            Box(
+                modifier = Modifier
+                    .padding(vertical = 12.dp)
+                    .width(42.dp)
+                    .height(5.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.outlineVariant)
+            )
+        }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp)
+                .bouncyContentSize()
+        ) {
+            DocsCompressorSheetContent(
+                initialMode = initialMode,
+                onDone = onDone,
+                onStatusMessage = onStatusMessage,
+                initialLockUnlock = initialLockUnlock
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DocsCompressorSheetContent(
-    initialMode: DocsCompressorMode,
+    initialMode: DocsCompressorMode = DocsCompressorMode.COMPRESS_SIZE,
     onDone: (String) -> Unit,
-    onStatusMessage: (String) -> Unit
+    onStatusMessage: (String) -> Unit,
+    initialLockUnlock: Boolean? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var activeMode by remember(initialMode) { mutableStateOf(initialMode) }
-    var selectedSource by remember { mutableStateOf<String?>(null) }
-    var sourceInfo by remember { mutableStateOf<DocSourceInfo?>(null) }
+    val isDirectLockOrUnlock = initialLockUnlock != null
+    var activeMode by remember(initialMode, initialLockUnlock) {
+        mutableStateOf(
+            if (isDirectLockOrUnlock) DocsCompressorMode.PDF_PASSWORD else initialMode
+        )
+    }
+    var selectedSource by remember(initialMode, initialLockUnlock) { mutableStateOf<String?>(null) }
+    var sourceInfo by remember(initialMode, initialLockUnlock) { mutableStateOf<DocSourceInfo?>(null) }
     var isProcessing by remember { mutableStateOf(false) }
-    var resultInfo by remember { mutableStateOf<DocProcessResult?>(null) }
-    var errorMsg by remember { mutableStateOf<String?>(null) }
+    var resultInfo by remember(initialMode, initialLockUnlock) { mutableStateOf<DocProcessResult?>(null) }
+    var errorMsg by remember(initialMode, initialLockUnlock) { mutableStateOf<String?>(null) }
 
     // Compress Target KB state
     var targetKbText by remember { mutableStateOf("250") }
 
-    // PDF Password Lock / Unlock state
-    var unlockMode by remember { mutableStateOf(false) }
-    var pdfPassword by remember { mutableStateOf("") }
+    // PDF Password Lock / Unlock state: true -> Lock PDF (unlockMode = false), false -> Unlock PDF (unlockMode = true)
+    var unlockMode by remember(initialLockUnlock) {
+        mutableStateOf(initialLockUnlock == false)
+    }
+    var pdfPassword by remember(initialLockUnlock) { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
 
     val docPicker = rememberLauncherForActivityResult(
@@ -231,6 +442,7 @@ fun DocsCompressorSheetContent(
     ) { uri ->
         if (uri != null) {
             selectedSource = uri.toString()
+            sourceInfo = null
             resultInfo = null
             errorMsg = null
         }
@@ -238,9 +450,24 @@ fun DocsCompressorSheetContent(
 
     LaunchedEffect(selectedSource) {
         val src = selectedSource ?: return@LaunchedEffect
-        DocsProcessor.inspectDocSource(context, src).onSuccess { info ->
-            sourceInfo = info
-        }
+        DocsProcessor.inspectDocSource(context, src)
+            .onSuccess { info ->
+                sourceInfo = info
+            }
+            .onFailure { err ->
+                errorMsg = err.message ?: "Unable to inspect selected document"
+            }
+    }
+
+    val headerTitle = when (initialLockUnlock) {
+        true -> "Lock PDF"
+        false -> "Unlock PDF"
+        null -> activeMode.title
+    }
+    val headerSubtitle = when (initialLockUnlock) {
+        true -> "Protect a PDF with 128-bit password encryption on your device."
+        false -> "Verify the current password and remove PDF encryption."
+        null -> activeMode.subtitle
     }
 
     Column(
@@ -249,25 +476,27 @@ fun DocsCompressorSheetContent(
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text(text = activeMode.title, style = MaterialTheme.typography.titleLarge)
+        Text(text = headerTitle, style = MaterialTheme.typography.titleLarge)
         Text(
-            text = activeMode.subtitle,
+            text = headerSubtitle,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            DocsCompressorMode.entries.forEach { mode ->
-                BouncyFilterChip(
-                    selected = activeMode == mode,
-                    onClick = {
-                        activeMode = mode
-                        resultInfo = null
-                        errorMsg = null
-                    },
-                    label = mode.title,
-                    leadingIcon = if (mode == DocsCompressorMode.COMPRESS_SIZE) Icons.Rounded.Compress else Icons.Rounded.Lock
-                )
+        if (!isDirectLockOrUnlock) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                DocsCompressorMode.entries.forEach { mode ->
+                    BouncyFilterChip(
+                        selected = activeMode == mode,
+                        onClick = {
+                            activeMode = mode
+                            resultInfo = null
+                            errorMsg = null
+                        },
+                        label = mode.title,
+                        leadingIcon = if (mode == DocsCompressorMode.COMPRESS_SIZE) Icons.Rounded.Compress else Icons.Rounded.Lock
+                    )
+                }
             }
         }
 
@@ -351,7 +580,7 @@ fun DocsCompressorSheetContent(
                 }
 
                 errorMsg?.let { msg ->
-                    Text(text = msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    DocErrorBanner(msg)
                 }
 
                 BouncyButton(
@@ -362,7 +591,10 @@ fun DocsCompressorSheetContent(
                         errorMsg = null
                         scope.launch {
                             DocsProcessor.compressDocumentToTargetKb(context, src, kb)
-                                .onSuccess { res -> resultInfo = res }
+                                .onSuccess { res ->
+                                    resultInfo = res
+                                    onStatusMessage("Saved ${res.outputFile.name}")
+                                }
                                 .onFailure { err ->
                                     val m = err.message ?: "Compression failed"
                                     errorMsg = m
@@ -385,28 +617,38 @@ fun DocsCompressorSheetContent(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("2. Password Action", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            BouncyFilterChip(
-                                selected = !unlockMode,
-                                onClick = {
-                                    unlockMode = false
-                                    errorMsg = null
-                                    resultInfo = null
-                                },
-                                label = "Add Password",
-                                leadingIcon = Icons.Rounded.Lock
-                            )
-                            BouncyFilterChip(
-                                selected = unlockMode,
-                                onClick = {
-                                    unlockMode = true
-                                    errorMsg = null
-                                    resultInfo = null
-                                },
-                                label = "Remove Password",
-                                leadingIcon = Icons.Rounded.LockOpen
-                            )
+                        Text(
+                            text = if (isDirectLockOrUnlock) {
+                                if (unlockMode) "2. Current Password" else "2. New Password"
+                            } else {
+                                "2. Password Action"
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        if (!isDirectLockOrUnlock) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                BouncyFilterChip(
+                                    selected = !unlockMode,
+                                    onClick = {
+                                        unlockMode = false
+                                        errorMsg = null
+                                        resultInfo = null
+                                    },
+                                    label = "Add Password",
+                                    leadingIcon = Icons.Rounded.Lock
+                                )
+                                BouncyFilterChip(
+                                    selected = unlockMode,
+                                    onClick = {
+                                        unlockMode = true
+                                        errorMsg = null
+                                        resultInfo = null
+                                    },
+                                    label = "Remove Password",
+                                    leadingIcon = Icons.Rounded.LockOpen
+                                )
+                            }
                         }
                         OutlinedTextField(
                             value = pdfPassword,
@@ -434,7 +676,7 @@ fun DocsCompressorSheetContent(
                 }
 
                 errorMsg?.let { msg ->
-                    Text(text = msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    DocErrorBanner(msg)
                 }
 
                 BouncyButton(
@@ -448,7 +690,10 @@ fun DocsCompressorSheetContent(
                             } else {
                                 DocsProcessor.protectPdfWithPassword(context, src, pdfPassword)
                             }
-                            res.onSuccess { out -> resultInfo = out }
+                            res.onSuccess { out ->
+                                resultInfo = out
+                                onStatusMessage("Saved ${out.outputFile.name}")
+                            }
                                 .onFailure { err ->
                                     val m = err.message ?: "PDF password action failed"
                                     errorMsg = m
@@ -474,6 +719,33 @@ fun DocsCompressorSheetContent(
                 res = res,
                 onShare = { shareDocResult(context, res, onStatusMessage) },
                 onDone = { onDone("Saved ${res.outputFile.name}") }
+            )
+        }
+    }
+}
+
+@Composable
+private fun DocErrorBanner(message: String) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.errorContainer,
+        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.ErrorOutline,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+            )
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.weight(1f)
             )
         }
     }

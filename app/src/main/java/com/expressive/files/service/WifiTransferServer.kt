@@ -32,10 +32,35 @@ class WifiTransferServer(
     }
 
     private fun safeResolve(relative: String): File {
-        val clean = URLDecoder.decode(relative, "UTF-8").trimStart('/')
-        val candidate = if (clean.isEmpty()) rootDir else File(rootDir, clean)
-        val canonicalRoot = rootDir.canonicalPath
-        return if (candidate.canonicalPath.startsWith(canonicalRoot)) candidate else rootDir
+        return runCatching {
+            val clean = URLDecoder.decode(relative, "UTF-8").trimStart('/', '\\')
+            val candidate = if (clean.isEmpty()) rootDir else File(rootDir, clean)
+            val canonicalRoot = rootDir.canonicalPath
+            val rootPrefix = if (canonicalRoot.endsWith(File.separator)) {
+                canonicalRoot
+            } else {
+                "$canonicalRoot${File.separator}"
+            }
+            val candidateCanonical = candidate.canonicalPath
+            if (candidateCanonical == canonicalRoot || candidateCanonical.startsWith(rootPrefix)) {
+                candidate
+            } else {
+                rootDir
+            }
+        }.getOrDefault(rootDir)
+    }
+
+    private fun isInsideRoot(target: File): Boolean {
+        return runCatching {
+            val canonicalRoot = rootDir.canonicalPath
+            val rootPrefix = if (canonicalRoot.endsWith(File.separator)) {
+                canonicalRoot
+            } else {
+                "$canonicalRoot${File.separator}"
+            }
+            val candidateCanonical = target.canonicalPath
+            candidateCanonical == canonicalRoot || candidateCanonical.startsWith(rootPrefix)
+        }.getOrDefault(false)
     }
 
     private fun handleBrowse(session: IHTTPSession): Response {
@@ -107,21 +132,33 @@ class WifiTransferServer(
             return newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "File not found")
         }
         val mime = FileOpener.resolveMimeType(file.name)
-        val res = newFixedLengthResponse(Response.Status.OK, mime, FileInputStream(file), file.length())
-        res.addHeader("Content-Disposition", "attachment; filename=\"${file.name}\"")
-        return res
+        return try {
+            val res = newFixedLengthResponse(Response.Status.OK, mime, FileInputStream(file), file.length())
+            val safeHeaderName = file.name.replace("\"", "_").replace("\r", "").replace("\n", "")
+            res.addHeader("Content-Disposition", "attachment; filename=\"$safeHeaderName\"")
+            res
+        } catch (e: Exception) {
+            newFixedLengthResponse(Response.Status.INTERNAL_ERROR, MIME_PLAINTEXT, "Download failed: ${e.message}")
+        }
     }
 
     private fun handleUpload(session: IHTTPSession): Response {
         val rel = session.parms["path"] ?: ""
         val targetDir = safeResolve(rel)
+        if (!targetDir.exists() || !targetDir.isDirectory) {
+            return newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "Target directory not found")
+        }
         val files = HashMap<String, String>()
         return try {
             session.parseBody(files)
             val tmpPath = files["file"]
-            val origName = session.parms["file"] ?: "uploaded_file"
+            val rawName = session.parms["file"] ?: "uploaded_file"
+            val safeName = File(rawName).name.takeIf { it.isNotBlank() && it != "." && it != ".." } ?: "uploaded_file"
             if (tmpPath != null) {
-                val dest = File(targetDir, File(origName).name)
+                val dest = File(targetDir, safeName)
+                if (!isInsideRoot(dest)) {
+                    return newFixedLengthResponse(Response.Status.FORBIDDEN, MIME_PLAINTEXT, "Invalid upload path")
+                }
                 File(tmpPath).copyTo(dest, overwrite = true)
             }
             val resp = newFixedLengthResponse(Response.Status.REDIRECT, MIME_HTML, "")
@@ -133,7 +170,11 @@ class WifiTransferServer(
     }
 
     private fun escapeHtml(text: String): String =
-        text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        text.replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace("\"", "&quot;")
+            .replace("'", "&#39;")
 
     companion object {
         @Suppress("DEPRECATION")

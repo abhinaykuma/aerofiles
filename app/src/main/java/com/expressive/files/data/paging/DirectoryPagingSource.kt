@@ -42,7 +42,7 @@ class DirectoryPagingSource(
 
     override suspend fun load(params: LoadParams<Int>): LoadResult<Int, FileItem> = withContext(Dispatchers.IO) {
         try {
-            val allItems = cachedSnapshot ?: snapshotProvider().also { cachedSnapshot = it }
+            val allItems = cachedSnapshot ?: snapshotProvider().distinctBy { it.path }.also { cachedSnapshot = it }
             if (allItems.isEmpty()) {
                 return@withContext LoadResult.Page(
                     data = emptyList(),

@@ -104,6 +104,7 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
@@ -114,9 +115,12 @@ import com.expressive.files.data.FileItem
 import com.expressive.files.data.FileOpener
 import com.expressive.files.ui.motion.MotionSpecs
 import com.expressive.files.ui.motion.bouncyClick
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -166,28 +170,64 @@ fun VlcVideoPlayerScreen(
     val batteryManager = remember { context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager }
     val maxVolume = remember { audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1) }
 
-    val videoUri = remember(file.path) {
-        FileOpener.resolveContentUri(context, file) ?: Uri.fromFile(File(file.path))
-    }
-
-    val subtitleConfigs = remember(file.path) { findMatchingSubtitles(file.path) }
-
-    val exoPlayer = remember(file.path) {
-        ExoPlayer.Builder(context).build().apply {
-            val mediaItem = MediaItem.Builder()
-                .setUri(videoUri)
-                .setSubtitleConfigurations(subtitleConfigs)
-                .build()
-            setMediaItem(mediaItem)
-            prepare()
-            playWhenReady = true
-        }
+    val exoPlayer = remember(file.path, file.contentUri) {
+        ExoPlayer.Builder(context).build()
     }
 
     var isPlaying by remember { mutableStateOf(true) }
     var durationMs by remember { mutableLongStateOf(1L) }
     var positionMs by remember { mutableLongStateOf(0L) }
     var bufferedFraction by remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(exoPlayer, file.path, file.contentUri) {
+        val (videoUri, subtitleConfigs) = withContext(Dispatchers.IO) {
+            val uri = FileOpener.resolveContentUri(context, file)
+                ?: if (file.path.startsWith("content://")) Uri.parse(file.path) else Uri.fromFile(File(file.path))
+            val subs = findMatchingSubtitles(file.path)
+            uri to subs
+        }
+        val mediaItem = MediaItem.Builder()
+            .setUri(videoUri)
+            .setSubtitleConfigurations(subtitleConfigs)
+            .build()
+        exoPlayer.setMediaItem(mediaItem)
+        exoPlayer.prepare()
+        exoPlayer.playWhenReady = true
+    }
+
+    DisposableEffect(exoPlayer) {
+        val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(playing: Boolean) {
+                isPlaying = playing
+                val dur = exoPlayer.duration.coerceAtLeast(1L)
+                durationMs = dur
+                positionMs = exoPlayer.currentPosition.coerceIn(0L, dur)
+                bufferedFraction = (exoPlayer.bufferedPosition.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                isPlaying = exoPlayer.isPlaying
+                val dur = exoPlayer.duration.coerceAtLeast(1L)
+                durationMs = dur
+                positionMs = exoPlayer.currentPosition.coerceIn(0L, dur)
+                bufferedFraction = (exoPlayer.bufferedPosition.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+            }
+
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int
+            ) {
+                val dur = exoPlayer.duration.coerceAtLeast(1L)
+                durationMs = dur
+                positionMs = exoPlayer.currentPosition.coerceIn(0L, dur)
+            }
+        }
+        exoPlayer.addListener(listener)
+        onDispose {
+            exoPlayer.removeListener(listener)
+        }
+    }
 
     var controlsVisible by remember { mutableStateOf(true) }
     var isLocked by remember { mutableStateOf(false) }
@@ -262,19 +302,27 @@ fun VlcVideoPlayerScreen(
         exoPlayer.playbackParameters = PlaybackParameters(activeSpeed)
     }
 
-    // Periodic player telemetry + battery/time clock
-    LaunchedEffect(exoPlayer) {
-        while (true) {
-            isPlaying = exoPlayer.isPlaying
+    // Poll playback progress ONLY while actively playing
+    LaunchedEffect(exoPlayer, isPlaying) {
+        if (!isPlaying) return@LaunchedEffect
+        while (isActive) {
             val dur = exoPlayer.duration.coerceAtLeast(1L)
             durationMs = dur
             positionMs = exoPlayer.currentPosition.coerceIn(0L, dur)
             bufferedFraction = (exoPlayer.bufferedPosition.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+            delay(250L)
+        }
+    }
+
+    // Update battery & clock only while controls HUD is visible
+    LaunchedEffect(controlsVisible) {
+        if (!controlsVisible) return@LaunchedEffect
+        while (isActive) {
             batteryPct = runCatching {
                 batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
             }.getOrDefault(100).coerceIn(0, 100)
             clockText = clockFmt.format(Date())
-            delay(250L)
+            delay(15_000L)
         }
     }
 
@@ -1179,6 +1227,7 @@ private fun extractTrackOptions(tracks: Tracks, trackType: Int): List<TrackOptio
 }
 
 private fun findMatchingSubtitles(videoPath: String): List<MediaItem.SubtitleConfiguration> {
+    if (videoPath.startsWith("content://")) return emptyList()
     val videoFile = File(videoPath)
     val parent = videoFile.parentFile ?: return emptyList()
     if (!parent.exists() || !parent.canRead()) return emptyList()

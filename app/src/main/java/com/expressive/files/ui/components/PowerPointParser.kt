@@ -1,7 +1,9 @@
 package com.expressive.files.ui.components
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.Uri
 import android.util.Xml
 import androidx.compose.runtime.Immutable
 import org.apache.poi.hslf.usermodel.HSLFPictureShape
@@ -11,6 +13,7 @@ import org.apache.poi.hslf.usermodel.HSLFTextShape
 import org.xmlpull.v1.XmlPullParser
 import java.io.File
 import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.InputStream
 import java.util.zip.ZipFile
 
@@ -44,19 +47,47 @@ data class PresentationDeck(
  */
 object PowerPointParser {
 
-    fun parsePresentation(filePath: String): PresentationDeck {
-        val file = File(filePath)
+    fun parsePresentation(
+        filePath: String,
+        decodeImages: Boolean = true,
+        context: Context? = null
+    ): PresentationDeck {
+        if (filePath.startsWith("content://")) {
+            val ctx = context
+                ?: throw IllegalStateException("Context is required to read content:// presentation URIs")
+            val uri = Uri.parse(filePath)
+            val tempFile = File.createTempFile("aeroppt_", ".tmp", ctx.cacheDir)
+            return try {
+                ctx.contentResolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(tempFile).use { output -> input.copyTo(output) }
+                } ?: throw IllegalStateException("Cannot open presentation URI")
+                if (WordDocumentParser.isZipHeader(tempFile)) {
+                    parsePptxZip(tempFile, decodeImages)
+                } else {
+                    parseLegacyPptBinary(tempFile, decodeImages)
+                }
+            } finally {
+                tempFile.delete()
+            }
+        }
+
+        val resolvedPath = if (filePath.startsWith("file://")) {
+            Uri.parse(filePath).path ?: filePath
+        } else {
+            filePath
+        }
+        val file = File(resolvedPath)
         if (!file.exists() || !file.canRead()) {
             throw IllegalStateException("Presentation file cannot be read")
         }
         return if (WordDocumentParser.isZipHeader(file)) {
-            parsePptxZip(file)
+            parsePptxZip(file, decodeImages)
         } else {
-            parseLegacyPptBinary(file)
+            parseLegacyPptBinary(file, decodeImages)
         }
     }
 
-    private fun parsePptxZip(file: File): PresentationDeck {
+    private fun parsePptxZip(file: File, decodeImages: Boolean): PresentationDeck {
         ZipFile(file).use { zip ->
             var aspect = 16f / 9f
             val presRels = mutableMapOf<String, String>()
@@ -124,9 +155,11 @@ object PowerPointParser {
                     }
                     when {
                         clean.contains("ppt/media/") -> {
-                            zip.getEntry(clean)?.let { mEntry ->
-                                val bytes = zip.getInputStream(mEntry).use { it.readBytes() }
-                                decodeSampledBitmap(bytes)?.let { bitmaps += it }
+                            if (decodeImages) {
+                                zip.getEntry(clean)?.let { mEntry ->
+                                    val bytes = zip.getInputStream(mEntry).use { it.readBytes() }
+                                    decodeSampledBitmap(bytes)?.let { bitmaps += it }
+                                }
                             }
                         }
                         clean.contains("notesSlide") -> {
@@ -146,7 +179,7 @@ object PowerPointParser {
         }
     }
 
-    private fun parseLegacyPptBinary(file: File): PresentationDeck {
+    private fun parseLegacyPptBinary(file: File, decodeImages: Boolean): PresentationDeck {
         return FileInputStream(file).use { fis ->
             HSLFSlideShow(fis).use { ppt ->
                 val aspect = 16f / 9f
@@ -161,9 +194,11 @@ object PowerPointParser {
                         for (shape in slide.shapes) {
                             when (shape) {
                                 is HSLFPictureShape -> {
-                                    val bytes = runCatching { shape.pictureData?.data }.getOrNull()
-                                    if (bytes != null) {
-                                        decodeSampledBitmap(bytes)?.let { images += it }
+                                    if (decodeImages) {
+                                        val bytes = runCatching { shape.pictureData?.data }.getOrNull()
+                                        if (bytes != null) {
+                                            decodeSampledBitmap(bytes)?.let { images += it }
+                                        }
                                     }
                                 }
                                 is HSLFTable -> {
@@ -415,13 +450,18 @@ object PowerPointParser {
 
     private fun decodeSampledBitmap(bytes: ByteArray): Bitmap? {
         if (bytes.isEmpty()) return null
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-        var sample = 1
-        while (bounds.outWidth / sample > 1280 || bounds.outHeight / sample > 1280) {
-            sample *= 2
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            var sample = 1
+            while (bounds.outWidth / sample > 1280 || bounds.outHeight / sample > 1280) {
+                sample *= 2
+            }
+            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+        } catch (_: OutOfMemoryError) {
+            null
         }
-        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
     }
 }

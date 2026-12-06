@@ -34,6 +34,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -84,7 +85,7 @@ fun OfficeViewerScreen(
     var showFindBar by remember { mutableStateOf(false) }
     var findQuery by remember { mutableStateOf("") }
 
-    LaunchedEffect(file.path, isDark) {
+    LaunchedEffect(file.path, file.contentUri, isDark) {
         loadError = null
         withContext(Dispatchers.IO) {
             runCatching {
@@ -93,7 +94,9 @@ fun OfficeViewerScreen(
                     bgHex = toCssHex(bgColorArgb),
                     cardHex = toCssHex(cardColorArgb),
                     textHex = toCssHex(textColorArgb),
-                    accentHex = toCssHex(primaryColorArgb)
+                    accentHex = toCssHex(primaryColorArgb),
+                    context = context,
+                    contentUri = file.contentUri
                 )
             }
         }.onSuccess { wordHtml = it }
@@ -257,6 +260,19 @@ fun OfficeViewerScreen(
             }
             else -> {
                 val html = wordHtml!!
+                DisposableEffect(Unit) {
+                    onDispose {
+                        webViewRef?.let { wv ->
+                            runCatching {
+                                wv.stopLoading()
+                                wv.clearHistory()
+                                wv.removeAllViews()
+                                wv.destroy()
+                            }
+                        }
+                        webViewRef = null
+                    }
+                }
                 AndroidView(
                     factory = { ctx ->
                         WebView(ctx).apply {
@@ -266,11 +282,17 @@ fun OfficeViewerScreen(
                             settings.loadWithOverviewMode = true
                             settings.javaScriptEnabled = false
                             setBackgroundColor(bgColorArgb)
+                            tag = html
                             loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
                             webViewRef = this
                         }
                     },
                     update = { wv ->
+                        if (wv.tag != html) {
+                            wv.tag = html
+                            wv.setBackgroundColor(bgColorArgb)
+                            wv.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
+                        }
                         webViewRef = wv
                     },
                     modifier = Modifier

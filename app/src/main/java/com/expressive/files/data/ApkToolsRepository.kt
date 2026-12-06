@@ -5,9 +5,11 @@ import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import androidx.core.content.FileProvider
+import com.expressive.files.domain.fileops.AtomicFileOperations
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -28,13 +30,20 @@ class ApkToolsRepository(private val context: Context) {
                 } else {
                     PackageManager.GET_SIGNATURES
                 }
-            val packages = pm.getInstalledPackages(flags)
+            val packages = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getInstalledPackages(PackageManager.PackageInfoFlags.of(flags.toLong()))
+            } else {
+                pm.getInstalledPackages(flags)
+            }
             packages.mapNotNull { pkg ->
                 val appInfo = pkg.applicationInfo ?: return@mapNotNull null
+                val sourceDir = appInfo.sourceDir?.takeIf { it.isNotBlank() }
+                    ?: appInfo.publicSourceDir?.takeIf { it.isNotBlank() }
+                    ?: return@mapNotNull null
                 val isSys = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
                 if (isSys && !includeSystem) return@mapNotNull null
-                val label = appInfo.loadLabel(pm).toString()
-                val apkFile = File(appInfo.sourceDir)
+                val label = runCatching { appInfo.loadLabel(pm).toString() }.getOrDefault(pkg.packageName)
+                val apkFile = File(sourceDir)
                 val size = if (apkFile.exists()) apkFile.length() else 0L
                 val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                     pkg.longVersionCode
@@ -46,7 +55,7 @@ class ApkToolsRepository(private val context: Context) {
                     appName = label,
                     versionName = pkg.versionName ?: "1.0",
                     versionCode = versionCode,
-                    apkPath = appInfo.sourceDir,
+                    apkPath = sourceDir,
                     apkSizeBytes = size,
                     apkSizeLabel = formatFileSize(size),
                     permissions = pkg.requestedPermissions?.toList() ?: emptyList(),
@@ -58,26 +67,45 @@ class ApkToolsRepository(private val context: Context) {
 
     suspend fun exportApkToDownloads(app: InstalledAppInfo): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
-            val src = File(app.apkPath)
-            if (!src.exists()) throw IllegalStateException("Source APK inaccessible")
             val outDir = File(
                 Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
                 "ExportedAPKs"
             ).apply { mkdirs() }
             val safeName = "${app.appName.replace(Regex("[^a-zA-Z0-9._-]"), "_")}_v${app.versionName}.apk"
             val dest = File(outDir, safeName)
-            src.copyTo(dest, overwrite = true)
+
+            if (app.apkPath.startsWith("content://")) {
+                val uri = Uri.parse(app.apkPath)
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    AtomicFileOperations.atomicWrite(dest) { output ->
+                        input.copyTo(output, bufferSize = 32 * 1024)
+                    }
+                } ?: throw IllegalStateException("Source APK URI inaccessible")
+            } else {
+                val src = File(app.apkPath)
+                if (!src.exists() || !src.canRead()) throw IllegalStateException("Source APK inaccessible")
+                AtomicFileOperations.atomicCopy(src, dest)
+            }
             dest
         }
     }
 
     fun launchApkInstaller(apkFile: File): Result<Unit> {
         return runCatching {
-            val uri = FileProvider.getUriForFile(
-                context,
-                "${context.packageName}.fileprovider",
-                apkFile
-            )
+            val uri = if (apkFile.path.startsWith("content:/") && !apkFile.exists()) {
+                val normalized = if (apkFile.path.startsWith("content://")) {
+                    apkFile.path
+                } else {
+                    apkFile.path.replaceFirst("content:/", "content://")
+                }
+                Uri.parse(normalized)
+            } else {
+                FileProvider.getUriForFile(
+                    context,
+                    "${context.packageName}.fileprovider",
+                    apkFile
+                )
+            }
             val intent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(uri, "application/vnd.android.package-archive")
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -90,7 +118,10 @@ class ApkToolsRepository(private val context: Context) {
     @Suppress("DEPRECATION")
     private fun extractSigningSha256(pkg: PackageInfo): String {
         val bytes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            pkg.signingInfo?.apkContentsSigners?.firstOrNull()?.toByteArray()
+            val signingInfo = pkg.signingInfo
+            val cert = signingInfo?.apkContentsSigners?.firstOrNull()
+                ?: signingInfo?.signingCertificateHistory?.firstOrNull()
+            cert?.toByteArray()
         } else {
             pkg.signatures?.firstOrNull()?.toByteArray()
         } ?: return "Unavailable"

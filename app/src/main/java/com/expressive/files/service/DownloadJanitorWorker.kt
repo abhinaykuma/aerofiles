@@ -74,6 +74,7 @@ class DownloadJanitorWorker(
         if (rulesToRun.isEmpty()) return@withContext Result.success()
 
         val now = System.currentTimeMillis()
+        var lastLogTimestamp = 0L
         val timeFmt = SimpleDateFormat("dd MMM, HH:mm", Locale.getDefault())
         var totalAffected = 0
         val updatedRules = allRules.toMutableList()
@@ -158,13 +159,24 @@ class DownloadJanitorWorker(
                     for (file in matchedFiles) {
                         if (!file.extension.equals("zip", ignoreCase = true)) continue
                         val targetDir = File(destBase, file.nameWithoutExtension).apply { mkdirs() }
+                        val targetCanonical = targetDir.canonicalPath
+                        val targetPrefix = if (targetCanonical.endsWith(File.separator)) {
+                            targetCanonical
+                        } else {
+                            "$targetCanonical${File.separator}"
+                        }
                         val extracted = runCatching {
                             ZipFile(file).use { zf ->
                                 zf.entries().asSequence().forEach { entry ->
                                     val out = File(targetDir, entry.name)
-                                    if (!out.canonicalPath.startsWith(targetDir.canonicalPath)) return@forEach
-                                    if (entry.isDirectory) out.mkdirs()
-                                    else {
+                                    val outCanonical = out.canonicalPath
+                                    if (outCanonical != targetCanonical && !outCanonical.startsWith(targetPrefix)) {
+                                        return@forEach
+                                    }
+                                    if (entry.isDirectory) {
+                                        out.mkdirs()
+                                    } else if (outCanonical.startsWith(targetPrefix)) {
+                                        out.parentFile?.mkdirs()
                                         zf.getInputStream(entry).use { ins ->
                                             AtomicFileOperations.atomicWrite(out) { fos -> ins.copyTo(fos) }
                                         }
@@ -188,7 +200,7 @@ class DownloadJanitorWorker(
                     for (file in matchedFiles) {
                         val ext = file.extension.lowercase()
                         if (ext !in setOf("png", "jpg", "jpeg")) continue
-                        val bmp = BitmapFactory.decodeFile(file.absolutePath) ?: continue
+                        val bmp = runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull() ?: continue
                         val outFile = repo.uniqueChild(destDir, "${file.nameWithoutExtension}.webp")
                         val fmt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                             Bitmap.CompressFormat.WEBP_LOSSY
@@ -196,11 +208,14 @@ class DownloadJanitorWorker(
                             @Suppress("DEPRECATION")
                             Bitmap.CompressFormat.WEBP
                         }
-                        val ok = runCatching {
-                            AtomicFileOperations.atomicWrite(outFile) { fos -> bmp.compress(fmt, 85, fos) }
-                            true
-                        }.getOrDefault(false)
-                        bmp.recycle()
+                        val ok = try {
+                            runCatching {
+                                AtomicFileOperations.atomicWrite(outFile) { fos -> bmp.compress(fmt, 85, fos) }
+                                true
+                            }.getOrDefault(false)
+                        } finally {
+                            bmp.recycle()
+                        }
                         if (ok && outFile.exists() && outFile.length() > 0L) {
                             repo.moveToTrash(listOf(file.absolutePath))
                             records += AutomationActionRecord(file.absolutePath, outFile.absolutePath, rule.actionType)
@@ -244,14 +259,16 @@ class DownloadJanitorWorker(
 
             if (records.isNotEmpty()) {
                 totalAffected += records.size
+                val logTimestamp = maxOf(System.currentTimeMillis(), lastLogTimestamp + 1L)
+                lastLogTimestamp = logTimestamp
                 val idx = updatedRules.indexOfFirst { it.id == rule.id }
                 if (idx >= 0) {
-                    updatedRules[idx] = rule.copy(lastRunTimestamp = now, lastMovedCount = records.size)
+                    updatedRules[idx] = rule.copy(lastRunTimestamp = logTimestamp, lastMovedCount = records.size)
                 }
                 dataStore.appendJanitorLog(
                     JanitorLogEntry(
-                        timestampMillis = now,
-                        timestampLabel = timeFmt.format(Date(now)),
+                        timestampMillis = logTimestamp,
+                        timestampLabel = timeFmt.format(Date(logTimestamp)),
                         ruleName = rule.name,
                         movedCount = records.size,
                         summary = "${rule.actionType.label}: ${records.size} file(s)",

@@ -72,6 +72,7 @@ object UpdateChecker {
         runCatching {
             val conn = (URL(LATEST_RELEASE_API).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
+                instanceFollowRedirects = true
                 useCaches = false
                 connectTimeout = 8_000
                 readTimeout = 8_000
@@ -92,6 +93,8 @@ object UpdateChecker {
                 val bodyText = conn.inputStream.bufferedReader().use { it.readText() }
                 val json = JSONObject(bodyText)
                 val tagName = json.optString("tag_name", "").trim()
+                val releaseTitle = json.optString("name", "").trim()
+                val versionSource = tagName.ifBlank { releaseTitle }
                 val releaseNotes = json.optString("body", "").ifBlank {
                     "Includes performance improvements and stability fixes."
                 }
@@ -118,10 +121,11 @@ object UpdateChecker {
                         val size = asset.optLong("size", 0L)
                         val isFossAsset = "foss" in lower || "fdroid" in lower
                         if (!isFossAsset) {
-                            apkUrl = url
-                            apkName = name
-                            apkSize = size
-                            break
+                            if (apkUrl.isEmpty() || ("full" in lower && "full" !in apkName.lowercase())) {
+                                apkUrl = url
+                                apkName = name
+                                apkSize = size
+                            }
                         } else if (fallbackUrl.isEmpty()) {
                             fallbackUrl = url
                             fallbackName = name
@@ -135,11 +139,12 @@ object UpdateChecker {
                     }
                 }
 
-                if (tagName.isBlank() || apkUrl.isBlank()) {
+                if (versionSource.isBlank() || apkUrl.isBlank()) {
                     return@runCatching null
                 }
 
-                val cleanRemote = tagName.removePrefix("v").removePrefix("V")
+                val cleanRemote = extractVersionString(versionSource)
+                    .ifBlank { versionSource.removePrefix("v").removePrefix("V") }
                 if (!isNewerVersion(cleanRemote, BuildConfig.VERSION_NAME)) {
                     return@runCatching null
                 }
@@ -151,7 +156,7 @@ object UpdateChecker {
                 )
 
                 AppUpdateInfo(
-                    versionTag = tagName,
+                    versionTag = tagName.ifBlank { "v$cleanRemote" },
                     versionName = cleanRemote,
                     changelog = releaseNotes,
                     downloadUrl = apkUrl,
@@ -242,7 +247,11 @@ object UpdateChecker {
                     setRequestProperty("User-Agent", "AeroFiles-Android/${BuildConfig.VERSION_NAME}")
                 }
                 try {
-                    if (c.responseCode in 200..299) c.inputStream.bufferedReader().readText() else ""
+                    if (c.responseCode in 200..299) {
+                        c.inputStream.bufferedReader().use { it.readText() }
+                    } else {
+                        ""
+                    }
                 } finally {
                     c.disconnect()
                 }
@@ -371,10 +380,15 @@ object UpdateChecker {
         return false
     }
 
+    private fun extractVersionString(raw: String): String {
+        return Regex("""\d+(?:\.\d+)*""").find(raw.trim())?.value.orEmpty()
+    }
+
     private fun parseNumericParts(ver: String): List<Int> {
-        val core = ver.trim().removePrefix("v").removePrefix("V").substringBefore('-')
+        val core = extractVersionString(ver)
+        if (core.isEmpty()) return listOf(0)
         return core.split('.').map { part ->
-            part.takeWhile { it.isDigit() }.toIntOrNull() ?: 0
+            part.toIntOrNull() ?: 0
         }
     }
 }

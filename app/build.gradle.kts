@@ -22,8 +22,8 @@ android {
         applicationId = "com.expressive.files"
         minSdk = 26
         targetSdk = 35
-        versionCode = 17
-        versionName = "2.4"
+        versionCode = 18
+        versionName = "2.5"
         multiDexEnabled = true
 
         vectorDrawables {
@@ -114,6 +114,12 @@ android {
                 "META-INF/*.DSA",
                 "META-INF/*.RSA",
                 "META-INF/versions/9/OSGI-INF/MANIFEST.MF",
+                "META-INF/versions/*/OSGI-INF/MANIFEST.MF",
+                "META-INF/versions/*/module-info.class",
+                "META-INF/LICENSE.md",
+                "META-INF/NOTICE.md",
+                "META-INF/AL2.0",
+                "META-INF/LGPL2.1",
                 "META-INF/INDEX.LIST",
                 "META-INF/io.netty.versions.properties"
             )
@@ -122,6 +128,7 @@ android {
 }
 
 configurations.all {
+    // Replace pdfbox-android's older jdk15to18 BouncyCastle artifacts with the unified jdk18on artifacts below.
     exclude(group = "org.bouncycastle", module = "bcprov-jdk15to18")
     exclude(group = "org.bouncycastle", module = "bcpkix-jdk15to18")
     exclude(group = "org.bouncycastle", module = "bcutil-jdk15to18")
@@ -161,6 +168,10 @@ dependencies {
     implementation(libs.commons.compress)
     implementation(libs.tukaani.xz)
     implementation(libs.pdfbox.android)
+    // Provide full jdk18on BouncyCastle suite so PDFBox Standard/PublicKey security handlers work in both full and foss flavors
+    implementation("org.bouncycastle:bcprov-jdk18on:1.77")
+    implementation("org.bouncycastle:bcpkix-jdk18on:1.77")
+    implementation("org.bouncycastle:bcutil-jdk18on:1.77")
     implementation(libs.poi.core)
     implementation(libs.poi.ooxml)
     implementation(libs.poi.scratchpad)

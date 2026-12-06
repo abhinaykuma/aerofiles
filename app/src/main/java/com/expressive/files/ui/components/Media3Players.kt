@@ -59,7 +59,10 @@ import com.expressive.files.data.FileItem
 import com.expressive.files.data.FileOpener
 import com.expressive.files.service.PlaybackService
 import com.expressive.files.ui.theme.LocalExpressiveCornerRadius
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 import kotlin.math.sin
@@ -72,19 +75,22 @@ import kotlin.math.sin
 fun Media3VideoPlayer(file: FileItem) {
     val context = LocalContext.current
     val corner = LocalExpressiveCornerRadius.current
-    val uri = remember(file.path) {
-        FileOpener.resolveContentUri(context, file) ?: Uri.fromFile(File(file.path))
+
+    val exoPlayer = remember(file.path, file.contentUri) {
+        ExoPlayer.Builder(context).build()
     }
 
-    val exoPlayer = remember(file.path) {
-        ExoPlayer.Builder(context).build().apply {
-            setMediaItem(MediaItem.fromUri(uri))
-            prepare()
-            playWhenReady = true
+    LaunchedEffect(exoPlayer, file.path, file.contentUri) {
+        val uri = withContext(Dispatchers.IO) {
+            FileOpener.resolveContentUri(context, file)
+                ?: if (file.path.startsWith("content://")) Uri.parse(file.path) else Uri.fromFile(File(file.path))
         }
+        exoPlayer.setMediaItem(MediaItem.fromUri(uri))
+        exoPlayer.prepare()
+        exoPlayer.playWhenReady = true
     }
 
-    DisposableEffect(file.path) {
+    DisposableEffect(exoPlayer) {
         onDispose { exoPlayer.release() }
     }
 
@@ -115,53 +121,102 @@ fun Media3VideoPlayer(file: FileItem) {
 fun Media3AudioPlayer(file: FileItem) {
     val context = LocalContext.current
     val corner = LocalExpressiveCornerRadius.current
-    val uri = remember(file.path) {
-        FileOpener.resolveContentUri(context, file) ?: Uri.fromFile(File(file.path))
-    }
 
+    var resolvedUri by remember(file.path, file.contentUri) { mutableStateOf<Uri?>(null) }
     var controller by remember { mutableStateOf<Player?>(null) }
     var isPlaying by remember { mutableStateOf(false) }
     var durationMs by remember { mutableLongStateOf(1L) }
     var positionMs by remember { mutableLongStateOf(0L) }
     var wavePhase by remember { mutableStateOf(0f) }
 
-    DisposableEffect(file.path) {
+    LaunchedEffect(file.path, file.contentUri) {
+        resolvedUri = withContext(Dispatchers.IO) {
+            FileOpener.resolveContentUri(context, file)
+                ?: if (file.path.startsWith("content://")) Uri.parse(file.path) else Uri.fromFile(File(file.path))
+        }
+    }
+
+    DisposableEffect(file.path, file.contentUri) {
         val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
         val future = MediaController.Builder(context, token).buildAsync()
         future.addListener({
             val mc = runCatching { future.get() }.getOrNull()
             if (mc != null) {
-                val item = MediaItem.Builder()
-                    .setUri(uri)
-                    .setMediaMetadata(
-                        MediaMetadata.Builder()
-                            .setTitle(file.name.substringBeforeLast('.'))
-                            .setArtist("AeroFiles Audio")
-                            .build()
-                    )
-                    .build()
-                mc.setMediaItem(item)
-                mc.prepare()
-                mc.play()
                 controller = mc
                 isPlaying = mc.isPlaying
+                durationMs = mc.duration.coerceAtLeast(1L)
+                positionMs = mc.currentPosition.coerceAtLeast(0L)
             }
         }, context.mainExecutor)
 
         onDispose {
+            controller = null
             MediaController.releaseFuture(future)
         }
     }
 
-    LaunchedEffect(controller, file.path) {
-        while (true) {
-            val p = controller
-            if (p != null) {
-                isPlaying = p.isPlaying
-                durationMs = p.duration.coerceAtLeast(1L)
-                positionMs = p.currentPosition.coerceAtLeast(0L)
-                if (isPlaying) wavePhase += 0.35f
+    LaunchedEffect(controller, resolvedUri) {
+        val mc = controller ?: return@LaunchedEffect
+        val uri = resolvedUri ?: return@LaunchedEffect
+        val item = MediaItem.Builder()
+            .setUri(uri)
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(file.name.substringBeforeLast('.'))
+                    .setArtist("AeroFiles Audio")
+                    .build()
+            )
+            .build()
+        mc.setMediaItem(item)
+        mc.prepare()
+        mc.play()
+        isPlaying = mc.isPlaying
+    }
+
+    DisposableEffect(controller) {
+        val p = controller
+        if (p == null) {
+            onDispose { }
+        } else {
+            val listener = object : Player.Listener {
+                override fun onIsPlayingChanged(playing: Boolean) {
+                    isPlaying = playing
+                    durationMs = p.duration.coerceAtLeast(1L)
+                    positionMs = p.currentPosition.coerceAtLeast(0L)
+                }
+
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    isPlaying = p.isPlaying
+                    durationMs = p.duration.coerceAtLeast(1L)
+                    positionMs = p.currentPosition.coerceAtLeast(0L)
+                }
+
+                override fun onPositionDiscontinuity(
+                    oldPosition: Player.PositionInfo,
+                    newPosition: Player.PositionInfo,
+                    reason: Int
+                ) {
+                    durationMs = p.duration.coerceAtLeast(1L)
+                    positionMs = p.currentPosition.coerceAtLeast(0L)
+                }
             }
+            p.addListener(listener)
+            onDispose {
+                p.removeListener(listener)
+            }
+        }
+    }
+
+    // Poll progress & animate wave ONLY while playing
+    LaunchedEffect(controller, isPlaying, file.path) {
+        val p = controller ?: return@LaunchedEffect
+        durationMs = p.duration.coerceAtLeast(1L)
+        positionMs = p.currentPosition.coerceAtLeast(0L)
+        if (!isPlaying) return@LaunchedEffect
+        while (isActive) {
+            durationMs = p.duration.coerceAtLeast(1L)
+            positionMs = p.currentPosition.coerceAtLeast(0L)
+            wavePhase += 0.35f
             delay(120L)
         }
     }

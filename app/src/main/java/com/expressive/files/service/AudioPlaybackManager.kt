@@ -110,8 +110,15 @@ class AudioPlaybackManager(
     private fun ensureConnected(onReady: (MediaController) -> Unit) {
         val existing = controller
         if (existing != null) {
-            onReady(existing)
-            return
+            if (existing.isConnected) {
+                onReady(existing)
+                return
+            } else {
+                existing.removeListener(playerListener)
+                controller = null
+                controllerFuture?.let { runCatching { MediaController.releaseFuture(it) } }
+                controllerFuture = null
+            }
         }
         pendingPlayAction = {
             controller?.let(onReady)
@@ -122,12 +129,20 @@ class AudioPlaybackManager(
         val future = MediaController.Builder(context, token).buildAsync()
         controllerFuture = future
         future.addListener({
+            if (controllerFuture !== future) {
+                runCatching { MediaController.releaseFuture(future) }
+                return@addListener
+            }
             val mc = runCatching { future.get() }.getOrNull()
             if (mc != null) {
                 mc.addListener(playerListener)
                 controller = mc
                 pendingPlayAction?.invoke()
                 pendingPlayAction = null
+            } else {
+                controllerFuture = null
+                pendingPlayAction = null
+                runCatching { MediaController.releaseFuture(future) }
             }
         }, ContextCompat.getMainExecutor(context))
     }
@@ -288,7 +303,13 @@ class AudioPlaybackManager(
     }
 
     private fun buildMediaItem(track: FileItem): MediaItem {
-        val uri = FileOpener.resolveContentUri(context, track) ?: Uri.fromFile(File(track.path))
+        val uri = FileOpener.resolveContentUri(context, track)
+            ?: track.contentUri?.takeIf { it.isNotBlank() }?.let { Uri.parse(it) }
+            ?: if (track.path.startsWith("content://") || track.path.startsWith("file://")) {
+                Uri.parse(track.path)
+            } else {
+                Uri.fromFile(File(track.path))
+            }
         return MediaItem.Builder()
             .setMediaId(track.path)
             .setUri(uri)
@@ -375,10 +396,22 @@ class AudioPlaybackManager(
         var sampleRateHz = ""
         var bitmap: Bitmap? = null
 
+        val isContentPath = track.path.startsWith("content://")
+        val contentUri = when {
+            isContentPath -> Uri.parse(track.path)
+            !track.contentUri.isNullOrBlank() -> Uri.parse(track.contentUri)
+            else -> null
+        }
+        val physicalFile = if (!isContentPath) File(track.path).takeIf { it.exists() && it.canRead() } else null
+
         val mmr = MediaMetadataRetriever()
         try {
             runCatching {
-                mmr.setDataSource(track.path)
+                when {
+                    physicalFile != null -> mmr.setDataSource(physicalFile.absolutePath)
+                    contentUri != null -> mmr.setDataSource(context, contentUri)
+                    else -> mmr.setDataSource(track.path)
+                }
                 if (artist.isNullOrBlank()) {
                     artist = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
                         ?: mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST)
@@ -404,7 +437,13 @@ class AudioPlaybackManager(
             runCatching { mmr.release() }
         }
 
-        val (plainLyrics, syncedLines) = extractLyricsForAudio(File(track.path), title, artist)
+        val (plainLyrics, syncedLines) = extractLyricsForAudio(
+            track = track,
+            audioFile = physicalFile,
+            contentUri = contentUri,
+            title = title,
+            artist = artist
+        )
         val palette = bitmap?.let { extractTonalPalette(it) } ?: AudioPaletteColors()
 
         return AudioTrackDetails(
@@ -467,12 +506,15 @@ class AudioPlaybackManager(
     }
 
     private fun extractLyricsForAudio(
-        audioFile: File,
+        track: FileItem,
+        audioFile: File?,
+        contentUri: Uri?,
         title: String,
         artist: String?
     ): Pair<String?, List<SyncedLyricLine>> {
+        val baseName = audioFile?.nameWithoutExtension ?: track.name.substringBeforeLast('.')
         val candidateNames = buildList {
-            add("${audioFile.nameWithoutExtension}.lrc")
+            if (baseName.isNotBlank()) add("$baseName.lrc")
             if (title.isNotBlank()) {
                 add("$title.lrc")
                 if (!artist.isNullOrBlank()) {
@@ -484,7 +526,7 @@ class AudioPlaybackManager(
 
         val root = Environment.getExternalStorageDirectory()
         val searchDirs = buildList {
-            audioFile.parentFile?.let { add(it) }
+            audioFile?.parentFile?.let { add(it) }
             add(File(root, "Lyrics"))
             add(File(root, "Music/Lyrics"))
             add(File(root, "Music"))
@@ -513,7 +555,7 @@ class AudioPlaybackManager(
             }
         }
 
-        val rawText = lrcRaw ?: if (audioFile.exists()) extractEmbeddedId3Lyrics(audioFile) else null
+        val rawText = lrcRaw ?: extractEmbeddedId3Lyrics(track, audioFile, contentUri)
         if (rawText.isNullOrBlank()) return null to emptyList()
         return parseLrcContent(rawText)
     }
@@ -577,8 +619,9 @@ class AudioPlaybackManager(
             val tokens = cleanTitle.split(Regex("\\s+")).filter { it.length >= 3 }
 
             val root = Environment.getExternalStorageDirectory()
+            val trackParent = if (!track.path.startsWith("content://")) File(track.path).parentFile else null
             val dirs = listOfNotNull(
-                File(track.path).parentFile,
+                trackParent,
                 File(root, "Lyrics"),
                 File(root, "Music/Lyrics"),
                 File(root, "Music"),
@@ -630,19 +673,36 @@ class AudioPlaybackManager(
         _trackDetails.value = updated
 
         // Persist sidecar .lrc beside track when writable so synced lyrics load automatically next time
-        runCatching {
-            val audioFile = File(track.path)
-            val lrcTarget = File(audioFile.parentFile, "${audioFile.nameWithoutExtension}.lrc")
-            if (!lrcTarget.exists() && audioFile.parentFile?.canWrite() == true) {
-                lrcTarget.writeText(rawText, Charsets.UTF_8)
+        if (!track.path.startsWith("content://")) {
+            runCatching {
+                val audioFile = File(track.path)
+                val parentDir = audioFile.parentFile
+                if (parentDir != null && parentDir.canWrite()) {
+                    val lrcTarget = File(parentDir, "${audioFile.nameWithoutExtension}.lrc")
+                    if (!lrcTarget.exists()) {
+                        lrcTarget.writeText(rawText, Charsets.UTF_8)
+                    }
+                }
             }
         }
         return if (synced.isNotEmpty()) synced.size else (plain?.lines()?.size ?: 1)
     }
 
-    private fun extractEmbeddedId3Lyrics(file: File): String? = runCatching {
-        if (!file.name.endsWith(".mp3", true) || file.length() > 60L * 1024L * 1024L) return@runCatching null
-        file.inputStream().buffered().use { ins ->
+    private fun extractEmbeddedId3Lyrics(
+        track: FileItem,
+        file: File?,
+        contentUri: Uri?
+    ): String? = runCatching {
+        val isMp3 = (file?.name ?: track.name).endsWith(".mp3", true) ||
+            track.mimeType.equals("audio/mpeg", ignoreCase = true)
+        if (!isMp3) return@runCatching null
+        if (file != null && file.exists() && file.length() > 60L * 1024L * 1024L) return@runCatching null
+        val rawStream = when {
+            file != null && file.exists() -> file.inputStream()
+            contentUri != null -> context.contentResolver.openInputStream(contentUri)
+            else -> null
+        } ?: return@runCatching null
+        rawStream.buffered().use { ins ->
             val header = ByteArray(10)
             if (ins.read(header) < 10) return@use null
             if (header[0] != 'I'.code.toByte() || header[1] != 'D'.code.toByte() || header[2] != '3'.code.toByte()) {
@@ -719,9 +779,13 @@ class AudioPlaybackManager(
 
     fun release() {
         positionTickerJob?.cancel()
+        positionTickerJob = null
+        pendingPlayAction = null
         controller?.removeListener(playerListener)
-        controllerFuture?.let { MediaController.releaseFuture(it) }
+        controllerFuture?.let { runCatching { MediaController.releaseFuture(it) } }
         controllerFuture = null
         controller = null
+        detailsCache.evictAll()
+        _trackDetails.value = null
     }
 }
