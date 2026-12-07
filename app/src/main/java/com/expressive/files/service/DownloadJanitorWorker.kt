@@ -2,16 +2,13 @@ package com.expressive.files.service
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.PendingIntent
 import android.content.Context
-import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import androidx.core.app.NotificationCompat
-import androidx.core.content.FileProvider
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.Data
@@ -158,7 +155,7 @@ class DownloadJanitorWorker(
                     val destBase = File(rule.destinationFolderPath.ifBlank { sourceDir.absolutePath }).apply { mkdirs() }
                     for (file in matchedFiles) {
                         if (!file.extension.equals("zip", ignoreCase = true)) continue
-                        val targetDir = File(destBase, file.nameWithoutExtension).apply { mkdirs() }
+                        val targetDir = repo.uniqueChild(destBase, file.nameWithoutExtension).apply { mkdirs() }
                         val targetCanonical = targetDir.canonicalPath
                         val targetPrefix = if (targetCanonical.endsWith(File.separator)) {
                             targetCanonical
@@ -234,24 +231,15 @@ class DownloadJanitorWorker(
                 }
 
                 JanitorActionType.MOVE_TO_TRASH -> {
+                    val trashDir = repo.getTrashDirectory()
                     for (file in matchedFiles) {
+                        val beforeSet = trashDir.listFiles().orEmpty().mapTo(HashSet()) { it.absolutePath }
                         val r = repo.moveToTrash(listOf(file.absolutePath))
                         if (r.getOrDefault(0) > 0) {
-                            records += AutomationActionRecord(file.absolutePath, File(repo.getTrashDirectory(), file.name).absolutePath, rule.actionType)
-                        }
-                    }
-                }
-
-                JanitorActionType.UPLOAD_TO_DRIVE -> {
-                    val candidates = if (singleRuleId != null || rule.lastRunTimestamp == 0L) {
-                        matchedFiles.take(10)
-                    } else {
-                        matchedFiles.filter { it.lastModified() > rule.lastRunTimestamp }.take(10)
-                    }
-                    if (candidates.isNotEmpty()) {
-                        postExternalSendNotification(rule, candidates)
-                        candidates.forEach { f ->
-                            records += AutomationActionRecord(f.absolutePath, rule.actionType.label, rule.actionType)
+                            val actualTrashed = trashDir.listFiles().orEmpty()
+                                .firstOrNull { it.absolutePath !in beforeSet }
+                                ?.absolutePath ?: File(trashDir, file.name).absolutePath
+                            records += AutomationActionRecord(file.absolutePath, actualTrashed, rule.actionType)
                         }
                     }
                 }
@@ -290,61 +278,6 @@ class DownloadJanitorWorker(
             postSummaryNotification(totalAffected)
         }
         Result.success()
-    }
-
-    private fun postExternalSendNotification(rule: JanitorRule, files: List<File>) {
-        val nm = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        val channelId = "aerofiles_janitor_send"
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            nm.createNotificationChannel(
-                NotificationChannel(channelId, "Auto-Send & Drive Upload", NotificationManager.IMPORTANCE_HIGH)
-            )
-        }
-        val uris = ArrayList(
-            files.mapNotNull { file ->
-                runCatching {
-                    FileProvider.getUriForFile(applicationContext, "${applicationContext.packageName}.fileprovider", file)
-                }.getOrNull()
-            }
-        )
-        if (uris.isEmpty()) return
-
-        val targetPkg = "com.google.android.apps.docs"
-        val shareIntent = Intent().apply {
-            if (uris.size == 1) {
-                action = Intent.ACTION_SEND
-                putExtra(Intent.EXTRA_STREAM, uris.first())
-            } else {
-                action = Intent.ACTION_SEND_MULTIPLE
-                putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
-            }
-            type = "*/*"
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-            val pm = applicationContext.packageManager
-            val hasPkg = runCatching { pm.getPackageInfo(targetPkg, 0); true }.getOrDefault(false)
-            if (hasPkg) `package` = targetPkg
-        }
-        val chooser = Intent.createChooser(
-            shareIntent,
-            "Upload ${files.size} file(s) to Drive"
-        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-
-        val pi = PendingIntent.getActivity(
-            applicationContext,
-            rule.id.hashCode(),
-            chooser,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val notif = NotificationCompat.Builder(applicationContext, channelId)
-            .setSmallIcon(android.R.drawable.ic_menu_send)
-            .setContentTitle("Ready to Upload to Drive")
-            .setContentText("${rule.name}: ${files.size} new file(s) detected — tap to upload")
-            .setContentIntent(pi)
-            .setAutoCancel(true)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .build()
-        runCatching { nm.notify(4300 + (rule.id.hashCode() and 0xFF), notif) }
     }
 
     private fun quickFileSha256(file: File): String? = runCatching {
@@ -426,7 +359,7 @@ object JanitorScheduler {
             val req = PeriodicWorkRequestBuilder<DownloadJanitorWorker>(24, TimeUnit.HOURS)
                 .setInputData(Data.Builder().putString(DownloadJanitorWorker.KEY_TRIGGER_FILTER, JanitorTriggerType.PERIODIC_DAILY.name).build())
                 .build()
-            wm.enqueueUniquePeriodicWork(DAILY_WORK_NAME, ExistingPeriodicWorkPolicy.UPDATE, req)
+            wm.enqueueUniquePeriodicWork(DAILY_WORK_NAME, ExistingPeriodicWorkPolicy.KEEP, req)
         } else {
             wm.cancelUniqueWork(DAILY_WORK_NAME)
         }
@@ -440,7 +373,7 @@ object JanitorScheduler {
                 .setConstraints(constraints)
                 .setInputData(Data.Builder().putString(DownloadJanitorWorker.KEY_TRIGGER_FILTER, JanitorTriggerType.ON_WIFI_CHARGING.name).build())
                 .build()
-            wm.enqueueUniquePeriodicWork(WIFI_CHARGING_WORK_NAME, ExistingPeriodicWorkPolicy.UPDATE, req)
+            wm.enqueueUniquePeriodicWork(WIFI_CHARGING_WORK_NAME, ExistingPeriodicWorkPolicy.KEEP, req)
         } else {
             wm.cancelUniqueWork(WIFI_CHARGING_WORK_NAME)
         }

@@ -148,7 +148,7 @@ fun WordDocumentEditor(
                     verticalArrangement = Arrangement.Center,
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Text(text = errorText!!, style = MaterialTheme.typography.bodyLarge)
+                    Text(text = errorText.orEmpty(), style = MaterialTheme.typography.bodyLarge)
                     Spacer(modifier = Modifier.height(16.dp))
                     BouncyButton(
                         onClick = onOpenExternal,
@@ -365,7 +365,7 @@ fun PptSlideDeckEditor(
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Text(text = errorText!!, style = MaterialTheme.typography.bodyLarge)
+                Text(text = errorText.orEmpty(), style = MaterialTheme.typography.bodyLarge)
                 Spacer(modifier = Modifier.height(16.dp))
                 BouncyButton(
                     onClick = onOpenExternal,
@@ -500,7 +500,7 @@ fun SpreadsheetGridViewer(
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Text(text = errorText!!, style = MaterialTheme.typography.bodyLarge)
+                Text(text = errorText.orEmpty(), style = MaterialTheme.typography.bodyLarge)
                 Spacer(modifier = Modifier.height(16.dp))
                 BouncyButton(
                     onClick = onOpenExternal,

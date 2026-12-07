@@ -509,8 +509,9 @@ object WordDocumentParser {
             val compact = baos.toByteArray()
             "data:$outMime;base64,${Base64.encodeToString(compact, Base64.NO_WRAP)}"
         } finally {
-            if (scaled != null && scaled != decoded && !scaled!!.isRecycled) {
-                scaled!!.recycle()
+            val scaledBmp = scaled
+            if (scaledBmp != null && scaledBmp != decoded && !scaledBmp.isRecycled) {
+                scaledBmp.recycle()
             }
             if (!decoded.isRecycled) {
                 decoded.recycle()

@@ -186,7 +186,9 @@ object UpdateChecker {
                 }
             }
 
-            val destFile = File(updatesDir, update.assetName.ifBlank { "AeroFiles-${update.versionName}.apk" })
+            val safeAssetName = File(update.assetName.ifBlank { "AeroFiles-${update.versionName}.apk" }).name
+                .replace(Regex("""[^a-zA-Z0-9._-]"""), "_")
+            val destFile = File(updatesDir, safeAssetName)
             val conn = (URL(update.downloadUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 instanceFollowRedirects = true
@@ -234,7 +236,7 @@ object UpdateChecker {
         }
     }
 
-    private fun extractSha256FromRelease(
+    internal fun extractSha256FromRelease(
         shaAssetUrl: String,
         apkName: String,
         releaseBody: String
@@ -256,7 +258,13 @@ object UpdateChecker {
                     c.disconnect()
                 }
             }.getOrDefault("")
-            Regex("""\b([a-fA-F0-9]{64})\b""").find(remoteText)?.groupValues?.getOrNull(1)?.let {
+            val hexRegex = Regex("""\b([a-fA-F0-9]{64})\b""")
+            if (apkName.isNotBlank()) {
+                remoteText.lines().firstOrNull { apkName.lowercase() in it.lowercase() }?.let { matchingLine ->
+                    hexRegex.find(matchingLine)?.groupValues?.getOrNull(1)?.let { return it.lowercase() }
+                }
+            }
+            hexRegex.find(remoteText)?.groupValues?.getOrNull(1)?.let {
                 return it.lowercase()
             }
         }

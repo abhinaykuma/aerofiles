@@ -147,8 +147,9 @@ class TransferQueueService : Service() {
             task.status == TransferTaskStatus.WAITING_CONFLICT -> "Conflict: ${task.currentFileName}"
             else -> "${task.type.label}: ${task.currentFileName.ifBlank { task.title }}"
         }
-        val speedText = if ((task?.speedBytesPerSec ?: 0L) > 0L) {
-            "${formatFileSize(task!!.speedBytesPerSec)}/s"
+        val speedVal = task?.speedBytesPerSec ?: 0L
+        val speedText = if (speedVal > 0L) {
+            "${formatFileSize(speedVal)}/s"
         } else {
             if (isPaused) "Paused" else "Processing"
         }

@@ -3,6 +3,7 @@ package com.expressive.files.domain.fileops
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.FilterOutputStream
 import java.io.IOException
 import java.io.OutputStream
 import java.nio.file.AtomicMoveNotSupportedException
@@ -47,7 +48,18 @@ object AtomicFileOperations {
         var swapSucceeded = false
         try {
             FileOutputStream(tmpFile).use { fos ->
-                writer(fos)
+                val nonClosingOut = object : FilterOutputStream(fos) {
+                    override fun write(b: ByteArray, off: Int, len: Int) {
+                        out.write(b, off, len)
+                    }
+
+                    override fun close() {
+                        // Flush instead of closing underlying FileOutputStream so fd.sync() succeeds even if caller uses .use {}
+                        out.flush()
+                    }
+                }
+                writer(nonClosingOut)
+                nonClosingOut.flush()
                 fos.flush()
                 runCatching { fos.fd.sync() }
             }

@@ -314,10 +314,16 @@ object TransferQueueManager {
         runCatching {
             val destRoot = File(req.destDirPath).apply { mkdirs() }
             val pairs = mutableListOf<Pair<File, File>>()
+            val targetDirs = mutableListOf<File>()
+            val sourceRoots = mutableListOf<File>()
             for (srcPath in req.sourcePaths) {
                 val src = File(srcPath)
-                if (src.exists()) collectCopyPairs(src, File(destRoot, src.name), pairs)
+                if (src.exists()) {
+                    sourceRoots += src
+                    collectCopyEntries(src, File(destRoot, src.name), pairs, targetDirs)
+                }
             }
+            targetDirs.forEach { it.mkdirs() }
 
             val totalBytes = pairs.sumOf { (src, _) -> src.length() }.coerceAtLeast(1L)
             var copiedBytes = 0L
@@ -446,6 +452,12 @@ object TransferQueueManager {
                 }
             }
 
+            if (req.isMove && !cancelFlag.get()) {
+                sourceRoots.filter { it.isDirectory }.forEach { rootDir ->
+                    deleteEmptyDirectoriesBottomUp(rootDir)
+                }
+            }
+
             if (scannedPaths.isNotEmpty()) {
                 runCatching { MediaScannerConnection.scanFile(req.appContext, scannedPaths.toTypedArray(), null, null) }
             }
@@ -557,13 +569,36 @@ object TransferQueueManager {
         return chosen
     }
 
-    private fun collectCopyPairs(src: File, target: File, out: MutableList<Pair<File, File>>) {
+    private fun collectCopyEntries(
+        src: File,
+        target: File,
+        outFiles: MutableList<Pair<File, File>>,
+        outDirs: MutableList<File>
+    ) {
         if (src.isDirectory) {
+            outDirs += target
             src.listFiles().orEmpty().forEach { child ->
-                collectCopyPairs(child, File(target, child.name), out)
+                collectCopyEntries(child, File(target, child.name), outFiles, outDirs)
             }
         } else {
-            out += src to target
+            outFiles += src to target
+        }
+    }
+
+    private fun deleteEmptyDirectoriesBottomUp(dir: File): Boolean {
+        if (!dir.exists() || !dir.isDirectory) return false
+        var allChildrenEmpty = true
+        dir.listFiles().orEmpty().forEach { child ->
+            if (child.isDirectory) {
+                if (!deleteEmptyDirectoriesBottomUp(child)) allChildrenEmpty = false
+            } else {
+                allChildrenEmpty = false
+            }
+        }
+        return if (allChildrenEmpty && dir.listFiles().isNullOrEmpty()) {
+            dir.delete()
+        } else {
+            false
         }
     }
 

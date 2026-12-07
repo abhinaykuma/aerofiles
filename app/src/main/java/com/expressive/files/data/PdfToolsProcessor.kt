@@ -34,7 +34,6 @@ import com.expressive.files.domain.fileops.AtomicFileOperations
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.multipdf.PDFMergerUtility
-import com.tom_roush.pdfbox.multipdf.Splitter
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
@@ -271,28 +270,19 @@ object PdfToolsProcessor {
                         }
                     }
 
-                    val stamp = System.currentTimeMillis() % 100000
                     ranges.forEachIndexed { idx, range ->
                         val start = range.first
                         val end = range.last
                         val suffix = if (start == end) "page_$start" else "part_${idx + 1}_p${start}-${end}"
-                        val targetFile = uniqueFileInDir(outDir, "${baseName}_${suffix}_$stamp", "pdf")
+                        val targetFile = uniqueFileInDir(outDir, "${baseName}_$suffix", "pdf")
 
-                        val splitter = Splitter().apply {
-                            setMemoryUsageSetting(MemoryUsageSetting.setupTempFileOnly())
-                            setStartPage(start)
-                            setEndPage(end)
-                            setSplitAtPage(end - start + 1)
-                        }
-                        val splitDocs = splitter.split(doc)
-                        try {
-                            val chunkDoc = splitDocs.firstOrNull()
-                                ?: throw IllegalStateException("Failed to extract pages $start–$end")
+                        PDDocument(MemoryUsageSetting.setupTempFileOnly()).use { chunkDoc ->
+                            for (pageNum in start..end) {
+                                chunkDoc.importPage(doc.getPage(pageNum - 1))
+                            }
                             AtomicFileOperations.atomicWrite(targetFile) { out -> chunkDoc.save(out) }
-                            createdFiles += targetFile
-                        } finally {
-                            splitDocs.forEach { d -> runCatching { d.close() } }
                         }
+                        createdFiles += targetFile
                     }
                 }
             } finally {
@@ -447,6 +437,7 @@ object PdfToolsProcessor {
                 return
             }
             if (cancellationSignal?.isCanceled == true) {
+                runCatching { destination.close() }
                 callback?.onWriteCancelled()
                 return
             }
@@ -456,7 +447,7 @@ object PdfToolsProcessor {
                     val input = openUriInputStream(appContext, sourceUri)
                         ?: throw IllegalStateException("Cannot open PDF stream for printing")
                     input.use { ins ->
-                        FileOutputStream(destination.fileDescriptor).use { out ->
+                        ParcelFileDescriptor.AutoCloseOutputStream(destination).use { out ->
                             val buf = ByteArray(32 * 1024)
                             while (true) {
                                 if (cancellationSignal?.isCanceled == true) {
@@ -472,6 +463,7 @@ object PdfToolsProcessor {
                     }
                     callback?.onWriteFinished(arrayOf(PageRange.ALL_PAGES))
                 } catch (t: Throwable) {
+                    runCatching { destination.close() }
                     callback?.onWriteFailed(t.message ?: "Failed to stream PDF to print spooler")
                 }
             }
@@ -517,8 +509,9 @@ object PdfToolsProcessor {
             out.toByteArray()
         } ?: throw IllegalStateException("Cannot read HTML file")
 
-        val baseUrl = if (sourceUri.scheme == "file" && !sourceUri.path.isNullOrBlank()) {
-            File(sourceUri.path!!).parentFile?.toURI()?.toString()
+        val rawUriPath = sourceUri.path
+        val baseUrl = if (sourceUri.scheme == "file" && !rawUriPath.isNullOrBlank()) {
+            File(rawUriPath).parentFile?.toURI()?.toString()
         } else {
             null
         }
@@ -553,8 +546,8 @@ object PdfToolsProcessor {
                     settings.javaScriptEnabled = false
                     settings.allowFileAccess = false
                     settings.allowContentAccess = false
-                    settings.useWideViewPort = true
-                    settings.loadWithOverviewMode = true
+                    settings.useWideViewPort = false
+                    settings.loadWithOverviewMode = false
                     settings.builtInZoomControls = false
                     settings.displayZoomControls = false
                     setBackgroundColor(Color.WHITE)
@@ -595,19 +588,28 @@ object PdfToolsProcessor {
 
                 if (!loaded) return@withContext false
 
+                @Suppress("DEPRECATION")
                 val contentHeightPx = (activeWebView.contentHeight * activeWebView.scale)
                     .toInt()
                     .coerceAtLeast(0)
                 if (contentHeightPx <= 0) return@withContext false
+
+                val totalLayoutH = contentHeightPx.coerceIn(renderHeightPx, renderHeightPx * 50)
+                activeWebView.measure(
+                    View.MeasureSpec.makeMeasureSpec(renderWidthPx, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(totalLayoutH, View.MeasureSpec.EXACTLY)
+                )
+                activeWebView.layout(0, 0, renderWidthPx, totalLayoutH)
 
                 // Verify offscreen WebView actually painted pixels (some headless/OEM ROMs skip offscreen draw)
                 if (strippedPlain.isNotEmpty() && !hasNonWhiteContent(activeWebView, renderWidthPx, renderHeightPx)) {
                     return@withContext false
                 }
 
-                val pageCount = ((contentHeightPx + renderHeightPx - 1) / renderHeightPx).coerceIn(1, 200)
+                val pageCount = ((totalLayoutH + renderHeightPx - 1) / renderHeightPx).coerceIn(1, 50)
                 for (p in 0 until pageCount) {
-                    activeWebView.scrollTo(0, p * renderHeightPx)
+                    val sliceTop = p * renderHeightPx
+                    val sliceBottom = minOf(totalLayoutH, (p + 1) * renderHeightPx)
                     val pageInfo = PdfDocument.PageInfo.Builder(pdfWidthPt, pdfHeightPt, p + 1).create()
                     val pdfPage = pdfDoc.startPage(pageInfo)
                     val canvas = pdfPage.canvas
@@ -615,7 +617,8 @@ object PdfToolsProcessor {
                     canvas.save()
                     canvas.translate(marginPt, marginPt)
                     canvas.scale(scale, scale)
-                    canvas.clipRect(0, 0, renderWidthPx, renderHeightPx)
+                    canvas.translate(0f, -sliceTop.toFloat())
+                    canvas.clipRect(0, sliceTop, renderWidthPx, sliceBottom)
                     activeWebView.draw(canvas)
                     canvas.restore()
                     pdfDoc.finishPage(pdfPage)
@@ -829,8 +832,9 @@ object PdfToolsProcessor {
         }
 
         val uri = Uri.parse(sourceUriOrPath)
-        if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
-            val f = File(uri.path!!)
+        val uriFilePath = uri.path
+        if (uri.scheme == "file" && !uriFilePath.isNullOrBlank()) {
+            val f = File(uriFilePath)
             if (!f.exists()) throw IllegalStateException("Selected document file not found")
             return ResolvedDocSource(f, f.name, f.extension.lowercase(), false)
         }
@@ -962,8 +966,12 @@ object PdfToolsProcessor {
     }
 
     private fun uniqueFileInDir(dir: File, baseName: String, ext: String): File {
-        val candidate = File(dir, "$baseName.$ext")
-        if (!candidate.exists()) return candidate
-        return File(dir, "${baseName}_${System.currentTimeMillis() % 100000}.$ext")
+        var candidate = File(dir, "$baseName.$ext")
+        var idx = 1
+        while (candidate.exists()) {
+            candidate = File(dir, "${baseName}_$idx.$ext")
+            idx++
+        }
+        return candidate
     }
 }

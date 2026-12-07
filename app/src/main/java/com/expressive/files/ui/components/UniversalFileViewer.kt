@@ -207,7 +207,11 @@ fun UniversalFileViewerDialog(
                         when (viewer) {
                             is ActiveViewer.ImageViewer -> ZoomableImageContent(file, imageVersion)
                             is ActiveViewer.AudioViewer -> Media3AudioPlayer(file)
-                            is ActiveViewer.PdfViewer -> PdfViewerAndAnnotator(file, onStatusMessage)
+                            is ActiveViewer.PdfViewer -> PdfViewerAndAnnotator(
+                                file = file,
+                                onStatusMessage = onStatusMessage,
+                                onRefreshAfterEdit = onRefreshAfterEdit
+                            )
                             is ActiveViewer.PptViewer -> PptViewerScreen(file, onStatusMessage)
                             is ActiveViewer.TextViewer -> SyntaxCodeViewer(
                                 text = viewer.content,

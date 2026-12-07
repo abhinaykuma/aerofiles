@@ -205,7 +205,7 @@ fun ToolsScreen(
                     )
                     ToolTile(
                         title = "Automation Hub",
-                        subtitle = "Smart rules, Drive & WhatsApp",
+                        subtitle = "Smart rules",
                         icon = Icons.Rounded.AutoFixHigh,
                         active = false,
                         corner = corner,

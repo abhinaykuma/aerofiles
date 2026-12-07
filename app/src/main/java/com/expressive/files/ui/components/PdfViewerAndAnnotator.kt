@@ -100,10 +100,13 @@ import com.tom_roush.pdfbox.pdmodel.graphics.state.PDExtendedGraphicsState
 import com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotationText
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import androidx.compose.ui.platform.LocalDensity
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
@@ -145,6 +148,7 @@ private data class FittedPageBounds(
 private data class ResolvedPdfSource(
     val workingFile: File,
     val isStaged: Boolean,
+    val deleteOnDispose: Boolean,
     val sourceUri: Uri?,
     val displayName: String
 )
@@ -184,9 +188,11 @@ private val PDF_INK_PALETTE = listOf(
 @Composable
 fun PdfViewerAndAnnotator(
     file: FileItem,
-    onStatusMessage: (String) -> Unit
+    onStatusMessage: (String) -> Unit,
+    onRefreshAfterEdit: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val corner = LocalExpressiveCornerRadius.current
 
@@ -269,14 +275,17 @@ fun PdfViewerAndAnnotator(
         }
     }
 
-    // Cleanly close renderer and remove staged cache file on dispose
+    // Cleanly close renderer and remove staged viewer cache file on IO thread on dispose
     DisposableEffect(file.path, file.contentUri) {
         onDispose {
-            activeSession?.closeQuietly()
+            val sessionToClose = activeSession
             activeSession = null
             val staged = resolvedSource
-            if (staged != null && staged.isStaged) {
-                runCatching { staged.workingFile.delete() }
+            CoroutineScope(Dispatchers.IO).launch {
+                sessionToClose?.closeQuietly()
+                if (staged != null && staged.deleteOnDispose) {
+                    runCatching { staged.workingFile.delete() }
+                }
             }
         }
     }
@@ -374,7 +383,7 @@ fun PdfViewerAndAnnotator(
         }
     }
 
-    // In-PDF search with PDFBox (uses MemoryUsageSetting.setupTempFileOnly())
+    // In-PDF search with debounce & PDFBox (uses MemoryUsageSetting.setupTempFileOnly())
     LaunchedEffect(searchText, resolvedSource, reloadVersion) {
         val src = resolvedSource ?: return@LaunchedEffect
         val needle = searchText.trim().lowercase()
@@ -382,6 +391,7 @@ fun PdfViewerAndAnnotator(
             matchingPages = emptySet()
             return@LaunchedEffect
         }
+        delay(250L)
         matchingPages = withContext(Dispatchers.IO) {
             runCatching {
                 PDFBoxResourceLoader.init(context.applicationContext)
@@ -479,8 +489,10 @@ fun PdfViewerAndAnnotator(
                                 scope.launch {
                                     reorderPdfPage(context, src, currentPageIdx, currentPageIdx - 1)
                                         .onSuccess { msg ->
+                                            remapPageAnnotationsAfterSwap(inkStrokesByPage, notesByPage, textAnnotationsByPage, currentPageIdx, currentPageIdx - 1)
                                             currentPageIdx--
                                             reloadVersion++
+                                            onRefreshAfterEdit()
                                             onStatusMessage(msg)
                                         }
                                         .onFailure { onStatusMessage("Reorder failed: ${it.message}") }
@@ -502,8 +514,10 @@ fun PdfViewerAndAnnotator(
                                 scope.launch {
                                     reorderPdfPage(context, src, currentPageIdx, currentPageIdx + 1)
                                         .onSuccess { msg ->
+                                            remapPageAnnotationsAfterSwap(inkStrokesByPage, notesByPage, textAnnotationsByPage, currentPageIdx, currentPageIdx + 1)
                                             currentPageIdx++
                                             reloadVersion++
+                                            onRefreshAfterEdit()
                                             onStatusMessage(msg)
                                         }
                                         .onFailure { onStatusMessage("Reorder failed: ${it.message}") }
@@ -525,7 +539,9 @@ fun PdfViewerAndAnnotator(
                                 scope.launch {
                                     deletePdfPage(context, src, currentPageIdx)
                                         .onSuccess { msg ->
+                                            remapPageAnnotationsAfterDelete(inkStrokesByPage, notesByPage, textAnnotationsByPage, currentPageIdx)
                                             reloadVersion++
+                                            onRefreshAfterEdit()
                                             onStatusMessage(msg)
                                         }
                                         .onFailure { onStatusMessage("Delete page failed: ${it.message}") }
@@ -559,6 +575,7 @@ fun PdfViewerAndAnnotator(
                                     notesByPage.clear()
                                     textAnnotationsByPage.clear()
                                     reloadVersion++
+                                    onRefreshAfterEdit()
                                     onStatusMessage(msg)
                                 }.onFailure {
                                     onStatusMessage("Save failed: ${it.message}")
@@ -619,9 +636,10 @@ fun PdfViewerAndAnnotator(
                 .clip(RoundedCornerShape(corner))
         ) {
             val bmp = pageBitmap
+            val currentError = errorMsg
             when {
-                errorMsg != null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(errorMsg!!, color = MaterialTheme.colorScheme.error)
+                currentError != null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(currentError, color = MaterialTheme.colorScheme.error)
                 }
                 bmp != null && !bmp.isRecycled -> {
                     val pageStrokes = inkStrokesByPage[currentPageIdx] ?: emptyList()
@@ -802,10 +820,12 @@ fun PdfViewerAndAnnotator(
                             }
 
                             pageTexts.forEach { textAnn ->
+                                val scaledPx = (textAnn.fontSizePt * (pageBounds.width / 595f)).coerceIn(8f, 96f)
+                                val previewFontSp = with(density) { scaledPx.toSp() }
                                 Text(
                                     text = textAnn.text,
                                     color = textAnn.color,
-                                    fontSize = textAnn.fontSizePt.sp,
+                                    fontSize = previewFontSp,
                                     modifier = Modifier
                                         .offset {
                                             IntOffset(
@@ -1129,10 +1149,17 @@ private fun resolvePdfSource(context: Context, file: FileItem): ResolvedPdfSourc
     if (!file.path.startsWith("content://")) {
         val physical = File(file.path)
         if (physical.exists() && physical.canRead()) {
+            val inCache = runCatching {
+                val cacheRoot = context.cacheDir.canonicalPath.trimEnd(File.separatorChar) + File.separator
+                physical.canonicalPath.startsWith(cacheRoot)
+            }.getOrDefault(false)
+            val parsedUri = file.contentUri?.let { Uri.parse(it) }
+            val needsStageCommit = parsedUri != null && (inCache || !physical.canWrite())
             return ResolvedPdfSource(
                 workingFile = physical,
-                isStaged = false,
-                sourceUri = file.contentUri?.let { Uri.parse(it) },
+                isStaged = needsStageCommit,
+                deleteOnDispose = false,
+                sourceUri = parsedUri,
                 displayName = file.name.ifBlank { physical.name }
             )
         }
@@ -1161,6 +1188,7 @@ private fun resolvePdfSource(context: Context, file: FileItem): ResolvedPdfSourc
     return ResolvedPdfSource(
         workingFile = tempFile,
         isStaged = true,
+        deleteOnDispose = true,
         sourceUri = uri,
         displayName = file.name.ifBlank { "document.pdf" }
     )
@@ -1235,6 +1263,57 @@ private fun wrapLinesForPdf(text: String, maxCharsPerLine: Int, maxLines: Int): 
     return lines.ifEmpty { listOf("") }
 }
 
+private fun <T> swapPageMapEntries(map: MutableMap<Int, MutableList<T>>, fromIdx: Int, toIdx: Int) {
+    val a = map.remove(fromIdx)
+    val b = map.remove(toIdx)
+    if (b != null) map[fromIdx] = b
+    if (a != null) map[toIdx] = a
+}
+
+private fun <T> shiftPageMapOnDelete(map: MutableMap<Int, MutableList<T>>, deletedIdx: Int) {
+    val snapshot = map.entries
+        .filter { it.key != deletedIdx }
+        .associate { (k, v) -> (if (k > deletedIdx) k - 1 else k) to v }
+    map.clear()
+    map.putAll(snapshot)
+}
+
+private fun remapPageAnnotationsAfterSwap(
+    strokesByPage: MutableMap<Int, MutableList<PdfInkStroke>>,
+    notesByPage: MutableMap<Int, MutableList<PdfStickyNote>>,
+    textsByPage: MutableMap<Int, MutableList<PdfTextAnnotation>>,
+    fromIdx: Int,
+    toIdx: Int
+) {
+    swapPageMapEntries(strokesByPage, fromIdx, toIdx)
+    swapPageMapEntries(notesByPage, fromIdx, toIdx)
+    swapPageMapEntries(textsByPage, fromIdx, toIdx)
+}
+
+private fun remapPageAnnotationsAfterDelete(
+    strokesByPage: MutableMap<Int, MutableList<PdfInkStroke>>,
+    notesByPage: MutableMap<Int, MutableList<PdfStickyNote>>,
+    textsByPage: MutableMap<Int, MutableList<PdfTextAnnotation>>,
+    deletedIdx: Int
+) {
+    shiftPageMapOnDelete(strokesByPage, deletedIdx)
+    shiftPageMapOnDelete(notesByPage, deletedIdx)
+    shiftPageMapOnDelete(textsByPage, deletedIdx)
+}
+
+private fun toPdfPoint(nx: Float, ny: Float, box: PDRectangle, rotationDeg: Int): Pair<Float, Float> {
+    val x0 = box.lowerLeftX
+    val y0 = box.lowerLeftY
+    val w = box.width
+    val h = box.height
+    return when (((rotationDeg % 360) + 360) % 360) {
+        90 -> (x0 + ny * w) to (y0 + nx * h)
+        180 -> (x0 + (1f - nx) * w) to (y0 + ny * h)
+        270 -> (x0 + (1f - ny) * w) to (y0 + (1f - nx) * h)
+        else -> (x0 + nx * w) to (y0 + (1f - ny) * h)
+    }
+}
+
 private suspend fun savePdfAnnotations(
     context: Context,
     source: ResolvedPdfSource,
@@ -1249,9 +1328,8 @@ private suspend fun savePdfAnnotations(
             for (pageIdx in allPages) {
                 if (pageIdx !in 0 until doc.numberOfPages) continue
                 val page = doc.pages.get(pageIdx) ?: continue
-                val mediaBox = page.mediaBox
-                val pw = mediaBox.width
-                val ph = mediaBox.height
+                val box = page.cropBox ?: page.mediaBox
+                val rotation = page.rotation
 
                 PDPageContentStream(doc, page, PDPageContentStream.AppendMode.APPEND, true, true).use { cs ->
                     strokesByPage[pageIdx].orEmpty().forEach { stroke ->
@@ -1271,10 +1349,11 @@ private suspend fun savePdfAnnotations(
                                 cs.setStrokingColor(r, g, b)
                                 cs.setLineWidth(2.5f)
                             }
-                            val first = stroke.points.first()
-                            cs.moveTo(first.x * pw, ph - first.y * ph)
+                            val (fx, fy) = toPdfPoint(stroke.points.first().x, stroke.points.first().y, box, rotation)
+                            cs.moveTo(fx, fy)
                             stroke.points.drop(1).forEach { pt ->
-                                cs.lineTo(pt.x * pw, ph - pt.y * ph)
+                                val (px, py) = toPdfPoint(pt.x, pt.y, box, rotation)
+                                cs.lineTo(px, py)
                             }
                             cs.stroke()
                             if (stroke.isHighlight) {
@@ -1291,8 +1370,9 @@ private suspend fun savePdfAnnotations(
                         val boxW = 148f
                         val lineH = 11f
                         val boxH = (wrapped.size * lineH + 12f).coerceAtLeast(24f)
-                        val x = (note.normalizedPos.x * pw).coerceIn(4f, (pw - boxW - 4f).coerceAtLeast(4f))
-                        val yTop = (ph - note.normalizedPos.y * ph).coerceIn(boxH + 4f, ph - 4f)
+                        val (rawX, rawY) = toPdfPoint(note.normalizedPos.x, note.normalizedPos.y, box, rotation)
+                        val x = rawX.coerceIn(box.lowerLeftX + 4f, (box.upperRightX - boxW - 4f).coerceAtLeast(box.lowerLeftX + 4f))
+                        val yTop = rawY.coerceIn(box.lowerLeftY + boxH + 4f, (box.upperRightY - 4f).coerceAtLeast(box.lowerLeftY + boxH + 4f))
                         val yBottom = yTop - boxH
 
                         // Persist real PDF sticky-note annotation
@@ -1300,7 +1380,7 @@ private suspend fun savePdfAnnotations(
                             name = PDAnnotationText.NAME_NOTE
                             contents = note.text
                             color = PDColor(floatArrayOf(1f, 0.92f, 0.23f), PDDeviceRGB.INSTANCE)
-                            rectangle = PDRectangle(x, (yTop - 24f).coerceAtLeast(4f), 24f, 24f)
+                            rectangle = PDRectangle(x, (yTop - 24f).coerceAtLeast(box.lowerLeftY + 4f), 24f, 24f)
                             setOpen(false)
                         }
                         page.annotations.add(annot)
@@ -1333,14 +1413,15 @@ private suspend fun savePdfAnnotations(
                         val lines = textAnn.text.split('\n')
                             .map { sanitizeWinAnsi(it) }
                             .filter { it.isNotEmpty() }
-                        val x = (textAnn.normalizedPos.x * pw).coerceIn(4f, (pw - 24f).coerceAtLeast(4f))
-                        val baseY = (ph - textAnn.normalizedPos.y * ph - textAnn.fontSizePt)
-                            .coerceIn(8f, (ph - 8f).coerceAtLeast(8f))
+                        val (rawX, rawY) = toPdfPoint(textAnn.normalizedPos.x, textAnn.normalizedPos.y, box, rotation)
+                        val x = rawX.coerceIn(box.lowerLeftX + 4f, (box.upperRightX - 24f).coerceAtLeast(box.lowerLeftX + 4f))
+                        val baseY = (rawY - textAnn.fontSizePt)
+                            .coerceIn(box.lowerLeftY + 8f, (box.upperRightY - 8f).coerceAtLeast(box.lowerLeftY + 8f))
                         val lineStep = textAnn.fontSizePt * 1.25f
 
                         cs.setNonStrokingColor(r, g, b)
                         lines.forEachIndexed { idx, lineText ->
-                            val y = (baseY - idx * lineStep).coerceAtLeast(4f)
+                            val y = (baseY - idx * lineStep).coerceAtLeast(box.lowerLeftY + 4f)
                             runCatching {
                                 cs.beginText()
                                 cs.setFont(PDType1Font.HELVETICA, textAnn.fontSizePt)

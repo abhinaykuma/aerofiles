@@ -6,6 +6,7 @@ import android.os.Bundle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.mutableStateOf
+import androidx.core.content.IntentCompat
 import androidx.fragment.app.FragmentActivity
 import com.expressive.files.data.UpdateChecker
 import com.expressive.files.ui.FyloExpressiveApp
@@ -41,8 +42,18 @@ class MainActivity : FragmentActivity() {
         }
         val action = intent.action
         val dataUri = intent.data
-        if ((action == Intent.ACTION_VIEW || action == Intent.ACTION_EDIT) && dataUri != null) {
-            externalOpenUri.value = dataUri
+        val sendUri = if (action == Intent.ACTION_SEND) {
+            IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+        } else {
+            null
+        }
+        val targetUri = when (action) {
+            Intent.ACTION_VIEW, Intent.ACTION_EDIT -> dataUri
+            Intent.ACTION_SEND -> sendUri ?: dataUri
+            else -> null
+        }
+        if (targetUri != null) {
+            externalOpenUri.value = targetUri
         }
     }
 }

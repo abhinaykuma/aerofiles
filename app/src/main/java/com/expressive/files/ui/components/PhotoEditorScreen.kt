@@ -294,10 +294,11 @@ fun PhotoEditorScreen(
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     val bmp = previewBitmap
                     if (bmp != null) {
-                        val previewModifier = if (cropAspect.ratio != null) {
+                        val aspectRatio = cropAspect.ratio
+                        val previewModifier = if (aspectRatio != null) {
                             Modifier
                                 .padding(16.dp)
-                                .aspectRatio(cropAspect.ratio!!)
+                                .aspectRatio(aspectRatio)
                                 .clip(RoundedCornerShape(14.dp))
                                 .border(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.85f), RoundedCornerShape(14.dp))
                         } else {

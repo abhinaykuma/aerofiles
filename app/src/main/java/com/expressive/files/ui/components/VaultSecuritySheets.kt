@@ -884,11 +884,12 @@ private fun VaultPatternGrid(
                     )
                 }
             }
-            if (activeNodes.isNotEmpty() && dragPos != null) {
+            val currentDrag = dragPos
+            if (activeNodes.isNotEmpty() && currentDrag != null) {
                 drawLine(
                     color = primaryColor.copy(alpha = 0.55f),
                     start = centers[activeNodes.last()],
-                    end = dragPos!!,
+                    end = currentDrag,
                     strokeWidth = 6.dp.toPx(),
                     cap = StrokeCap.Round
                 )

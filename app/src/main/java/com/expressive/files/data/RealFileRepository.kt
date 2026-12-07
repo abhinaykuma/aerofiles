@@ -1512,7 +1512,8 @@ class RealFileRepository(
             val displayName = metaLines?.firstOrNull()?.let { File(it).name }
                 ?: encFile.name.removeSuffix(".aes")
             val previewDir = File(context.cacheDir, "vault_preview").apply { mkdirs() }
-            val outFile = File(previewDir, displayName)
+            val uniquePrefix = encFile.name.hashCode().toUInt().toString(16)
+            val outFile = File(previewDir, "${uniquePrefix}_$displayName")
             var succeeded = false
             try {
                 openVaultInputWithFallback(encFile).use { input ->
@@ -1921,15 +1922,15 @@ class RealFileRepository(
         val pictures = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES)
         val candidates = mutableListOf<File>()
         listOf(dcim, pictures).forEach { dir ->
-            if (dir.exists()) {
-                dir.walkTopDown().maxDepth(3).forEach { f ->
-                    if (f.isFile && f.length() > 8192L &&
-                        f.extension.lowercase() in setOf("jpg", "jpeg", "png", "webp")
-                    ) {
-                        candidates += f
+            if (dir.exists() && candidates.size < 400) {
+                dir.walkTopDown()
+                    .maxDepth(3)
+                    .filter { f ->
+                        f.isFile && f.length() > 8192L &&
+                            f.extension.lowercase() in setOf("jpg", "jpeg", "png", "webp")
                     }
-                    if (candidates.size >= 400) return@forEach
-                }
+                    .take(400 - candidates.size)
+                    .forEach { candidates += it }
             }
         }
         val sorted = candidates.sortedBy { it.lastModified() }

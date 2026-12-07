@@ -259,7 +259,7 @@ fun OfficeViewerScreen(
                 }
             }
             else -> {
-                val html = wordHtml!!
+                val html = wordHtml.orEmpty()
                 DisposableEffect(Unit) {
                     onDispose {
                         webViewRef?.let { wv ->

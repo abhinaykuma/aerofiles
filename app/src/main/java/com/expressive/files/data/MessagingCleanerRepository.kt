@@ -75,11 +75,13 @@ class MessagingCleanerRepository {
 
         for ((id, appAndTitle, candidateDirs) in targets) {
             val foundFiles = mutableListOf<File>()
+            val existingDirs = mutableListOf<String>()
             var primaryFolder = candidateDirs.first()
             for (path in candidateDirs) {
                 val dir = File(path)
                 if (dir.exists() && dir.isDirectory) {
-                    primaryFolder = path
+                    if (existingDirs.isEmpty()) primaryFolder = path
+                    existingDirs += path
                     collectFilesRecursive(dir, foundFiles)
                 }
             }
@@ -102,6 +104,7 @@ class MessagingCleanerRepository {
                     appName = appAndTitle.first,
                     bucketTitle = appAndTitle.second,
                     folderPath = primaryFolder,
+                    folderPaths = existingDirs,
                     totalBytes = totalBytes,
                     sizeLabel = formatFileSize(totalBytes),
                     itemCount = foundFiles.size,

@@ -4,9 +4,9 @@
 
 **A modern, offline-first Material You 3 Expressive file manager for Android — built with Jetpack Compose, spring physics, AES-256 Vault security, built-in OCR scanner, Photo Editor, and native Office & Media viewers.**
 
-[![Latest Release](https://img.shields.io/badge/Release-v2.5-6750A4?style=for-the-badge&logo=github)](https://github.com/abhinaykuma/aerofiles/releases/latest)
-[![Download APK](https://img.shields.io/badge/Download-aerofiles.v2.5.apk_(Full)-2E7D32?style=for-the-badge&logo=android)](https://github.com/abhinaykuma/aerofiles/releases/download/v2.5/aerofiles.v2.5.apk)
-[![Download FOSS APK](https://img.shields.io/badge/Download-FOSS_APK_(Zero_GMS)-00897B?style=for-the-badge&logo=fdroid)](https://github.com/abhinaykuma/aerofiles/releases/download/v2.5/foss-aerofiles.v2.5.apk)
+[![Latest Release](https://img.shields.io/badge/Release-v2.6-6750A4?style=for-the-badge&logo=github)](https://github.com/abhinaykuma/aerofiles/releases/latest)
+[![Download APK](https://img.shields.io/badge/Download-aerofiles.v2.6.apk_(Full)-2E7D32?style=for-the-badge&logo=android)](https://github.com/abhinaykuma/aerofiles/releases/download/v2.6/aerofiles.v2.6.apk)
+[![Download FOSS APK](https://img.shields.io/badge/Download-FOSS_APK_(Zero_GMS)-00897B?style=for-the-badge&logo=fdroid)](https://github.com/abhinaykuma/aerofiles/releases/download/v2.6/foss-aerofiles.v2.6.apk)
 [![Obtainium](https://img.shields.io/badge/Auto--Update-Obtainium-1E88E5?style=for-the-badge&logo=android)](https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/abhinaykuma/aerofiles)
 [![License: MIT](https://img.shields.io/badge/License-MIT-orange?style=for-the-badge)](LICENSE)
 

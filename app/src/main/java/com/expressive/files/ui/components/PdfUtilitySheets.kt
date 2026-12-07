@@ -56,6 +56,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -77,7 +78,9 @@ import com.expressive.files.data.formatFileSize
 import com.expressive.files.ui.motion.MotionSpecs
 import com.expressive.files.ui.motion.bouncyContentSize
 import com.expressive.files.ui.theme.ExpressiveRadius
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -253,7 +256,7 @@ fun ImagesToPdfSheetContent(
                                 index = idx,
                                 total = selectedUris.size,
                                 uri = uri,
-                                displayName = remember(uri) { queryUriDisplayName(context, uri) },
+                                displayName = rememberUriDisplayName(context, uri),
                                 enabled = !isProcessing,
                                 onMoveUp = {
                                     if (idx > 0) selectedUris = selectedUris.swapItems(idx, idx - 1)
@@ -398,9 +401,12 @@ fun HtmlToPdfSheetContent(
             selectedHtmlUri = uri
             errorMsg = null
             createdFile = null
-            val name = queryUriDisplayName(context, uri).substringBeforeLast('.')
-            if (name.isNotBlank() && outputName == "WebPage_PDF") {
-                outputName = name
+            scope.launch {
+                val name = withContext(Dispatchers.IO) { queryUriDisplayName(context, uri) }
+                    .substringBeforeLast('.')
+                if (name.isNotBlank() && outputName == "WebPage_PDF") {
+                    outputName = name
+                }
             }
         }
     }
@@ -471,7 +477,7 @@ fun HtmlToPdfSheetContent(
                                 ) {
                                     Icon(Icons.Rounded.Code, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                     Text(
-                                        text = queryUriDisplayName(context, uri),
+                                        text = rememberUriDisplayName(context, uri),
                                         style = MaterialTheme.typography.titleSmall,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
@@ -679,7 +685,7 @@ fun SplitPdfSheetContent(
                     ) {
                         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                text = queryUriDisplayName(context, uri),
+                                text = rememberUriDisplayName(context, uri),
                                 style = MaterialTheme.typography.titleSmall,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -973,7 +979,7 @@ fun MergePdfSheetContent(
                             OrderedPdfRow(
                                 index = idx,
                                 total = selectedPdfs.size,
-                                displayName = remember(uri) { queryUriDisplayName(context, uri) },
+                                displayName = rememberUriDisplayName(context, uri),
                                 enabled = !isProcessing,
                                 onMoveUp = {
                                     if (idx > 0) selectedPdfs = selectedPdfs.swapItems(idx, idx - 1)
@@ -1353,9 +1359,19 @@ private fun <T> List<T>.swapItems(fromIndex: Int, toIndex: Int): List<T> {
     }
 }
 
+@Composable
+private fun rememberUriDisplayName(context: Context, uri: Uri): String {
+    val fallback = uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "Selected file"
+    val state by produceState(initialValue = fallback, uri) {
+        value = withContext(Dispatchers.IO) { queryUriDisplayName(context, uri) }
+    }
+    return state
+}
+
 private fun queryUriDisplayName(context: Context, uri: Uri): String {
-    if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
-        return File(uri.path!!).name
+    val rawPath = uri.path
+    if (uri.scheme == "file" && !rawPath.isNullOrBlank()) {
+        return File(rawPath).name
     }
     var name: String? = null
     runCatching {

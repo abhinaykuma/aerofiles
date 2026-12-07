@@ -1,0 +1,3 @@
+- Smart Automation Cleanup: Removed Auto-Upload to Drive and streamlined Automation Hub to Smart rules.
+- Bug & Crash Fixes: Fixed picked/shared PDF annotation saves, rotated PDF coordinates, infinite WorkManager flow leak, ACTION_SEND sharing, Print/HTML PDF stability, multi-folder WhatsApp/Telegram cleaning, and removed all non-null assertions.
+- Performance Boost: 6-pass direct JPEG PDF compression, throttled background scans, and non-closing atomic fsync writes.

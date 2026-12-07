@@ -163,6 +163,7 @@ data class MessagingClutterGroup(
     val appName: String,
     val bucketTitle: String,
     val folderPath: String,
+    val folderPaths: List<String> = emptyList(),
     val totalBytes: Long,
     val sizeLabel: String,
     val itemCount: Int,
@@ -225,8 +226,7 @@ enum class JanitorActionType(val label: String) {
     EXTRACT_ZIP("Extract Archive"),
     COMPRESS_WEBP("Compress to WebP"),
     LOCK_IN_VAULT("Encrypt to Vault"),
-    MOVE_TO_TRASH("Move to Bin"),
-    UPLOAD_TO_DRIVE("Upload / Send to Drive")
+    MOVE_TO_TRASH("Move to Bin")
 }
 
 @Serializable

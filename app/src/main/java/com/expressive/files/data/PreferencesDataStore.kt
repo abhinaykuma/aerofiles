@@ -38,6 +38,7 @@ class PreferencesDataStore(private val context: Context) {
         val CATEGORY_ORDER = stringPreferencesKey("smart_category_order_json")
         val HOME_SECTION_ORDER = stringPreferencesKey("home_section_order_json")
         val JANITOR_RULES_V7_SEEDED = booleanPreferencesKey("janitor_rules_v7_seeded")
+        val JANITOR_RULES_V8_PRUNED = booleanPreferencesKey("janitor_rules_v8_pruned")
         val VAULT_LOCK_TYPE = stringPreferencesKey("vault_lock_type")
         val VAULT_CREDENTIAL_HASH = stringPreferencesKey("vault_credential_hash")
         val VAULT_CREDENTIAL_SALT = stringPreferencesKey("vault_credential_salt")
@@ -76,7 +77,7 @@ class PreferencesDataStore(private val context: Context) {
 
     val janitorLogsFlow: Flow<List<JanitorLogEntry>> = context.aeroDataStore.data.map { prefs ->
         val raw = prefs[Keys.JANITOR_LOGS] ?: return@map emptyList()
-        runCatching { json.decodeFromString<List<JanitorLogEntry>>(raw) }.getOrDefault(emptyList())
+        decodeLogsSafely(raw)
     }
 
     val categoryOrderFlow: Flow<List<FileCategory>> = context.aeroDataStore.data.map { prefs ->
@@ -151,8 +152,12 @@ class PreferencesDataStore(private val context: Context) {
             val filtered = org.json.JSONArray()
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
-                if (obj.optString("id") == "rule_auto_whatsapp" ||
-                    obj.optString("actionType") == "SEND_TO_WHATSAPP"
+                val id = obj.optString("id")
+                val action = obj.optString("actionType")
+                if (id == "rule_auto_whatsapp" ||
+                    id == "rule_auto_drive" ||
+                    action == "SEND_TO_WHATSAPP" ||
+                    action == "UPLOAD_TO_DRIVE"
                 ) continue
                 filtered.put(obj)
             }
@@ -160,10 +165,27 @@ class PreferencesDataStore(private val context: Context) {
         }.getOrElse { defaultJanitorRules() }
     }
 
+    private fun decodeLogsSafely(raw: String): List<JanitorLogEntry> {
+        return runCatching {
+            val arr = org.json.JSONArray(raw)
+            val filtered = org.json.JSONArray()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val recs = obj.optJSONArray("actionRecords")
+                val hasLegacyAction = recs != null && (0 until recs.length()).any { idx ->
+                    val action = recs.optJSONObject(idx)?.optString("actionType")
+                    action == "SEND_TO_WHATSAPP" || action == "UPLOAD_TO_DRIVE"
+                }
+                if (!hasLegacyAction) filtered.put(obj)
+            }
+            json.decodeFromString<List<JanitorLogEntry>>(filtered.toString())
+        }.getOrDefault(emptyList())
+    }
+
     suspend fun ensureLatestDefaultRules() {
         runCatching {
             context.aeroDataStore.edit { prefs ->
-                if (prefs[Keys.JANITOR_RULES_V7_SEEDED] == true) return@edit
+                if (prefs[Keys.JANITOR_RULES_V8_PRUNED] == true) return@edit
                 val existingRaw = prefs[Keys.JANITOR_RULES]
                 val current = if (existingRaw.isNullOrBlank()) {
                     defaultJanitorRules()
@@ -177,6 +199,7 @@ class PreferencesDataStore(private val context: Context) {
                 }
                 prefs[Keys.JANITOR_RULES] = json.encodeToString(current)
                 prefs[Keys.JANITOR_RULES_V7_SEEDED] = true
+                prefs[Keys.JANITOR_RULES_V8_PRUNED] = true
             }
         }
     }
@@ -250,9 +273,7 @@ class PreferencesDataStore(private val context: Context) {
 
     suspend fun appendJanitorLog(entry: JanitorLogEntry) {
         context.aeroDataStore.edit { prefs ->
-            val current = prefs[Keys.JANITOR_LOGS]?.let {
-                runCatching { json.decodeFromString<List<JanitorLogEntry>>(it) }.getOrDefault(emptyList())
-            } ?: emptyList()
+            val current = prefs[Keys.JANITOR_LOGS]?.let { decodeLogsSafely(it) } ?: emptyList()
             val updated = (listOf(entry) + current).take(30)
             prefs[Keys.JANITOR_LOGS] = json.encodeToString(updated)
         }
@@ -260,9 +281,7 @@ class PreferencesDataStore(private val context: Context) {
 
     suspend fun markLogUndone(timestampMillis: Long, ruleName: String) {
         context.aeroDataStore.edit { prefs ->
-            val current = prefs[Keys.JANITOR_LOGS]?.let {
-                runCatching { json.decodeFromString<List<JanitorLogEntry>>(it) }.getOrDefault(emptyList())
-            } ?: return@edit
+            val current = prefs[Keys.JANITOR_LOGS]?.let { decodeLogsSafely(it) } ?: return@edit
             val updated = current.map { log ->
                 if (log.timestampMillis == timestampMillis && log.ruleName == ruleName) {
                     log.copy(undone = true)
@@ -286,7 +305,6 @@ class PreferencesDataStore(private val context: Context) {
     companion object {
         fun defaultJanitorRules(): List<JanitorRule> {
             val download = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).absolutePath
-            val docs = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS).absolutePath
             val root = Environment.getExternalStorageDirectory().absolutePath
             val picturesScreenshots = "${Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES).absolutePath}/Screenshots"
             return listOf(
@@ -333,17 +351,6 @@ class PreferencesDataStore(private val context: Context) {
                     actionType = JanitorActionType.MOVE_TO_TRASH,
                     destinationFolderPath = "",
                     minAgeDays = 7
-                ),
-                JanitorRule(
-                    id = "rule_auto_drive",
-                    name = "Auto-Upload Folder to Drive",
-                    isEnabled = false,
-                    triggerType = JanitorTriggerType.ON_FILE_CREATED,
-                    sourceFolderPath = "$docs/DriveSync",
-                    extensions = emptyList(),
-                    actionType = JanitorActionType.UPLOAD_TO_DRIVE,
-                    destinationFolderPath = "",
-                    minAgeDays = 0
                 )
             )
         }

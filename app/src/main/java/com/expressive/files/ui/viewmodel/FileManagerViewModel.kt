@@ -59,6 +59,7 @@ import com.expressive.files.service.AudioPlaybackManager
 import com.expressive.files.service.AudioTrackDetails
 import com.expressive.files.service.FileTransferService
 import com.expressive.files.service.JanitorScheduler
+import com.expressive.files.service.TransferQueueService
 import com.expressive.files.service.WifiTransferServer
 import com.expressive.files.shizuku.ShizukuBridge
 import com.expressive.files.ui.theme.ThemeMode
@@ -74,6 +75,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
@@ -222,6 +224,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     private var globalSearchJob: Job? = null
     private var mediaObserverJob: Job? = null
     private var lastFullRefreshAtMillis: Long = 0L
+    private var lastHeavyBackgroundScanAtMillis: Long = 0L
     private var lastLightHomeRefreshAtMillis: Long = 0L
     @Volatile
     private var suppressMediaObserverUntilMillis: Long = 0L
@@ -443,6 +446,13 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             }
         }
         viewModelScope.launch(safeHandler) {
+            TransferQueueService.serviceStatusMessage.collect { msg ->
+                if (!msg.isNullOrBlank()) {
+                    _uiState.update { it.copy(statusBanner = msg) }
+                }
+            }
+        }
+        viewModelScope.launch(safeHandler) {
             FileTransferService.completionEvents.collect { msg ->
                 if (!msg.isNullOrBlank()) {
                     markSelfMediaWrite()
@@ -546,19 +556,24 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             reloadCurrentList()
             if (_uiState.value.isDualPane) reloadSecondaryPane()
 
-            // Non-blocking secondary background scans
-            val cleanupDeferred = async { repository.scanCleanupSuggestions() }
-            val clutterDeferred = async { if (allAccess) messagingCleaner.scanMessagingClutter() else emptyList() }
-            val cleanup = cleanupDeferred.await()
-            val clutter = clutterDeferred.await()
-            _uiState.update { s ->
-                s.copy(
-                    cleanupSuggestions = cleanup,
-                    messagingClutter = clutter
-                )
+            // Non-blocking secondary background scans (throttled to avoid re-walking thousands of files on every quick edit)
+            val nowBg = System.currentTimeMillis()
+            val shouldRunHeavyBg = force || lastHeavyBackgroundScanAtMillis == 0L || (nowBg - lastHeavyBackgroundScanAtMillis) >= 60_000L
+            if (shouldRunHeavyBg) {
+                lastHeavyBackgroundScanAtMillis = nowBg
+                val cleanupDeferred = async { repository.scanCleanupSuggestions() }
+                val clutterDeferred = async { if (allAccess) messagingCleaner.scanMessagingClutter() else emptyList() }
+                val cleanup = cleanupDeferred.await()
+                val clutter = clutterDeferred.await()
+                _uiState.update { s ->
+                    s.copy(
+                        cleanupSuggestions = cleanup,
+                        messagingClutter = clutter
+                    )
+                }
+                val latest = _uiState.value
+                repository.warmSearchIndex(latest.bookmarks, latest.colorTags)
             }
-            val latest = _uiState.value
-            repository.warmSearchIndex(latest.bookmarks, latest.colorTags)
         }
     }
 
@@ -691,9 +706,14 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         }
         _uiState.update { s ->
             val lockedState = if (leavingVault) {
+                val fallbackRoot = resolveInternalRootFallback()
                 s.copy(
                     isVaultUnlocked = false,
                     showVaultUnlock = false,
+                    currentVolumeId = if (s.currentVolumeKind == StorageVolumeKind.VAULT) "internal" else s.currentVolumeId,
+                    currentVolumeKind = if (s.currentVolumeKind == StorageVolumeKind.VAULT) StorageVolumeKind.INTERNAL else s.currentVolumeKind,
+                    currentPath = if (s.currentVolumeKind == StorageVolumeKind.VAULT) fallbackRoot else s.currentPath,
+                    pathBreadcrumbs = if (s.currentVolumeKind == StorageVolumeKind.VAULT) listOf(BreadcrumbItem("Internal Storage", fallbackRoot)) else s.pathBreadcrumbs,
                     directoryItems = if (s.currentVolumeKind == StorageVolumeKind.VAULT) emptyList() else s.directoryItems
                 )
             } else {
@@ -1876,15 +1896,17 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             markSelfMediaWrite()
             val allPaths = withContext(Dispatchers.IO) {
                 selected.flatMap { grp ->
-                    val dir = File(grp.folderPath)
-                    if (dir.exists()) {
-                        dir.walkTopDown()
-                            .filter { it.isFile && !it.name.equals(".nomedia", true) }
-                            .map { it.absolutePath }
-                            .toList()
-                    } else {
-                        grp.items.map { it.path }
+                    val dirs = grp.folderPaths.ifEmpty { listOf(grp.folderPath) }
+                    val scanned = dirs.flatMap { path ->
+                        val dir = File(path)
+                        if (dir.exists()) {
+                            dir.walkTopDown()
+                                .filter { it.isFile && !it.name.equals(".nomedia", true) }
+                                .map { it.absolutePath }
+                                .toList()
+                        } else emptyList()
                     }
+                    scanned.ifEmpty { grp.items.map { it.path } }.distinct()
                 }
             }
             val res = repository.moveToTrash(allPaths)
@@ -1901,7 +1923,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun toggleJanitorRule(ruleId: String) {
-        viewModelScope.launch {
+        viewModelScope.launch(safeHandler) {
             val updated = _uiState.value.janitorRules.map { r ->
                 if (r.id == ruleId) r.copy(isEnabled = !r.isEnabled) else r
             }
@@ -1910,7 +1932,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun saveJanitorRule(rule: JanitorRule) {
-        viewModelScope.launch {
+        viewModelScope.launch(safeHandler) {
             val current = _uiState.value.janitorRules.toMutableList()
             val idx = current.indexOfFirst { it.id == rule.id }
             if (idx >= 0) current[idx] = rule else current += rule
@@ -1925,7 +1947,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun deleteJanitorRule(ruleId: String) {
-        viewModelScope.launch {
+        viewModelScope.launch(safeHandler) {
             val updated = _uiState.value.janitorRules.filterNot { it.id == ruleId }
             dataStore.saveJanitorRules(updated)
             showStatus("Deleted Janitor rule")
@@ -1939,20 +1961,27 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             val workId = withContext(Dispatchers.IO) {
                 JanitorScheduler.runNow(getApplication(), singleRuleId)
             }
-            WorkManager.getInstance(getApplication()).getWorkInfoByIdFlow(workId).collect { info ->
-                if (info?.state == WorkInfo.State.SUCCEEDED) {
+            val finalInfo = kotlinx.coroutines.withTimeoutOrNull(120_000L) {
+                WorkManager.getInstance(getApplication())
+                    .getWorkInfoByIdFlow(workId)
+                    .first { it != null && it.state.isFinished }
+            }
+            when (finalInfo?.state) {
+                WorkInfo.State.SUCCEEDED -> {
                     showStatus("Automation rules finished")
                     refreshAll()
-                } else if (info?.state == WorkInfo.State.FAILED) {
+                }
+                WorkInfo.State.FAILED, WorkInfo.State.CANCELLED -> {
                     showStatus("Automation run failed — check permissions")
                 }
+                else -> Unit
             }
         }
     }
 
     fun undoAutomationLog(entry: JanitorLogEntry) {
         if (entry.undone || entry.actionRecords.isEmpty()) return
-        viewModelScope.launch {
+        viewModelScope.launch(safeHandler) {
             markSelfMediaWrite()
             var reverted = 0
             withContext(Dispatchers.IO) {
@@ -2018,10 +2047,6 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                             if (trashPath != null && repository.restoreFromTrash(trashPath).isSuccess) {
                                 reverted++
                             }
-                        }
-                        JanitorActionType.UPLOAD_TO_DRIVE -> {
-                            // Notification-based handoff only; mark reviewed
-                            reverted++
                         }
                     }
                 }
@@ -2947,8 +2972,9 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         mediaObserverJob?.cancel()
         audioPlayer.release()
         runCatching { wifiServer?.stop() }
-        runCatching {
-            File(getApplication<Application>().cacheDir, "vault_preview").deleteRecursively()
+        val vaultCache = File(getApplication<Application>().cacheDir, "vault_preview")
+        if (vaultCache.exists()) {
+            Thread { runCatching { vaultCache.deleteRecursively() } }.start()
         }
         super.onCleared()
     }

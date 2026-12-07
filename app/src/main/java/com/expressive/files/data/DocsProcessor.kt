@@ -23,10 +23,14 @@ import com.expressive.files.ui.components.PowerPointParser
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.pdmodel.PDPage
+import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
+import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
 import com.tom_roush.pdfbox.pdmodel.encryption.AccessPermission
 import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
 import com.tom_roush.pdfbox.pdmodel.encryption.StandardProtectionPolicy
 import com.tom_roush.pdfbox.pdmodel.font.PDType1Font
+import com.tom_roush.pdfbox.pdmodel.graphics.image.JPEGFactory
 import com.tom_roush.pdfbox.pdmodel.graphics.state.RenderingMode
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import com.tom_roush.pdfbox.text.TextPosition
@@ -487,87 +491,73 @@ object DocsProcessor {
         }
         if (losslessWithinBudget) return
 
-        // Attempt 2: Stream page-by-page rasterized JPEG compression to temp files on disk (zero full-PDF RAM buffer)
+        // Attempt 2: Stream page-by-page JPEG directly via PDFBox JPEGFactory (preserves exact quality, zero ARGB re-decode)
         var bestFile: File? = null
+        var bestLen = Long.MAX_VALUE
         try {
             ParcelFileDescriptor.open(srcFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
                 PdfRenderer(pfd).use { renderer ->
                     val pageCount = renderer.pageCount.coerceAtLeast(1)
-                    val scales = listOf(1.0f, 0.78f, 0.60f, 0.45f, 0.34f, 0.26f)
-                    val qualities = listOf(82, 65, 48, 34, 24)
+                    val presets = listOf(
+                        1.0f to 80,
+                        0.82f to 66,
+                        0.66f to 52,
+                        0.50f to 38,
+                        0.38f to 26,
+                        0.28f to 18
+                    )
 
-                    for (scale in scales) {
-                        var foundWithinBudget = false
-                        for (q in qualities) {
-                            val candidateFile = File.createTempFile("aeropdf_cmp_", ".pdf", context.cacheDir)
-                            var keepCandidate = false
-                            try {
-                                val pdfDoc = PdfDocument()
-                                try {
-                                    for (i in 0 until pageCount) {
-                                        renderer.openPage(i).use { page ->
-                                            val w = (page.width * scale).toInt().coerceIn(220, 1400)
-                                            val h = (page.height * scale).toInt().coerceIn(280, 1900)
-                                            val rawBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                                            val jpgFile = File.createTempFile("aeropdf_pg_", ".jpg", context.cacheDir)
-                                            try {
-                                                rawBmp.eraseColor(Color.WHITE)
-                                                page.render(rawBmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                                                FileOutputStream(jpgFile).use { jOut ->
-                                                    rawBmp.compress(Bitmap.CompressFormat.JPEG, q, jOut)
-                                                }
-                                            } finally {
-                                                rawBmp.recycle()
-                                            }
+                    for ((scale, q) in presets) {
+                        val candidateFile = File.createTempFile("aeropdf_cmp_", ".pdf", context.cacheDir)
+                        var keepCandidate = false
+                        try {
+                            PDDocument(MemoryUsageSetting.setupTempFileOnly()).use { outPd ->
+                                for (i in 0 until pageCount) {
+                                    renderer.openPage(i).use { page ->
+                                        val ptW = page.width.toFloat().coerceAtLeast(72f)
+                                        val ptH = page.height.toFloat().coerceAtLeast(72f)
+                                        val w = (ptW * scale).toInt().coerceIn(220, 1400)
+                                        val h = (ptH * scale).toInt().coerceIn(280, 1900)
+                                        val rawBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                                        val jpegBytes = try {
+                                            rawBmp.eraseColor(Color.WHITE)
+                                            page.render(rawBmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                            val baos = java.io.ByteArrayOutputStream()
+                                            rawBmp.compress(Bitmap.CompressFormat.JPEG, q, baos)
+                                            baos.toByteArray()
+                                        } finally {
+                                            rawBmp.recycle()
+                                        }
 
-                                            val jpgBmp = try {
-                                                BitmapFactory.decodeFile(jpgFile.absolutePath)
-                                            } finally {
-                                                jpgFile.delete()
-                                            }
-                                            val pdfPage = pdfDoc.startPage(
-                                                PdfDocument.PageInfo.Builder(page.width, page.height, i + 1).create()
-                                            )
-                                            try {
-                                                if (jpgBmp != null) {
-                                                    pdfPage.canvas.drawBitmap(
-                                                        jpgBmp,
-                                                        null,
-                                                        Rect(0, 0, page.width, page.height),
-                                                        Paint(Paint.FILTER_BITMAP_FLAG)
-                                                    )
-                                                }
-                                            } finally {
-                                                jpgBmp?.recycle()
-                                                pdfDoc.finishPage(pdfPage)
-                                            }
+                                        val outPage = PDPage(PDRectangle(ptW, ptH))
+                                        outPd.addPage(outPage)
+                                        val pdImg = JPEGFactory.createFromByteArray(outPd, jpegBytes)
+                                        PDPageContentStream(outPd, outPage).use { cs ->
+                                            cs.drawImage(pdImg, 0f, 0f, ptW, ptH)
                                         }
                                     }
-                                    FileOutputStream(candidateFile).use { fos -> pdfDoc.writeTo(fos) }
-                                } finally {
-                                    pdfDoc.close()
                                 }
-
-                                val candLen = candidateFile.length()
-                                if (candLen > 0 && (bestFile == null || candLen < bestFile!!.length())) {
-                                    bestFile?.delete()
-                                    bestFile = candidateFile
-                                    keepCandidate = true
-                                }
-                                if (candLen in 1..targetBytes) {
-                                    foundWithinBudget = true
-                                    break
-                                }
-                            } finally {
-                                if (!keepCandidate) candidateFile.delete()
+                                FileOutputStream(candidateFile).use { fos -> outPd.save(fos) }
                             }
+
+                            val candLen = candidateFile.length()
+                            if (candLen > 0L && (bestFile == null || candLen < bestLen)) {
+                                bestFile?.delete()
+                                bestFile = candidateFile
+                                bestLen = candLen
+                                keepCandidate = true
+                            }
+                            if (candLen in 1..targetBytes) {
+                                break
+                            }
+                        } finally {
+                            if (!keepCandidate) candidateFile.delete()
                         }
-                        if (foundWithinBudget) break
                     }
                 }
             }
 
-            val finalSource = bestFile?.takeIf { it.exists() && it.length() > 0L } ?: srcFile
+            val finalSource = bestFile?.takeIf { it.exists() && it.length() in 1 until srcFile.length() } ?: srcFile
             if (finalSource != outFile) {
                 AtomicFileOperations.atomicCopy(finalSource, outFile)
             }
@@ -586,6 +576,7 @@ object DocsProcessor {
             0.40f to 34
         )
         var bestFile: File? = null
+        var bestLen = Long.MAX_VALUE
 
         try {
             ZipFile(srcFile).use { zip ->
@@ -614,9 +605,10 @@ object DocsProcessor {
                             }
                         }
                         val candLen = candidateFile.length()
-                        if (candLen > 0 && (bestFile == null || candLen < bestFile!!.length())) {
+                        if (candLen > 0L && (bestFile == null || candLen < bestLen)) {
                             bestFile?.delete()
                             bestFile = candidateFile
+                            bestLen = candLen
                             keepCandidate = true
                         }
                         if (candLen in 1..targetBytes) break
@@ -625,7 +617,7 @@ object DocsProcessor {
                     }
                 }
             }
-            val finalSource = bestFile?.takeIf { it.exists() && it.length() > 0L } ?: srcFile
+            val finalSource = bestFile?.takeIf { it.exists() && it.length() in 1 until srcFile.length() } ?: srcFile
             AtomicFileOperations.atomicCopy(finalSource, outFile)
         } finally {
             bestFile?.delete()
@@ -1194,7 +1186,7 @@ object DocsProcessor {
                 }
             }
 
-            fun startPage(landscape: Boolean) {
+            fun startPage(landscape: Boolean): PdfDocument.Page {
                 finishCurrentPageIfOpen()
                 isLandscapePage = landscape
                 pageWidth = if (landscape) 842 else 595
@@ -1206,13 +1198,11 @@ object DocsProcessor {
                 page.canvas.drawColor(Color.WHITE)
                 currentPage = page
                 y = margin
+                return page
             }
 
-            fun ensurePageStarted(landscape: Boolean) {
-                if (currentPage == null) {
-                    startPage(landscape)
-                }
-            }
+            fun ensurePageStarted(landscape: Boolean): PdfDocument.Page =
+                currentPage ?: startPage(landscape)
 
             fun drawStaticLayoutPaginated(
                 text: String,
@@ -1243,7 +1233,8 @@ object DocsProcessor {
                     if (y + firstLineHeight > pageHeight - margin && y > margin + 1f) {
                         startPage(isLandscapePage)
                     }
-                    val canvas = currentPage!!.canvas
+                    val activePage = ensurePageStarted(isLandscapePage)
+                    val canvas = activePage.canvas
                     val startTop = layout.getLineTop(lineIdx)
                     val available = (pageHeight - margin) - y
                     var endLine = lineIdx
@@ -1311,7 +1302,7 @@ object DocsProcessor {
                     isHeaderRow: Boolean,
                     isZebra: Boolean
                 ) {
-                    val canvas = currentPage!!.canvas
+                    val canvas = ensurePageStarted(isLandscapePage).canvas
                     var cx = margin
                     for (localIdx in 0 until sliceCols) {
                         val cw = colWidths[localIdx]
@@ -1387,7 +1378,7 @@ object DocsProcessor {
 
                 if (section.startOnNewPage && needsLandscape) {
                     // Subtle top accent bar for slides/sheets
-                    currentPage!!.canvas.drawRect(margin, y, pageWidth - margin, y + 3f, accentRulePaint)
+                    ensurePageStarted(needsLandscape).canvas.drawRect(margin, y, pageWidth - margin, y + 3f, accentRulePaint)
                     y += 10f
                 }
 
@@ -1488,7 +1479,7 @@ object DocsProcessor {
                 dataRows.forEachIndexed { rIdx, rowValues ->
                     val row = sheet.createRow(rIdx)
                     rowValues.forEachIndexed { cIdx, cellVal ->
-                        row.createCell(cIdx).setCellValue(cellVal)
+                        row.createCell(cIdx).setCellValue(cellVal.take(32_767))
                     }
                 }
             }
@@ -1655,6 +1646,12 @@ object DocsProcessor {
     private fun createOutputDocFile(base: String, ext: String): File {
         val docsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
         val outDir = File(docsDir, "AeroFiles").apply { mkdirs() }
-        return File(outDir, "${base}_${System.currentTimeMillis() % 100000}.$ext")
+        var candidate = File(outDir, "$base.$ext")
+        var idx = 1
+        while (candidate.exists()) {
+            candidate = File(outDir, "${base}_$idx.$ext")
+            idx++
+        }
+        return candidate
     }
 }

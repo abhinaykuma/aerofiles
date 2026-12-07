@@ -1157,15 +1157,6 @@ private fun JanitorRuleEditorSheetContent(
         }
         if (needsDestFolder) {
             OutlinedTextField(value = dest, onValueChange = { dest = it }, label = { Text("Destination folder path") }, singleLine = true, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth())
-        } else if (actionType == JanitorActionType.UPLOAD_TO_DRIVE) {
-            Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.secondaryContainer) {
-                Text(
-                    text = "Automatically detects new files in the watched folder and prepares a 1-tap Google Drive upload.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                    modifier = Modifier.padding(12.dp)
-                )
-            }
         }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             BouncyButton(onClick = onCancel, text = "Cancel", containerColor = MaterialTheme.colorScheme.surfaceContainerHigh, contentColor = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
