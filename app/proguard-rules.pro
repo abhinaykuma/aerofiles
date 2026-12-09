@@ -113,20 +113,6 @@
 -dontwarn okio.**
 
 # =====================================================================
-# Shizuku AIDL & UserService
-# =====================================================================
--keep class rikka.shizuku.** { *; }
--keep interface rikka.shizuku.** { *; }
--keep class moe.shizuku.** { *; }
--keep class com.expressive.files.shizuku.** { *; }
--keep class * implements android.os.IInterface { *; }
--keepclassmembers class * extends android.os.Binder {
-    public static *** asInterface(android.os.IBinder);
-}
--dontwarn rikka.shizuku.**
--dontwarn moe.shizuku.**
-
-# =====================================================================
 # ML Kit Document Scanner & Text Recognition (full flavor; harmlessly ignored in foss)
 # =====================================================================
 -keep class com.google.mlkit.** { *; }

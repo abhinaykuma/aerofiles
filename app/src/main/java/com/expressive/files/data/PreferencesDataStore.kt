@@ -1,10 +1,10 @@
 package com.expressive.files.data
 
 import android.content.Context
-import android.os.Environment
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -27,8 +27,15 @@ class PreferencesDataStore(private val context: Context) {
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val AMOLED_BLACK = booleanPreferencesKey("amoled_black")
         val DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
+        val ACCENT_PRESET = stringPreferencesKey("accent_preset")
         val CORNER_RADIUS = floatPreferencesKey("corner_radius_dp")
         val NAV_BAR_FLOATING = booleanPreferencesKey("nav_bar_floating")
+        val SHOW_NAV_LABELS = booleanPreferencesKey("show_nav_bar_labels")
+        val UI_DENSITY = stringPreferencesKey("ui_density")
+        val MOTION_FEEL = stringPreferencesKey("motion_feel")
+        val GRID_COLUMNS = intPreferencesKey("grid_columns")
+        val SHOW_FILE_EXTENSIONS = booleanPreferencesKey("show_file_extensions")
+        val SHOW_HIDDEN_FILES = booleanPreferencesKey("show_hidden_files")
         val BOOKMARKS = stringSetPreferencesKey("bookmarks")
         val COLOR_TAGS = stringPreferencesKey("color_tags_json")
         val JANITOR_RULES = stringPreferencesKey("janitor_rules_json")
@@ -39,6 +46,7 @@ class PreferencesDataStore(private val context: Context) {
         val HOME_SECTION_ORDER = stringPreferencesKey("home_section_order_json")
         val JANITOR_RULES_V7_SEEDED = booleanPreferencesKey("janitor_rules_v7_seeded")
         val JANITOR_RULES_V8_PRUNED = booleanPreferencesKey("janitor_rules_v8_pruned")
+        val AUTOMATION_V9_CLEAN_DEFAULTS = booleanPreferencesKey("automation_v9_clean_defaults")
         val VAULT_LOCK_TYPE = stringPreferencesKey("vault_lock_type")
         val VAULT_CREDENTIAL_HASH = stringPreferencesKey("vault_credential_hash")
         val VAULT_CREDENTIAL_SALT = stringPreferencesKey("vault_credential_salt")
@@ -50,12 +58,28 @@ class PreferencesDataStore(private val context: Context) {
         val mode = prefs[Keys.THEME_MODE]?.let {
             runCatching { ThemeMode.valueOf(it) }.getOrNull()
         } ?: ThemeMode.SYSTEM
+        val accent = prefs[Keys.ACCENT_PRESET]?.let {
+            runCatching { AccentPreset.valueOf(it) }.getOrNull()
+        } ?: AccentPreset.ROYAL_VIOLET
+        val density = prefs[Keys.UI_DENSITY]?.let {
+            runCatching { UiDensity.valueOf(it) }.getOrNull()
+        } ?: UiDensity.STANDARD
+        val motion = prefs[Keys.MOTION_FEEL]?.let {
+            runCatching { MotionFeel.valueOf(it) }.getOrNull()
+        } ?: MotionFeel.EXPRESSIVE
         AppearanceSettings(
             themeMode = mode,
             amoledBlack = prefs[Keys.AMOLED_BLACK] ?: false,
             dynamicColor = prefs[Keys.DYNAMIC_COLOR] ?: true,
+            accentPreset = accent,
             cornerRadiusDp = prefs[Keys.CORNER_RADIUS] ?: 26f,
-            navBarFloating = prefs[Keys.NAV_BAR_FLOATING] ?: true
+            navBarFloating = prefs[Keys.NAV_BAR_FLOATING] ?: true,
+            showNavBarLabels = prefs[Keys.SHOW_NAV_LABELS] ?: true,
+            uiDensity = density,
+            motionFeel = motion,
+            gridColumns = (prefs[Keys.GRID_COLUMNS] ?: 2).coerceIn(2, 4),
+            showFileExtensions = prefs[Keys.SHOW_FILE_EXTENSIONS] ?: true,
+            showHiddenFiles = prefs[Keys.SHOW_HIDDEN_FILES] ?: false
         )
     }
 
@@ -185,21 +209,25 @@ class PreferencesDataStore(private val context: Context) {
     suspend fun ensureLatestDefaultRules() {
         runCatching {
             context.aeroDataStore.edit { prefs ->
-                if (prefs[Keys.JANITOR_RULES_V8_PRUNED] == true) return@edit
+                if (prefs[Keys.AUTOMATION_V9_CLEAN_DEFAULTS] == true) return@edit
                 val existingRaw = prefs[Keys.JANITOR_RULES]
-                val current = if (existingRaw.isNullOrBlank()) {
-                    defaultJanitorRules()
+                val legacyDefaultIds = setOf(
+                    "rule_installer_org",
+                    "rule_zip_auto_extract",
+                    "rule_screenshot_webp",
+                    "rule_old_apks"
+                )
+                val cleaned = if (existingRaw.isNullOrBlank()) {
+                    emptyList()
                 } else {
-                    val parsed = decodeRulesSafely(existingRaw).toMutableList()
-                    val existingIds = parsed.map { it.id }.toSet()
-                    defaultJanitorRules().forEach { builtIn ->
-                        if (builtIn.id !in existingIds) parsed += builtIn
+                    decodeRulesSafely(existingRaw).filterNot { rule ->
+                        rule.id in legacyDefaultIds && !rule.isEnabled && rule.lastRunTimestamp == 0L
                     }
-                    parsed
                 }
-                prefs[Keys.JANITOR_RULES] = json.encodeToString(current)
+                prefs[Keys.JANITOR_RULES] = json.encodeToString(cleaned)
                 prefs[Keys.JANITOR_RULES_V7_SEEDED] = true
                 prefs[Keys.JANITOR_RULES_V8_PRUNED] = true
+                prefs[Keys.AUTOMATION_V9_CLEAN_DEFAULTS] = true
             }
         }
     }
@@ -228,12 +256,40 @@ class PreferencesDataStore(private val context: Context) {
         context.aeroDataStore.edit { it[Keys.DYNAMIC_COLOR] = enabled }
     }
 
+    suspend fun setAccentPreset(preset: AccentPreset) {
+        context.aeroDataStore.edit { it[Keys.ACCENT_PRESET] = preset.name }
+    }
+
     suspend fun setCornerRadius(radiusDp: Float) {
         context.aeroDataStore.edit { it[Keys.CORNER_RADIUS] = radiusDp.coerceIn(14f, 32f) }
     }
 
     suspend fun setNavBarFloating(floating: Boolean) {
         context.aeroDataStore.edit { it[Keys.NAV_BAR_FLOATING] = floating }
+    }
+
+    suspend fun setShowNavBarLabels(show: Boolean) {
+        context.aeroDataStore.edit { it[Keys.SHOW_NAV_LABELS] = show }
+    }
+
+    suspend fun setUiDensity(density: UiDensity) {
+        context.aeroDataStore.edit { it[Keys.UI_DENSITY] = density.name }
+    }
+
+    suspend fun setMotionFeel(feel: MotionFeel) {
+        context.aeroDataStore.edit { it[Keys.MOTION_FEEL] = feel.name }
+    }
+
+    suspend fun setGridColumns(cols: Int) {
+        context.aeroDataStore.edit { it[Keys.GRID_COLUMNS] = cols.coerceIn(2, 4) }
+    }
+
+    suspend fun setShowFileExtensions(show: Boolean) {
+        context.aeroDataStore.edit { it[Keys.SHOW_FILE_EXTENSIONS] = show }
+    }
+
+    suspend fun setShowHiddenFiles(show: Boolean) {
+        context.aeroDataStore.edit { it[Keys.SHOW_HIDDEN_FILES] = show }
     }
 
     suspend fun toggleBookmark(path: String) {
@@ -303,56 +359,6 @@ class PreferencesDataStore(private val context: Context) {
     }
 
     companion object {
-        fun defaultJanitorRules(): List<JanitorRule> {
-            val download = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).absolutePath
-            val root = Environment.getExternalStorageDirectory().absolutePath
-            val picturesScreenshots = "${Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES).absolutePath}/Screenshots"
-            return listOf(
-                JanitorRule(
-                    id = "rule_installer_org",
-                    name = "Installer Organizer",
-                    isEnabled = false,
-                    triggerType = JanitorTriggerType.ON_FILE_CREATED,
-                    sourceFolderPath = download,
-                    extensions = listOf("apk", "xapk"),
-                    actionType = JanitorActionType.MOVE_TO_FOLDER,
-                    destinationFolderPath = "$download/Installers",
-                    minAgeDays = 0
-                ),
-                JanitorRule(
-                    id = "rule_zip_auto_extract",
-                    name = "Archive Auto-Extractor",
-                    isEnabled = false,
-                    triggerType = JanitorTriggerType.ON_FILE_CREATED,
-                    sourceFolderPath = download,
-                    extensions = listOf("zip"),
-                    actionType = JanitorActionType.EXTRACT_ZIP,
-                    destinationFolderPath = "$root/Archives/Extracted",
-                    minAgeDays = 0
-                ),
-                JanitorRule(
-                    id = "rule_screenshot_webp",
-                    name = "Screenshot WebP Saver",
-                    isEnabled = false,
-                    triggerType = JanitorTriggerType.PERIODIC_DAILY,
-                    sourceFolderPath = picturesScreenshots,
-                    extensions = listOf("png"),
-                    actionType = JanitorActionType.COMPRESS_WEBP,
-                    destinationFolderPath = "$picturesScreenshots/Compressed",
-                    minAgeDays = 14
-                ),
-                JanitorRule(
-                    id = "rule_old_apks",
-                    name = "Stale APK Cleaner",
-                    isEnabled = false,
-                    triggerType = JanitorTriggerType.PERIODIC_DAILY,
-                    sourceFolderPath = download,
-                    extensions = listOf("apk", "xapk"),
-                    actionType = JanitorActionType.MOVE_TO_TRASH,
-                    destinationFolderPath = "",
-                    minAgeDays = 7
-                )
-            )
-        }
+        fun defaultJanitorRules(): List<JanitorRule> = emptyList()
     }
 }

@@ -22,8 +22,8 @@ android {
         applicationId = "com.expressive.files"
         minSdk = 26
         targetSdk = 35
-        versionCode = 19
-        versionName = "2.6"
+        versionCode = 20
+        versionName = "2.7"
         multiDexEnabled = true
 
         vectorDrawables {
@@ -93,7 +93,6 @@ android {
 
     buildFeatures {
         compose = true
-        aidl = true
         buildConfig = true
     }
 
@@ -157,9 +156,6 @@ dependencies {
     implementation(libs.coil.video)
     implementation(libs.androidx.paging.runtime.ktx)
     implementation(libs.androidx.paging.compose)
-
-    implementation(libs.shizuku.api)
-    implementation(libs.shizuku.provider)
 
     implementation(libs.androidx.media3.exoplayer)
     implementation(libs.androidx.media3.ui)

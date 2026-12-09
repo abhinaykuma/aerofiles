@@ -79,7 +79,6 @@ import androidx.compose.ui.unit.dp
 import com.expressive.files.BuildConfig
 import com.expressive.files.data.ActiveSheet
 import com.expressive.files.data.AppUpdateUiState
-import com.expressive.files.data.BurstPhotoGroup
 import com.expressive.files.data.ColorTag
 import com.expressive.files.data.DuplicateGroup
 import com.expressive.files.data.FileCategory
@@ -122,7 +121,6 @@ fun FileActionSheets(
     currentSortOrder: SortOrder,
     currentPath: String,
     duplicateGroups: List<DuplicateGroup>,
-    burstGroups: List<BurstPhotoGroup>,
     installedApps: List<InstalledAppInfo>,
     recentImages: List<FileItem>,
     wifiServerRunning: Boolean,
@@ -150,7 +148,6 @@ fun FileActionSheets(
     onShareFile: (FileItem) -> Unit,
     onRunAutoOrganize: (String) -> Unit,
     onDeleteDuplicates: (List<String>) -> Unit,
-    onTrashBurstPhotos: (List<String>) -> Unit,
     onBatchRename: (List<Pair<String, String>>) -> Unit,
     onExportApk: (InstalledAppInfo) -> Unit,
     onInstallApk: (InstalledAppInfo) -> Unit,
@@ -288,7 +285,7 @@ fun FileActionSheets(
                     onToggle = onToggleWifiServer
                 )
 
-                is ActiveSheet.JanitorRuleEditor -> JanitorRuleEditorSheetContent(
+                is ActiveSheet.AutomationRuleEditor -> AutomationRuleEditorSheetContent(
                     existing = activeSheet.existing,
                     defaultSource = currentPath,
                     onSave = onSaveJanitorRule,
@@ -299,12 +296,6 @@ fun FileActionSheets(
                     items = activeSheet.items,
                     onApply = onBatchRename,
                     onCancel = onDismiss
-                )
-
-                is ActiveSheet.BurstCleaner -> BurstCleanerSheetContent(
-                    groups = burstGroups,
-                    onTrashPaths = onTrashBurstPhotos,
-                    onClose = onDismiss
                 )
 
                 is ActiveSheet.AppUpdate -> AppUpdateSheetContent(
@@ -1104,7 +1095,7 @@ private fun WifiTransferSheetContent(running: Boolean, url: String, onToggle: ()
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun JanitorRuleEditorSheetContent(
+private fun AutomationRuleEditorSheetContent(
     existing: JanitorRule?,
     defaultSource: String,
     onSave: (JanitorRule) -> Unit,
@@ -1359,119 +1350,6 @@ private fun BatchPatternRenameSheetContent(
                 modifier = Modifier.weight(1f)
             )
         }
-    }
-}
-
-@Composable
-private fun BurstCleanerSheetContent(
-    groups: List<BurstPhotoGroup>,
-    onTrashPaths: (List<String>) -> Unit,
-    onClose: () -> Unit
-) {
-    val totalReclaimable = remember(groups) { groups.sumOf { it.reclaimableBytes } }
-    val allRedundant = remember(groups) {
-        groups.flatMap { grp -> grp.photos.filter { it.path != grp.bestPath }.map { it.path } }
-    }
-
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(MaterialTheme.colorScheme.tertiaryContainer),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, tint = MaterialTheme.colorScheme.onTertiaryContainer)
-            }
-            Spacer(modifier = Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text("Perceptual Burst-Shot Cleaner", style = MaterialTheme.typography.titleLarge)
-                Text(
-                    text = if (groups.isEmpty()) "No near-identical burst photos detected"
-                    else "${groups.size} cluster(s) • ${formatFileSize(totalReclaimable)} reclaimable",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-
-        if (groups.isNotEmpty()) {
-            BouncyButton(
-                onClick = { onTrashPaths(allRedundant) },
-                leadingIcon = Icons.Rounded.DeleteOutline,
-                text = "Trash All ${allRedundant.size} Extra Shots (${formatFileSize(totalReclaimable)})",
-                modifier = Modifier.fillMaxWidth()
-            )
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 360.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                items(groups, key = { it.id }) { grp ->
-                    val extras = grp.photos.filter { it.path != grp.bestPath }
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "${grp.photos.size} similar shots • Save ${grp.reclaimableLabel}",
-                                    style = MaterialTheme.typography.titleSmall
-                                )
-                                BouncyButton(
-                                    onClick = { onTrashPaths(extras.map { it.path }) },
-                                    text = "Clean (${extras.size})",
-                                    containerColor = MaterialTheme.colorScheme.errorContainer,
-                                    contentColor = MaterialTheme.colorScheme.onErrorContainer
-                                )
-                            }
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                items(grp.photos, key = { it.path }) { photo ->
-                                    val isBest = photo.path == grp.bestPath
-                                    Column(
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        modifier = Modifier
-                                            .width(84.dp)
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .then(
-                                                if (isBest) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(14.dp))
-                                                else Modifier
-                                            )
-                                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                                            .padding(6.dp)
-                                    ) {
-                                        FileThumbnailBox(file = photo, size = 64.dp, decodeSizePx = 160)
-                                        Spacer(modifier = Modifier.height(4.dp))
-                                        Text(
-                                            text = if (isBest) "Best" else photo.formattedSize,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (isBest) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        BouncyButton(
-            onClick = onClose,
-            text = "Done",
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            contentColor = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.fillMaxWidth()
-        )
     }
 }
 

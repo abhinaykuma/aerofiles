@@ -18,6 +18,8 @@ import coil3.fetch.Fetcher
 import coil3.fetch.ImageFetchResult
 import coil3.request.Options
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
@@ -43,37 +45,43 @@ class FilePreviewFetcher(
     private val context: Context
 ) : Fetcher {
 
-    override suspend fun fetch(): FetchResult? = withContext(Dispatchers.IO) {
-        try {
-            val isContentUri = key.path.startsWith("content://")
-            val bitmap: Bitmap? = if (isContentUri) {
-                val uri = Uri.parse(key.path)
-                when {
-                    key.extension == "pdf" -> renderPdfFirstPageFromUri(uri)
-                    key.extension == "apk" -> extractApkIconFromUri(uri)
-                    key.mimeCategory == "audio" -> extractAudioCoverFromUri(uri)
-                    else -> null
-                }
-            } else {
-                val file = File(key.path)
-                if (!file.exists() || !file.canRead()) return@withContext null
-                when {
-                    key.extension == "pdf" -> renderPdfFirstPage(file)
-                    key.extension == "apk" -> extractApkIcon(file)
-                    key.mimeCategory == "audio" -> extractAudioCover(file)
-                    else -> null
-                }
-            }
+    companion object {
+        private val decodeSemaphore = Semaphore(4)
+    }
 
-            bitmap?.let {
-                ImageFetchResult(
-                    image = it.asImage(),
-                    isSampled = true,
-                    dataSource = if (isContentUri) DataSource.DISK else DataSource.DISK
-                )
+    override suspend fun fetch(): FetchResult? = decodeSemaphore.withPermit {
+        withContext(Dispatchers.IO) {
+            try {
+                val isContentUri = key.path.startsWith("content://")
+                val bitmap: Bitmap? = if (isContentUri) {
+                    val uri = Uri.parse(key.path)
+                    when {
+                        key.extension == "pdf" -> renderPdfFirstPageFromUri(uri)
+                        key.extension == "apk" -> extractApkIconFromUri(uri)
+                        key.mimeCategory == "audio" -> extractAudioCoverFromUri(uri)
+                        else -> null
+                    }
+                } else {
+                    val file = File(key.path)
+                    if (!file.exists() || !file.canRead()) return@withContext null
+                    when {
+                        key.extension == "pdf" -> renderPdfFirstPage(file)
+                        key.extension == "apk" -> extractApkIcon(file)
+                        key.mimeCategory == "audio" -> extractAudioCover(file)
+                        else -> null
+                    }
+                }
+
+                bitmap?.let {
+                    ImageFetchResult(
+                        image = it.asImage(),
+                        isSampled = true,
+                        dataSource = DataSource.DISK
+                    )
+                }
+            } catch (_: Throwable) {
+                null
             }
-        } catch (_: Throwable) {
-            null
         }
     }
 

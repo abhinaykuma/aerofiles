@@ -4,8 +4,6 @@ import android.Manifest
 import android.content.ContentUris
 import android.content.Context
 import android.content.pm.PackageManager
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
@@ -44,10 +42,13 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
 import java.nio.file.FileVisitResult
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.SimpleFileVisitor
+import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.BasicFileAttributes
 import java.security.GeneralSecurityException
 import java.security.MessageDigest
@@ -254,7 +255,9 @@ class RealFileRepository(
         val allIndexed = queryAllMediaStoreFiles(bookmarks, colorTags)
         val downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
         val downloadsList = if (downloadsDir.exists() && downloadsDir.canRead()) {
-            downloadsDir.listFiles()?.map { fileToItem(it, StorageVolumeKind.INTERNAL, bookmarks, colorTags) }
+            downloadsDir.listFiles()
+                ?.filter { !it.name.startsWith(".") }
+                ?.map { fileToItem(it, StorageVolumeKind.INTERNAL, bookmarks, colorTags) }
                 ?.distinctBy { it.path }
                 ?: emptyList()
         } else {
@@ -349,43 +352,63 @@ class RealFileRepository(
         colorTags: Map<String, ColorTag>
     ): List<FileItem> = withContext(Dispatchers.IO) {
         if (!hasAnyReadableAccess() && category != FileCategory.BOOKMARKS) return@withContext emptyList()
+        val hasAllAccess = hasAllFilesAccess()
         val items = when (category) {
             FileCategory.ALL -> emptyList()
-            FileCategory.IMAGES -> querySingleMediaStoreUri(
-                uri = MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                forcedCategory = FileCategory.IMAGES,
-                bookmarks = bookmarks,
-                colorTags = colorTags
-            )
-            FileCategory.VIDEOS -> querySingleMediaStoreUri(
-                uri = MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
-                forcedCategory = FileCategory.VIDEOS,
-                bookmarks = bookmarks,
-                colorTags = colorTags
-            )
-            FileCategory.AUDIO -> querySingleMediaStoreUri(
-                uri = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-                forcedCategory = FileCategory.AUDIO,
-                bookmarks = bookmarks,
-                colorTags = colorTags
-            )
+            FileCategory.IMAGES -> {
+                val map = LinkedHashMap<String, FileItem>()
+                querySingleMediaStoreUri(
+                    uri = MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                    forcedCategory = FileCategory.IMAGES,
+                    bookmarks = bookmarks,
+                    colorTags = colorTags
+                ).forEach { map.putIfAbsent(it.path, it) }
+                if (hasAllAccess) {
+                    supplementPublicDirs(map, bookmarks, colorTags) { it.category == FileCategory.IMAGES }
+                }
+                map.values.toList()
+            }
+            FileCategory.VIDEOS -> {
+                val map = LinkedHashMap<String, FileItem>()
+                querySingleMediaStoreUri(
+                    uri = MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                    forcedCategory = FileCategory.VIDEOS,
+                    bookmarks = bookmarks,
+                    colorTags = colorTags
+                ).forEach { map.putIfAbsent(it.path, it) }
+                if (hasAllAccess) {
+                    supplementPublicDirs(map, bookmarks, colorTags) { it.category == FileCategory.VIDEOS }
+                }
+                map.values.toList()
+            }
+            FileCategory.AUDIO -> {
+                val map = LinkedHashMap<String, FileItem>()
+                querySingleMediaStoreUri(
+                    uri = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                    forcedCategory = FileCategory.AUDIO,
+                    bookmarks = bookmarks,
+                    colorTags = colorTags
+                ).forEach { map.putIfAbsent(it.path, it) }
+                if (hasAllAccess) {
+                    supplementPublicDirs(map, bookmarks, colorTags) { it.category == FileCategory.AUDIO }
+                }
+                map.values.toList()
+            }
             FileCategory.DOWNLOADS -> {
                 val dl = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
                 if (dl.exists()) {
-                    dl.listFiles().orEmpty().map { fileToItem(it, StorageVolumeKind.INTERNAL, bookmarks, colorTags) }
+                    dl.listFiles().orEmpty()
+                        .filter { !it.name.startsWith(".") }
+                        .map { fileToItem(it, StorageVolumeKind.INTERNAL, bookmarks, colorTags) }
                 } else emptyList()
             }
             FileCategory.BOOKMARKS -> bookmarks.mapNotNull { path ->
                 val f = File(path)
                 if (f.exists()) fileToItem(f, StorageVolumeKind.INTERNAL, bookmarks, colorTags) else null
             }
-            FileCategory.RECENTS -> querySingleMediaStoreUri(
-                uri = MediaStore.Files.getContentUri("external"),
-                forcedCategory = null,
-                bookmarks = bookmarks,
-                colorTags = colorTags,
-                limit = 40
-            )
+            FileCategory.RECENTS -> queryAllMediaStoreFiles(bookmarks, colorTags)
+                .sortedByDescending { it.modifiedMillis }
+                .take(30)
             else -> queryIndexedDocumentOrPackageCategory(category, bookmarks, colorTags)
         }
         sortItems(items.distinctBy { it.path }, sortOrder)
@@ -398,11 +421,13 @@ class RealFileRepository(
         FileCategory.EXCEL -> setOf("xls", "xlsx", "csv", "ods")
         FileCategory.EBOOKS -> setOf("epub", "mobi", "azw3", "fb2")
         FileCategory.APKS -> setOf("apk", "xapk", "apks")
-        FileCategory.ARCHIVES -> setOf("zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz")
+        FileCategory.ARCHIVES -> setOf("zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz", "iso")
         FileCategory.DOCUMENTS -> setOf(
             "pdf", "doc", "docx", "rtf", "odt",
             "ppt", "pptx", "odp", "xls", "xlsx", "csv", "ods",
-            "epub", "mobi", "azw3", "fb2", "txt", "md", "json", "xml"
+            "epub", "mobi", "azw3", "fb2",
+            "txt", "md", "log", "json", "xml", "html", "htm",
+            "kt", "java", "py", "js", "ts", "yml", "yaml", "ttf", "otf"
         )
         else -> emptySet()
     }
@@ -873,13 +898,86 @@ class RealFileRepository(
         return sb.toString()
     }
 
-    private companion object {
-        const val VAULT_KEY_ALIAS = "aerofiles_vault_master_key"
-        val SEARCHABLE_CONTENT_EXTS = setOf(
+    companion object {
+        private const val VAULT_KEY_ALIAS = "aerofiles_vault_master_key"
+        private val SEARCHABLE_CONTENT_EXTS = setOf(
             "pdf", "doc", "docx", "ppt", "pptx", "xls", "xlsx", "epub",
             "txt", "md", "csv", "tsv", "log", "json", "xml", "html", "htm",
             "lrc", "srt", "kt", "java", "py", "js", "ts", "css", "yaml", "yml", "ini", "conf"
         )
+
+        fun classifyFileName(fileName: String): FileCategory {
+            val ext = fileName.substringAfterLast('.', "").lowercase()
+            return when (ext) {
+                "png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "heif", "dng", "svg", "ico" -> FileCategory.IMAGES
+                "mp4", "m4v", "mkv", "mov", "webm", "avi", "3gp" -> FileCategory.VIDEOS
+                "mp3", "flac", "wav", "ogg", "aac", "m4a", "opus" -> FileCategory.AUDIO
+                "pdf" -> FileCategory.PDFS
+                "doc", "docx", "odt", "rtf" -> FileCategory.WORD
+                "ppt", "pptx", "odp" -> FileCategory.PPT
+                "xls", "xlsx", "ods", "csv" -> FileCategory.EXCEL
+                "epub", "mobi", "azw3", "fb2" -> FileCategory.EBOOKS
+                "apk", "xapk", "apks" -> FileCategory.APKS
+                "zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz", "iso" -> FileCategory.ARCHIVES
+                "txt", "md", "log", "json", "xml", "html", "htm", "kt", "java", "py", "js", "ts", "yml", "yaml", "ttf", "otf" ->
+                    FileCategory.DOCUMENTS
+                else -> FileCategory.ALL
+            }
+        }
+
+        internal fun computePartialFingerprint(file: File, size: Long): String {
+            return runCatching {
+                val digest = MessageDigest.getInstance("SHA-256")
+                val chunk = 4096
+                val offsets = if (size <= (chunk * 4L)) {
+                    longArrayOf(0L)
+                } else {
+                    longArrayOf(0L, (size / 2L) - (chunk / 2L), size - chunk)
+                }
+                val readLen = if (size <= (chunk * 4L)) size.toInt() else chunk
+                val buf = ByteBuffer.allocate(readLen)
+                FileChannel.open(file.toPath(), StandardOpenOption.READ).use { ch ->
+                    for (pos in offsets) {
+                        buf.clear()
+                        var position = pos.coerceAtLeast(0L)
+                        while (buf.hasRemaining()) {
+                            val n = ch.read(buf, position)
+                            if (n <= 0) break
+                            position += n
+                        }
+                        buf.flip()
+                        if (buf.hasRemaining()) digest.update(buf)
+                    }
+                }
+                toHex(digest.digest())
+            }.getOrDefault("")
+        }
+
+        internal fun computeSha256(file: File): String {
+            return runCatching {
+                val digest = MessageDigest.getInstance("SHA-256")
+                val buf = ByteArray(128 * 1024)
+                FileInputStream(file).use { fis ->
+                    var n = fis.read(buf)
+                    while (n > 0) {
+                        digest.update(buf, 0, n)
+                        n = fis.read(buf)
+                    }
+                }
+                toHex(digest.digest())
+            }.getOrDefault("")
+        }
+
+        private fun toHex(bytes: ByteArray): String {
+            val hex = CharArray(bytes.size * 2)
+            val digits = "0123456789abcdef"
+            for (i in bytes.indices) {
+                val v = bytes[i].toInt() and 0xFF
+                hex[i * 2] = digits[v ushr 4]
+                hex[i * 2 + 1] = digits[v and 0x0F]
+            }
+            return String(hex)
+        }
     }
 
     private fun querySingleMediaStoreUri(
@@ -894,6 +992,7 @@ class RealFileRepository(
         val out = ArrayList<FileItem>(if (limit in 1..256) limit else 64)
         val seenKeys = HashSet<String>()
         val allFilesAccess = hasAllFilesAccess()
+        val effectiveSelection = buildMediaStoreSelection(selection)
         val projection = when (forcedCategory) {
             FileCategory.VIDEOS -> arrayOf(
                 MediaStore.MediaColumns._ID,
@@ -928,7 +1027,7 @@ class RealFileRepository(
             context.contentResolver.query(
                 uri,
                 projection,
-                selection,
+                effectiveSelection,
                 selectionArgs,
                 "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
             )?.use { cursor ->
@@ -946,19 +1045,24 @@ class RealFileRepository(
                 while (cursor.moveToNext() && out.size < limit) {
                     val id = cursor.getLong(idCol)
                     val path = if (dataCol >= 0) cursor.getString(dataCol) ?: "" else ""
-                    if (path.contains("/Android/data/") || path.contains("/.trash")) continue
+                    if (isExcludedMediaPath(path)) continue
                     val name = (if (nameCol >= 0) cursor.getString(nameCol) else null)
                         ?: File(path).name
-                    if (name.isBlank()) continue
-                    val cat = forcedCategory ?: inferCategory(name)
-                    if (cat == FileCategory.ALL) continue
+                    if (name.isBlank() || name.startsWith(".") || name.startsWith(".trashed-")) continue
                     val size = if (sizeCol >= 0) cursor.getLong(sizeCol).coerceAtLeast(0L) else 0L
-                    val modMillis = if (modCol >= 0) cursor.getLong(modCol) * 1000L else 0L
+                    if (size <= 0L) continue
                     val mime = (if (mimeCol >= 0) cursor.getString(mimeCol) else null)
                         ?: FileOpener.resolveMimeType(name)
+                    if (mime == "inode/directory" || mime == "vnd.android.document/directory") continue
+                    val cat = forcedCategory ?: inferCategory(name)
+                    if (cat == FileCategory.ALL) continue
+                    val modMillis = if (modCol >= 0) cursor.getLong(modCol) * 1000L else 0L
                     val contentUri = ContentUris.withAppendedId(uri, id).toString()
                     val key = path.ifBlank { contentUri }
-                    if (allFilesAccess && path.isNotBlank() && !File(path).exists()) continue
+                    if (allFilesAccess && path.isNotBlank()) {
+                        val f = File(path)
+                        if (!f.exists() || f.isDirectory) continue
+                    }
                     if (!seenKeys.add(key)) continue
 
                     val ext = name.substringAfterLast('.', "").lowercase()
@@ -999,6 +1103,30 @@ class RealFileRepository(
         return out.distinctBy { it.path }
     }
 
+    private fun buildMediaStoreSelection(callerSelection: String?): String? {
+        val clauses = mutableListOf<String>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            clauses += "${MediaStore.MediaColumns.IS_PENDING} = 0"
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            clauses += "${MediaStore.MediaColumns.IS_TRASHED} = 0"
+        }
+        if (!callerSelection.isNullOrBlank()) {
+            clauses += "($callerSelection)"
+        }
+        return if (clauses.isEmpty()) null else clauses.joinToString(" AND ")
+    }
+
+    private fun isExcludedMediaPath(path: String): Boolean {
+        if (path.isBlank()) return false
+        return path.contains("/Android/data/") ||
+            path.contains("/Android/obb/") ||
+            path.contains("/.trash", ignoreCase = true) ||
+            path.contains("/.thumbnails/", ignoreCase = true) ||
+            path.contains("/.trashed-", ignoreCase = true) ||
+            path.contains("/.")
+    }
+
     private inline fun supplementPublicDirs(
         collected: MutableMap<String, FileItem>,
         bookmarks: Set<String>,
@@ -1018,7 +1146,7 @@ class RealFileRepository(
                 curr.listFiles().orEmpty().forEach { child ->
                     if (child.isDirectory) {
                         if (depth < 2 && !child.name.startsWith(".")) queue.addLast(child to depth + 1)
-                    } else if (!collected.containsKey(child.absolutePath)) {
+                    } else if (!child.name.startsWith(".") && child.length() > 0L && !collected.containsKey(child.absolutePath)) {
                         val item = fileToItem(child, StorageVolumeKind.INTERNAL, bookmarks, colorTags)
                         if (item.category != FileCategory.ALL && predicate(item)) {
                             collected[child.absolutePath] = item
@@ -1034,18 +1162,34 @@ class RealFileRepository(
         colorTags: Map<String, ColorTag>
     ): List<FileItem> {
         val collected = LinkedHashMap<String, FileItem>()
+        // Query specialized media stores first so rich duration/artist/album metadata is preserved
         listOf(
             MediaStore.Images.Media.EXTERNAL_CONTENT_URI to FileCategory.IMAGES,
             MediaStore.Video.Media.EXTERNAL_CONTENT_URI to FileCategory.VIDEOS,
-            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI to FileCategory.AUDIO,
-            MediaStore.Files.getContentUri("external") to null
+            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI to FileCategory.AUDIO
         ).forEach { (uri, forced) ->
             querySingleMediaStoreUri(
                 uri = uri,
                 forcedCategory = forced,
                 bookmarks = bookmarks,
                 colorTags = colorTags
-            ).forEach { collected[it.path] = it }
+            ).forEach { collected.putIfAbsent(it.path, it) }
+        }
+
+        // Only index non-A/V documents/packages/archives from MediaStore.Files so Images/Video/Audio counts stay exact
+        val docCategories = setOf(
+            FileCategory.DOCUMENTS, FileCategory.PDFS, FileCategory.WORD, FileCategory.PPT,
+            FileCategory.EXCEL, FileCategory.EBOOKS, FileCategory.APKS, FileCategory.ARCHIVES
+        )
+        querySingleMediaStoreUri(
+            uri = MediaStore.Files.getContentUri("external"),
+            forcedCategory = null,
+            bookmarks = bookmarks,
+            colorTags = colorTags
+        ).forEach { item ->
+            if (item.category in docCategories) {
+                collected.putIfAbsent(item.path, item)
+            }
         }
 
         if (hasAllFilesAccess()) {
@@ -1098,7 +1242,10 @@ class RealFileRepository(
     }
 
     /**
-     * Exact SHA-256 Duplicate Finder: groups files by byte length first, then hashes collisions.
+     * Ultra-Fast 3-Stage Exact SHA-256 Duplicate Finder:
+     * 1. Walk with NIO `Files.walkFileTree` (single `stat` per file) and group by exact `sizeBytes`.
+     * 2. For size collisions (>= 2), hash 12 KB partial fingerprint (4 KB head + 4 KB mid + 4 KB tail) in parallel.
+     * 3. Only for partial-hash collisions (> 16 KB), compute full SHA-256 in parallel using a 128 KB buffer.
      */
     suspend fun findExactDuplicates(
         bookmarks: Set<String>,
@@ -1106,41 +1253,94 @@ class RealFileRepository(
     ): List<DuplicateGroup> = withContext(Dispatchers.IO) {
         if (!hasAllFilesAccess()) return@withContext emptyList()
         val root = Environment.getExternalStorageDirectory()
-        val bySize = HashMap<Long, MutableList<File>>()
+        val rootPath = root.toPath()
+        val bySize = HashMap<Long, MutableList<File>>(1024)
+        var regularCount = 0
 
-        val queue = ArrayDeque<Pair<File, Int>>()
-        queue.add(root to 0)
-        var visited = 0
-        while (queue.isNotEmpty() && visited < 6000) {
-            val (dir, depth) = queue.removeFirst()
-            for (child in dir.listFiles().orEmpty()) {
-                visited++
-                if (child.isDirectory) {
-                    if (depth < 5 && !child.name.startsWith(".") && child.name != "Android") {
-                        queue.addLast(child to depth + 1)
+        runCatching {
+            Files.walkFileTree(rootPath, object : SimpleFileVisitor<Path>() {
+                override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+                    coroutineContext.ensureActive()
+                    if (dir == rootPath) return FileVisitResult.CONTINUE
+                    val name = dir.fileName?.toString() ?: ""
+                    if (name.startsWith(".") || name == "Android") {
+                        return FileVisitResult.SKIP_SUBTREE
                     }
-                } else if (child.length() > 1024L) {
-                    bySize.getOrPut(child.length()) { mutableListOf() }.add(child)
+                    val depth = (dir.nameCount - rootPath.nameCount).coerceAtLeast(0)
+                    return if (depth > 6) FileVisitResult.SKIP_SUBTREE else FileVisitResult.CONTINUE
                 }
-            }
+
+                override fun visitFile(filePath: Path, attrs: BasicFileAttributes): FileVisitResult {
+                    if (attrs.isRegularFile) {
+                        val size = attrs.size()
+                        val name = filePath.fileName?.toString() ?: ""
+                        if (size > 512L && !name.startsWith(".")) {
+                            bySize.getOrPut(size) { ArrayList(2) }.add(filePath.toFile())
+                            regularCount++
+                            if (regularCount >= 25_000) return FileVisitResult.TERMINATE
+                        }
+                    }
+                    return FileVisitResult.CONTINUE
+                }
+
+                override fun visitFileFailed(file: Path, exc: IOException?): FileVisitResult = FileVisitResult.CONTINUE
+            })
         }
 
-        val groups = mutableListOf<DuplicateGroup>()
-        for ((size, candidates) in bySize) {
-            if (candidates.size < 2) continue
-            val byHash = candidates.groupBy { sha256Of(it) }
-            for ((hash, dupes) in byHash) {
-                if (hash.isNotBlank() && dupes.size >= 2) {
-                    groups += DuplicateGroup(
-                        sha256 = hash,
-                        sizeBytes = size,
-                        sizeLabel = formatFileSize(size),
-                        files = dupes.map { fileToItem(it, StorageVolumeKind.INTERNAL, bookmarks, colorTags) }
-                            .distinctBy { it.path }
-                    )
+        val sizeCollisions = bySize.entries.filter { it.value.size >= 2 }
+        if (sizeCollisions.isEmpty()) return@withContext emptyList()
+
+        val ioPool = Semaphore(4)
+        val groups = coroutineScope {
+            // Stage 2: Parallel 12 KB head/mid/tail fingerprint eliminates 99%+ non-duplicates
+            val partialBuckets = sizeCollisions.map { (size, candidates) ->
+                async {
+                    val byPartial = HashMap<String, MutableList<File>>(candidates.size)
+                    candidates.map { file ->
+                        async {
+                            ioPool.withPermit {
+                                ensureActive()
+                                partialFingerprint(file, size)
+                            } to file
+                        }
+                    }.awaitAll().forEach { (fp, file) ->
+                        if (fp.isNotEmpty()) {
+                            byPartial.getOrPut(fp) { ArrayList(2) }.add(file)
+                        }
+                    }
+                    size to byPartial.values.filter { it.size >= 2 }
                 }
-            }
+            }.awaitAll()
+
+            // Stage 3: Parallel full 128 KB-buffered SHA-256 only on surviving partial collisions > 16 KB
+            partialBuckets.flatMap { (size, buckets) ->
+                buckets.map { matchingPartial ->
+                    async {
+                        val bySha = matchingPartial.map { file ->
+                            async {
+                                ioPool.withPermit {
+                                    ensureActive()
+                                    sha256Of(file)
+                                } to file
+                            }
+                        }.awaitAll().groupBy({ it.first }, { it.second })
+
+                        bySha.entries.mapNotNull { (hash, dupes) ->
+                            if (hash.isNotBlank() && dupes.size >= 2) {
+                                DuplicateGroup(
+                                    sha256 = hash,
+                                    sizeBytes = size,
+                                    sizeLabel = formatFileSize(size),
+                                    files = dupes.map { fileToItem(it, StorageVolumeKind.INTERNAL, bookmarks, colorTags) }
+                                        .distinctBy { it.path }
+                                )
+                            } else null
+                        }
+                    }
+                }
+            }.awaitAll().flatten()
         }
+
         groups.sortedByDescending { it.sizeBytes * (it.files.size - 1) }
     }
 
@@ -1860,7 +2060,6 @@ class RealFileRepository(
         val cat = if (isDir) FileCategory.ALL else inferCategory(file.name)
         val ext = if (isDir) "" else file.name.substringAfterLast('.', "").lowercase()
         val mime = if (isDir) "inode/directory" else FileOpener.resolveMimeType(file.name)
-        val childCount = if (isDir) file.list()?.size ?: 0 else 0
         val size = if (isDir) 0L else file.length()
         val mod = file.lastModified()
         val thumb = if (!isDir && (cat == FileCategory.IMAGES || cat == FileCategory.VIDEOS)) {
@@ -1877,11 +2076,11 @@ class RealFileRepository(
             extension = ext,
             mimeCategory = if (isDir) "folder" else mimeCategoryFor(cat, mime),
             sizeBytes = size,
-            formattedSize = if (isDir) "$childCount items" else formatFileSize(size),
+            formattedSize = if (isDir) "Folder" else formatFileSize(size),
             modifiedMillis = mod,
             formattedDate = formatRelativeDate(mod),
             mimeType = mime,
-            childCount = childCount,
+            childCount = 0,
             thumbnailUri = thumb,
             isBookmarked = file.absolutePath in bookmarks,
             isEncrypted = volumeKind == StorageVolumeKind.VAULT,
@@ -1909,93 +2108,6 @@ class RealFileRepository(
         return String.format(Locale.US, "%02d:%02d", m, s)
     }
 
-    /**
-     * Perceptual Burst-Shot Cleaner: groups camera/screenshot photos taken within 15 seconds
-     * whose 8x8 dHash perceptual fingerprints have Hamming distance <= 7.
-     */
-    suspend fun scanBurstShotGroups(
-        bookmarks: Set<String>,
-        colorTags: Map<String, ColorTag>
-    ): List<BurstPhotoGroup> = withContext(Dispatchers.IO) {
-        if (!hasAllFilesAccess()) return@withContext emptyList()
-        val dcim = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM)
-        val pictures = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES)
-        val candidates = mutableListOf<File>()
-        listOf(dcim, pictures).forEach { dir ->
-            if (dir.exists() && candidates.size < 400) {
-                dir.walkTopDown()
-                    .maxDepth(3)
-                    .filter { f ->
-                        f.isFile && f.length() > 8192L &&
-                            f.extension.lowercase() in setOf("jpg", "jpeg", "png", "webp")
-                    }
-                    .take(400 - candidates.size)
-                    .forEach { candidates += it }
-            }
-        }
-        val sorted = candidates.sortedBy { it.lastModified() }
-        val hashed = sorted.mapNotNull { file ->
-            computeDHash(file)?.let { hash -> Triple(file, file.lastModified(), hash) }
-        }
-
-        val used = BooleanArray(hashed.size)
-        val groups = mutableListOf<BurstPhotoGroup>()
-        for (i in hashed.indices) {
-            if (used[i]) continue
-            val (baseFile, baseTime, baseHash) = hashed[i]
-            val cluster = mutableListOf(baseFile)
-            for (j in (i + 1) until hashed.size) {
-                if (used[j]) continue
-                val (candFile, candTime, candHash) = hashed[j]
-                if (abs(candTime - baseTime) > 15_000L) break
-                if (java.lang.Long.bitCount(baseHash xor candHash) <= 7) {
-                    used[j] = true
-                    cluster += candFile
-                }
-            }
-            if (cluster.size >= 2) {
-                used[i] = true
-                val items = cluster.map { fileToItem(it, StorageVolumeKind.INTERNAL, bookmarks, colorTags) }
-                    .distinctBy { it.path }
-                val best = items.maxByOrNull { it.sizeBytes } ?: items.first()
-                val reclaim = items.filter { it.path != best.path }.sumOf { it.sizeBytes }
-                groups += BurstPhotoGroup(
-                    id = "burst_${best.path.hashCode()}",
-                    bestPath = best.path,
-                    photos = items,
-                    reclaimableBytes = reclaim,
-                    reclaimableLabel = formatFileSize(reclaim)
-                )
-            }
-        }
-        groups.sortedByDescending { it.reclaimableBytes }
-    }
-
-    private fun computeDHash(file: File): Long? = runCatching {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(file.absolutePath, bounds)
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
-        val sample = (minOf(bounds.outWidth, bounds.outHeight) / 32).coerceAtLeast(1)
-        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-        val bmp = BitmapFactory.decodeFile(file.absolutePath, opts) ?: return@runCatching null
-        val scaled = Bitmap.createScaledBitmap(bmp, 9, 8, true)
-        if (bmp != scaled) bmp.recycle()
-        var hash = 0L
-        var bit = 0
-        for (y in 0 until 8) {
-            for (x in 0 until 8) {
-                val p1 = scaled.getPixel(x, y)
-                val p2 = scaled.getPixel(x + 1, y)
-                val g1 = ((p1 shr 16 and 0xFF) * 30 + (p1 shr 8 and 0xFF) * 59 + (p1 and 0xFF) * 11)
-                val g2 = ((p2 shr 16 and 0xFF) * 30 + (p2 shr 8 and 0xFF) * 59 + (p2 and 0xFF) * 11)
-                if (g1 > g2) hash = hash or (1L shl bit)
-                bit++
-            }
-        }
-        scaled.recycle()
-        hash
-    }.getOrNull()
-
     internal fun sortItems(items: List<FileItem>, order: SortOrder): List<FileItem> {
         return items.sortedWith(
             compareByDescending<FileItem> { it.isDirectory }.then(
@@ -2009,39 +2121,11 @@ class RealFileRepository(
         )
     }
 
-    fun inferCategory(fileName: String): FileCategory {
-        val ext = fileName.substringAfterLast('.', "").lowercase()
-        return when (ext) {
-            "png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "heif", "dng", "svg", "ico" -> FileCategory.IMAGES
-            "mp4", "m4v", "mkv", "mov", "webm", "avi", "3gp" -> FileCategory.VIDEOS
-            "mp3", "flac", "wav", "ogg", "aac", "m4a", "opus" -> FileCategory.AUDIO
-            "pdf" -> FileCategory.PDFS
-            "doc", "docx", "odt", "rtf" -> FileCategory.WORD
-            "ppt", "pptx", "odp" -> FileCategory.PPT
-            "xls", "xlsx", "ods", "csv" -> FileCategory.EXCEL
-            "epub", "mobi", "azw3" -> FileCategory.EBOOKS
-            "apk", "xapk" -> FileCategory.APKS
-            "zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz", "iso" -> FileCategory.ARCHIVES
-            "txt", "md", "log", "json", "xml", "html", "htm", "kt", "java", "py", "js", "ts", "yml", "yaml", "ttf", "otf" ->
-                FileCategory.DOCUMENTS
-            else -> FileCategory.ALL
-        }
-    }
+    fun inferCategory(fileName: String): FileCategory = classifyFileName(fileName)
 
-    private fun sha256Of(file: File): String {
-        return runCatching {
-            val digest = MessageDigest.getInstance("SHA-256")
-            val buf = ByteArray(8192)
-            FileInputStream(file).use { fis ->
-                var n = fis.read(buf)
-                while (n > 0) {
-                    digest.update(buf, 0, n)
-                    n = fis.read(buf)
-                }
-            }
-            digest.digest().joinToString("") { "%02x".format(it) }
-        }.getOrDefault("")
-    }
+    internal fun partialFingerprint(file: File, size: Long): String = computePartialFingerprint(file, size)
+
+    internal fun sha256Of(file: File): String = computeSha256(file)
 
     private fun directorySize(file: File): Long {
         if (!file.exists()) return 0L

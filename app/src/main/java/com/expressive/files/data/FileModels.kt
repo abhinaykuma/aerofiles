@@ -129,15 +129,6 @@ data class DuplicateGroup(
 )
 
 @Immutable
-data class BurstPhotoGroup(
-    val id: String,
-    val bestPath: String,
-    val photos: List<FileItem>,
-    val reclaimableBytes: Long,
-    val reclaimableLabel: String
-)
-
-@Immutable
 data class CleanupSuggestion(
     val id: String,
     val title: String,
@@ -286,13 +277,40 @@ data class TrashMetadata(
     val sizeBytes: Long
 )
 
+enum class AccentPreset(val label: String, val seedHex: Long) {
+    EXPRESSIVE_BLUE("Cobalt Blue", 0xFF1E5DF8),
+    ROYAL_VIOLET("Royal Violet", 0xFF6750A4),
+    EMERALD_MINT("Emerald Mint", 0xFF0E7C66),
+    CORAL_ROSE("Coral Rose", 0xFFD83B5E),
+    AMBER_GOLD("Amber Gold", 0xFFC77700)
+}
+
+enum class UiDensity(val label: String) {
+    COMPACT("Compact"),
+    STANDARD("Balanced"),
+    COMFORTABLE("Cozy")
+}
+
+enum class MotionFeel(val label: String) {
+    SNAPPY("Snappy"),
+    EXPRESSIVE("Expressive"),
+    GENTLE("Gentle")
+}
+
 @Immutable
 data class AppearanceSettings(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val amoledBlack: Boolean = false,
     val dynamicColor: Boolean = true,
+    val accentPreset: AccentPreset = AccentPreset.ROYAL_VIOLET,
     val cornerRadiusDp: Float = 26f,
-    val navBarFloating: Boolean = true
+    val navBarFloating: Boolean = true,
+    val showNavBarLabels: Boolean = true,
+    val uiDensity: UiDensity = UiDensity.STANDARD,
+    val motionFeel: MotionFeel = MotionFeel.EXPRESSIVE,
+    val gridColumns: Int = 2,
+    val showFileExtensions: Boolean = true,
+    val showHiddenFiles: Boolean = false
 )
 
 enum class ClipboardMode { COPY, MOVE }
@@ -368,11 +386,10 @@ sealed interface ActiveSheet {
     data class ImageTools(val files: List<FileItem>) : ActiveSheet
     data object AutoOrganize : ActiveSheet
     data object DuplicateFinder : ActiveSheet
-    data object BurstCleaner : ActiveSheet
     data object ApkInspector : ActiveSheet
     data object NetworkBrowser : ActiveSheet
     data object WifiTransfer : ActiveSheet
-    data class JanitorRuleEditor(val existing: JanitorRule? = null) : ActiveSheet
+    data class AutomationRuleEditor(val existing: JanitorRule? = null) : ActiveSheet
     data object AppUpdate : ActiveSheet
     data class VaultSetup(val isChanging: Boolean = false) : ActiveSheet
     data class ImageStudioTool(val mode: ImageEditMode) : ActiveSheet
@@ -462,8 +479,6 @@ data class AudioPlaybackState(
 data class FileManagerUiState(
     val hasAllFilesAccess: Boolean = false,
     val hasMediaAccess: Boolean = false,
-    val shizukuAvailable: Boolean = false,
-    val shizukuGranted: Boolean = false,
     val isLoading: Boolean = false,
     val isSearchingPdfContent: Boolean = false,
     val currentDestination: AppDestination = AppDestination.HOME,
@@ -495,7 +510,6 @@ data class FileManagerUiState(
     val hasBackHistory: Boolean = false,
     val cleanupSuggestions: List<CleanupSuggestion> = emptyList(),
     val duplicateGroups: List<DuplicateGroup> = emptyList(),
-    val burstGroups: List<BurstPhotoGroup> = emptyList(),
     val messagingClutter: List<MessagingClutterGroup> = emptyList(),
     val installedApps: List<InstalledAppInfo> = emptyList(),
     val janitorRules: List<JanitorRule> = emptyList(),

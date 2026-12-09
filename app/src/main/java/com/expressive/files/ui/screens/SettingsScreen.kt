@@ -1,12 +1,16 @@
 package com.expressive.files.ui.screens
 
+import android.os.Build
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -19,23 +23,26 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Android
 import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.CleaningServices
+import androidx.compose.material.icons.rounded.Compress
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.Lan
 import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Palette
-import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Policy
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Security
-import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Icon
@@ -51,12 +58,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.expressive.files.BuildConfig
+import com.expressive.files.data.AccentPreset
 import com.expressive.files.data.FileManagerUiState
+import com.expressive.files.data.MotionFeel
+import com.expressive.files.data.UiDensity
 import com.expressive.files.data.formatFileSize
 import com.expressive.files.ui.components.BouncyButton
 import com.expressive.files.ui.components.BouncyExpandableCard
@@ -70,9 +81,10 @@ import com.expressive.files.ui.theme.LocalExpressiveCornerRadius
 import com.expressive.files.ui.theme.ThemeMode
 
 /**
- * Categorized Settings Screen housing Automation (Janitor), Wi-Fi PC Transfer, SMB/FTP/WebDAV,
- * WhatsApp & Telegram Cleaner, Shizuku Bridge, PixelPlayer Appearance Studio, Check Updates, & Privacy Policy.
+ * Organized Settings Screen housing Quick Actions, Utilities & Automation, Appearance & UI Studio,
+ * Cleaners, Network & PC Sharing, Vault Security, Updates & Privacy.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     state: FileManagerUiState,
@@ -80,20 +92,29 @@ fun SettingsScreen(
     onRefreshStorage: () -> Unit = {},
     onCycleDarkMode: (Boolean) -> Unit = {},
     onOpenAutomation: () -> Unit,
+    onOpenApkInspector: () -> Unit,
+    onOpenCompressDocs: () -> Unit,
     onToggleMessagingGroup: (String) -> Unit,
     onCleanMessagingClutter: () -> Unit,
     onToggleCleanupSelection: (String) -> Unit,
     onRunCleanup: () -> Unit,
     onOpenDuplicateFinder: () -> Unit,
-    onOpenBurstCleaner: () -> Unit,
     onOpenWifiTransfer: () -> Unit,
     onOpenNetworkBrowser: () -> Unit,
-    onRequestShizukuPermission: () -> Unit,
     onSetThemeMode: (ThemeMode) -> Unit,
     onSetAmoledBlack: (Boolean) -> Unit,
     onSetDynamicColor: (Boolean) -> Unit,
+    onSetAccentPreset: (AccentPreset) -> Unit,
     onSetCornerRadius: (Float) -> Unit,
     onSetNavBarFloating: (Boolean) -> Unit,
+    onSetShowNavBarLabels: (Boolean) -> Unit,
+    onSetUiDensity: (UiDensity) -> Unit,
+    onSetMotionFeel: (MotionFeel) -> Unit,
+    onSetGridColumns: (Int) -> Unit,
+    onSetShowFileExtensions: (Boolean) -> Unit,
+    onSetShowHiddenFiles: (Boolean) -> Unit,
+    onOpenVaultSettings: () -> Unit,
+    onLockVault: () -> Unit,
     onCheckForUpdates: () -> Unit,
     onOpenUpdateSheet: () -> Unit,
     onOpenPrivacyPolicy: () -> Unit,
@@ -115,7 +136,7 @@ fun SettingsScreen(
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 48.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 52.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item(key = "settings_header", contentType = "header") {
@@ -132,7 +153,7 @@ fun SettingsScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Settings", style = MaterialTheme.typography.headlineMedium)
                         Text(
-                            "Dark mode, refresh, automation, transfers & updates",
+                            "Utilities, automation, appearance, cleaners & sharing",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -171,12 +192,7 @@ fun SettingsScreen(
                                 contentDescription = "Toggle Dark Mode"
                             )
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Dark Mode",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                Text("Dark Mode", style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(
                                     text = if (effectiveDark) "On • Tap for Light" else "Off • Tap for Dark",
                                     style = MaterialTheme.typography.bodySmall,
@@ -207,12 +223,7 @@ fun SettingsScreen(
                                 tint = MaterialTheme.colorScheme.primary
                             )
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Refresh Storage",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                Text("Refresh Storage", style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(
                                     text = "Rescan files & space",
                                     style = MaterialTheme.typography.bodySmall,
@@ -226,13 +237,14 @@ fun SettingsScreen(
                 }
             }
 
-            // Category 1: Automation & Cleaners
-            item(key = "cat_auto", contentType = "category_title") {
-                SettingsCategoryLabel("Automation & Cleaners")
+            // Section 1: Utilities & Automation
+            item(key = "cat_utilities_auto", contentType = "category_title") {
+                SettingsCategoryLabel("Utilities & Automation")
             }
 
-            item(key = "janitor_entry", contentType = "card") {
+            item(key = "automation_entry", contentType = "card") {
                 val activeCount = state.janitorRules.count { it.isEnabled }
+                val totalCount = state.janitorRules.size
                 Surface(
                     shape = RoundedCornerShape(corner),
                     color = MaterialTheme.colorScheme.primaryContainer,
@@ -254,10 +266,300 @@ fun SettingsScreen(
                         }
                         Spacer(modifier = Modifier.width(14.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Automation & Janitor Rules", style = MaterialTheme.typography.titleMedium)
+                            Text("Automation", style = MaterialTheme.typography.titleMedium)
                             Text(
-                                "$activeCount of ${state.janitorRules.size} rules active • Tap to manage & run",
+                                text = if (totalCount == 0) {
+                                    "Tap to chat & build a smart rule"
+                                } else {
+                                    "$activeCount of $totalCount active • Chat or manage"
+                                },
                                 style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                        Icon(Icons.Rounded.ChevronRight, contentDescription = null)
+                    }
+                }
+            }
+
+            item(key = "utilities_pair", contentType = "grid") {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Surface(
+                        shape = RoundedCornerShape(corner),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(corner))
+                            .bouncyClick(onClick = onOpenApkInspector)
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Rounded.Android, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                            }
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text("APK Inspector", style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("Export & signatures", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(corner),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(corner))
+                            .bouncyClick(onClick = onOpenCompressDocs)
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Rounded.Compress, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                            }
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text("Compress Docs", style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("Target KB size", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+
+            // Section 2: Appearance & UI
+            item(key = "cat_appearance", contentType = "category_title") {
+                SettingsCategoryLabel("Appearance & UI")
+            }
+
+            item(key = "appearance_studio", contentType = "appearance") {
+                Surface(
+                    shape = RoundedCornerShape(corner),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(MaterialTheme.colorScheme.secondaryContainer),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Rounded.Palette, contentDescription = null, tint = MaterialTheme.colorScheme.onSecondaryContainer)
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column {
+                                Text("AeroFiles Appearance Studio", style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    "Colors, motion feel, grid layout & file display",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ThemeMode.entries.forEach { mode ->
+                                BouncyFilterChip(
+                                    selected = state.appearance.themeMode == mode,
+                                    onClick = { onSetThemeMode(mode) },
+                                    label = mode.label
+                                )
+                            }
+                        }
+
+                        SettingsSwitchRow(
+                            title = "AMOLED Pure Black",
+                            subtitle = "#000000 canvas + #121212 tonal cards",
+                            checked = state.appearance.amoledBlack,
+                            onCheckedChange = onSetAmoledBlack
+                        )
+                        SettingsSwitchRow(
+                            title = "Dynamic Wallpaper Colors",
+                            subtitle = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) "Material You (turn off to pick Accent Color)" else "Uses custom Accent Palette below",
+                            checked = state.appearance.dynamicColor,
+                            onCheckedChange = onSetDynamicColor
+                        )
+
+                        // Accent Color Swatches
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(MaterialTheme.colorScheme.surfaceContainer)
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text("Accent Color Palette", style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    text = if (state.appearance.dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) "Wallpaper Active" else state.appearance.accentPreset.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                AccentPreset.entries.forEach { preset ->
+                                    val selected = state.appearance.accentPreset == preset
+                                    val swatchColor = Color(preset.seedHex)
+                                    Box(
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .clip(CircleShape)
+                                            .background(swatchColor)
+                                            .then(
+                                                if (selected) Modifier.border(3.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
+                                                else Modifier
+                                            )
+                                            .bouncyClick(pressedScale = 0.88f) {
+                                                onSetAccentPreset(preset)
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (selected) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Check,
+                                                contentDescription = preset.label,
+                                                tint = Color.White,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // UI Density & Animation Feel
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(MaterialTheme.colorScheme.surfaceContainer)
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text("Layout Density", style = MaterialTheme.typography.titleSmall)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                UiDensity.entries.forEach { density ->
+                                    BouncyFilterChip(
+                                        selected = state.appearance.uiDensity == density,
+                                        onClick = { onSetUiDensity(density) },
+                                        label = density.label
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text("Animation Feel", style = MaterialTheme.typography.titleSmall)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                MotionFeel.entries.forEach { feel ->
+                                    BouncyFilterChip(
+                                        selected = state.appearance.motionFeel == feel,
+                                        onClick = { onSetMotionFeel(feel) },
+                                        label = feel.label
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text("Grid Columns", style = MaterialTheme.typography.titleSmall)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf(2, 3, 4).forEach { cols ->
+                                    BouncyFilterChip(
+                                        selected = state.appearance.gridColumns == cols,
+                                        onClick = { onSetGridColumns(cols) },
+                                        label = "$cols Columns"
+                                    )
+                                }
+                            }
+                        }
+
+                        SettingsSwitchRow(
+                            title = "Floating Pill Navigation Bar",
+                            subtitle = if (state.appearance.navBarFloating) "Floating pill style" else "Docked bottom bar",
+                            checked = state.appearance.navBarFloating,
+                            onCheckedChange = onSetNavBarFloating
+                        )
+                        SettingsSwitchRow(
+                            title = "Navigation Labels",
+                            subtitle = if (state.appearance.showNavBarLabels) "Icons + tab titles" else "Compact icon-only bar",
+                            checked = state.appearance.showNavBarLabels,
+                            onCheckedChange = onSetShowNavBarLabels
+                        )
+                        SettingsSwitchRow(
+                            title = "Show File Extensions",
+                            subtitle = "Display suffixes like .pdf, .jpg, .apk",
+                            checked = state.appearance.showFileExtensions,
+                            onCheckedChange = onSetShowFileExtensions
+                        )
+                        SettingsSwitchRow(
+                            title = "Show Hidden Files",
+                            subtitle = "Reveal dotfiles and folders starting with '.'",
+                            checked = state.appearance.showHiddenFiles,
+                            onCheckedChange = onSetShowHiddenFiles
+                        )
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(MaterialTheme.colorScheme.surfaceContainer)
+                                .padding(14.dp)
+                        ) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("Card Corner Radius", style = MaterialTheme.typography.titleSmall)
+                                Text("${state.appearance.cornerRadiusDp.toInt()} dp", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                            }
+                            Slider(
+                                value = state.appearance.cornerRadiusDp,
+                                onValueChange = onSetCornerRadius,
+                                valueRange = 14f..32f
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Section 3: Storage Cleaners
+            item(key = "cat_cleaners", contentType = "category_title") {
+                SettingsCategoryLabel("Storage Cleaners")
+            }
+
+            item(key = "exact_duplicates_card", contentType = "card") {
+                Surface(
+                    shape = RoundedCornerShape(corner),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(corner))
+                        .bouncyClick(onClick = onOpenDuplicateFinder)
+                ) {
+                    Row(modifier = Modifier.padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(42.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(MaterialTheme.colorScheme.secondaryContainer),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = MaterialTheme.colorScheme.onSecondaryContainer)
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Exact Duplicates", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                "Fast 3-stage size + partial fingerprint + SHA-256 scan",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                         Icon(Icons.Rounded.ChevronRight, contentDescription = null)
@@ -341,58 +643,6 @@ fun SettingsScreen(
                 }
             }
 
-            item(key = "cleaners_pair", contentType = "grid") {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Surface(
-                        shape = RoundedCornerShape(corner),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(corner))
-                            .bouncyClick(onClick = onOpenDuplicateFinder)
-                    ) {
-                        Column(modifier = Modifier.padding(16.dp)) {
-                            Box(
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-                            }
-                            Spacer(modifier = Modifier.height(10.dp))
-                            Text("Exact Duplicates", style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("SHA-256 matcher", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-
-                    Surface(
-                        shape = RoundedCornerShape(corner),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(corner))
-                            .bouncyClick(onClick = onOpenBurstCleaner)
-                    ) {
-                        Column(modifier = Modifier.padding(16.dp)) {
-                            Box(
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-                            }
-                            Spacer(modifier = Modifier.height(10.dp))
-                            Text("Burst Cleaner", style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("Similar photo finder", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-                }
-            }
-
             item(key = "storage_cleaner", contentType = "expandable") {
                 BouncyExpandableCard(
                     expanded = cleanerExpanded,
@@ -455,7 +705,7 @@ fun SettingsScreen(
                 }
             }
 
-            // Category 2: Network & PC Sharing
+            // Section 4: Network & PC Sharing
             item(key = "cat_network", contentType = "category_title") {
                 SettingsCategoryLabel("Network & PC Sharing")
             }
@@ -481,7 +731,7 @@ fun SettingsScreen(
                             Text("Wi-Fi PC Transfer", style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(
                                 text = if (state.wifiServerRunning) state.wifiServerUrl else "Browser LAN server",
-                                style = MaterialTheme.typography.bodyMedium,
+                                style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -506,140 +756,51 @@ fun SettingsScreen(
                             }
                             Spacer(modifier = Modifier.height(10.dp))
                             Text("SMB / FTP / WebDAV", style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("Remote shares & FTP", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("Remote shares & FTP", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
             }
 
-            // Category 3: Appearance
-            item(key = "cat_appearance", contentType = "category_title") {
-                SettingsCategoryLabel("Appearance & UI")
+            // Section 5: Security, Updates & Privacy
+            item(key = "cat_security_updates", contentType = "category_title") {
+                SettingsCategoryLabel("Security, Updates & Privacy")
             }
 
-            item(key = "appearance_studio", contentType = "appearance") {
+            item(key = "vault_security_card", contentType = "card") {
+                val vs = state.vaultSettings
                 Surface(
                     shape = RoundedCornerShape(corner),
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                modifier = Modifier.size(40.dp).clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.secondaryContainer),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(Icons.Rounded.Palette, contentDescription = null, tint = MaterialTheme.colorScheme.onSecondaryContainer)
-                            }
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Text("PixelPlayer Appearance Studio", style = MaterialTheme.typography.titleMedium)
-                        }
-
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            ThemeMode.entries.forEach { mode ->
-                                BouncyFilterChip(
-                                    selected = state.appearance.themeMode == mode,
-                                    onClick = { onSetThemeMode(mode) },
-                                    label = mode.label
-                                )
-                            }
-                        }
-
-                        SettingsSwitchRow(
-                            title = "AMOLED Pure Black",
-                            subtitle = "#000000 canvas + #121212 tonal cards",
-                            checked = state.appearance.amoledBlack,
-                            onCheckedChange = onSetAmoledBlack
-                        )
-                        SettingsSwitchRow(
-                            title = "Dynamic Wallpaper Colors",
-                            subtitle = "Material You (Android 12+)",
-                            checked = state.appearance.dynamicColor,
-                            onCheckedChange = onSetDynamicColor
-                        )
-                        SettingsSwitchRow(
-                            title = "Floating Pill Navigation Bar",
-                            subtitle = if (state.appearance.navBarFloating) "Floating pill style" else "Docked bottom bar",
-                            checked = state.appearance.navBarFloating,
-                            onCheckedChange = onSetNavBarFloating
-                        )
-
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(MaterialTheme.colorScheme.surfaceContainer)
-                                .padding(14.dp)
-                        ) {
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("Card Corner Radius", style = MaterialTheme.typography.titleSmall)
-                                Text("${state.appearance.cornerRadiusDp.toInt()} dp", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                            }
-                            Slider(
-                                value = state.appearance.cornerRadiusDp,
-                                onValueChange = onSetCornerRadius,
-                                valueRange = 14f..32f
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Category 4: System & Bridge
-            item(key = "cat_system", contentType = "category_title") {
-                SettingsCategoryLabel("System & Permissions")
-            }
-
-            item(key = "shizuku_card", contentType = "shizuku") {
-                Surface(
-                    shape = RoundedCornerShape(corner),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(corner))
+                        .bouncyClick(pressedScale = 0.97f, onClick = onOpenVaultSettings)
                 ) {
                     Row(modifier = Modifier.padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
                         Box(
-                            modifier = Modifier
-                                .size(44.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(
-                                    if (state.shizukuGranted) MaterialTheme.colorScheme.secondaryContainer
-                                    else MaterialTheme.colorScheme.surfaceContainerHigh
-                                ),
+                            modifier = Modifier.size(44.dp).clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.tertiaryContainer),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Shield,
-                                contentDescription = null,
-                                tint = if (state.shizukuGranted) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            Icon(Icons.Rounded.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.onTertiaryContainer)
                         }
                         Spacer(modifier = Modifier.width(14.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Shizuku Android/data Bridge", style = MaterialTheme.typography.titleMedium)
+                            Text("Vault Security", style = MaterialTheme.typography.titleMedium)
                             Text(
-                                text = when {
-                                    state.shizukuGranted -> "Connected • Restricted /Android/data & obb enabled"
-                                    state.shizukuAvailable -> "Shizuku running • Tap Grant to browse Android/data"
-                                    else -> "Start Shizuku service for Android/data & obb access"
-                                },
+                                text = if (vs.isConfigured) "${vs.lockType.label} active • Open Vault from Overview" else "Configure PIN, Password or Pattern",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        if (state.shizukuAvailable && !state.shizukuGranted) {
+                        if (state.isVaultUnlocked) {
                             Spacer(modifier = Modifier.width(8.dp))
-                            BouncyButton(
-                                onClick = onRequestShizukuPermission,
-                                text = "Grant"
-                            )
+                            BouncyButton(onClick = onLockVault, text = "Lock")
+                        } else {
+                            Icon(Icons.Rounded.ChevronRight, contentDescription = null)
                         }
                     }
                 }
-            }
-
-            // Category 5: Updates & Privacy
-            item(key = "cat_updates", contentType = "category_title") {
-                SettingsCategoryLabel("Updates & Privacy")
             }
 
             item(key = "app_updates", contentType = "updates") {

@@ -33,8 +33,10 @@ import coil3.ImageLoader
 import coil3.compose.AsyncImage
 import coil3.disk.DiskCache
 import coil3.disk.directory
+import coil3.key.Keyer
 import coil3.memory.MemoryCache
 import coil3.request.ImageRequest
+import coil3.request.Options
 import coil3.request.crossfade
 import coil3.video.VideoFrameDecoder
 import coil3.video.videoFramePercent
@@ -55,6 +57,7 @@ object ThumbnailLoader {
         return instance ?: synchronized(this) {
             instance ?: ImageLoader.Builder(context.applicationContext)
                 .components {
+                    add(FilePreviewKeyer())
                     add(VideoFrameDecoder.Factory())
                     add(FilePreviewFetcher.Factory(context.applicationContext))
                 }
@@ -73,6 +76,11 @@ object ThumbnailLoader {
                 .also { instance = it }
         }
     }
+}
+
+private class FilePreviewKeyer : Keyer<FilePreviewKey> {
+    override fun key(data: FilePreviewKey, options: Options): String =
+        "${data.path}|${data.extension}|${data.mimeCategory}|${options.size}"
 }
 
 /**
@@ -127,7 +135,7 @@ fun FileThumbnailBox(
                 ImageRequest.Builder(context)
                     .data(dataModel)
                     .size(decodeSizePx, decodeSizePx)
-                    .crossfade(150)
+                    .crossfade(false)
                     .apply {
                         if (file.category == FileCategory.VIDEOS) {
                             videoFramePercent(0.15)

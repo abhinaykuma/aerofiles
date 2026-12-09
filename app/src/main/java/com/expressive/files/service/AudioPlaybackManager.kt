@@ -74,6 +74,9 @@ class AudioPlaybackManager(
     private val _state = MutableStateFlow(AudioPlaybackState())
     val state: StateFlow<AudioPlaybackState> = _state.asStateFlow()
 
+    private val _positionMs = MutableStateFlow(0L)
+    val positionMs: StateFlow<Long> = _positionMs.asStateFlow()
+
     private val _trackDetails = MutableStateFlow<AudioTrackDetails?>(null)
     val trackDetails: StateFlow<AudioTrackDetails?> = _trackDetails.asStateFlow()
 
@@ -220,6 +223,7 @@ class AudioPlaybackManager(
             mc.stop()
             mc.clearMediaItems()
         }
+        _positionMs.value = 0L
         _trackDetails.value = null
         _state.value = AudioPlaybackState()
     }
@@ -260,8 +264,9 @@ class AudioPlaybackManager(
     }
 
     fun seekTo(positionMs: Long) {
-        _state.update { it.copy(positionMs = positionMs.coerceAtLeast(0L)) }
-        controller?.seekTo(positionMs.coerceAtLeast(0L))
+        val clamped = positionMs.coerceAtLeast(0L)
+        _positionMs.value = clamped
+        controller?.seekTo(clamped)
     }
 
     fun toggleShuffle() {
@@ -334,11 +339,11 @@ class AudioPlaybackManager(
         if (idx in queue.indices && idx != _state.value.currentIndex) {
             loadDetailsForTrack(queue[idx])
         }
+        _positionMs.value = pos
         _state.update {
             it.copy(
                 currentIndex = if (idx in queue.indices) idx else it.currentIndex,
                 isPlaying = mc.isPlaying,
-                positionMs = pos,
                 durationMs = dur,
                 isShuffled = mc.shuffleModeEnabled,
                 repeatMode = mc.repeatMode
@@ -354,13 +359,16 @@ class AudioPlaybackManager(
                 while (true) {
                     val mc = controller
                     if (mc != null) {
-                        val dur = mc.duration.takeIf { it > 0L } ?: _state.value.durationMs
-                        _state.update {
-                            it.copy(
-                                isPlaying = mc.isPlaying,
-                                positionMs = mc.currentPosition.coerceIn(0L, dur.coerceAtLeast(1L)),
-                                durationMs = dur.coerceAtLeast(1L)
-                            )
+                        val cur = _state.value
+                        val dur = (mc.duration.takeIf { it > 0L } ?: cur.durationMs).coerceAtLeast(1L)
+                        _positionMs.value = mc.currentPosition.coerceIn(0L, dur)
+                        if (mc.isPlaying != cur.isPlaying || dur != cur.durationMs) {
+                            _state.update {
+                                it.copy(
+                                    isPlaying = mc.isPlaying,
+                                    durationMs = dur
+                                )
+                            }
                         }
                     }
                     delay(200L)

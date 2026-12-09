@@ -1,0 +1,4 @@
+- Accurate Media & File Counts: Unified MediaStore & category query filters (`IS_PENDING`, `IS_TRASHED`, hidden/temp paths) and eliminated Space Analyzer double counting.
+- Conversational AI Automation: Zero rules enabled or seeded by default; opening Automation launches an on-device AI chatbox that builds rules step by step in plain English.
+- Faster Duplicate Finder & UI: Parallel head/mid/tail partial fingerprinting + instant cleanup, 60fps+ spring scrolling, decached audio progress ticker, and memoized lists.
+- Appearance & UI Studio + Cleanup: Moved Utilities into organized Settings, kept Vault in Overview, removed Shizuku bridge & Burst Cleaner, and added Accent Presets, UI Density, Motion Feel, Grid Columns, Nav Labels, and Extensions toggles.

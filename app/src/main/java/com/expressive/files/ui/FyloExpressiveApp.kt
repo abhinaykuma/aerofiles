@@ -86,7 +86,6 @@ import com.expressive.files.ui.screens.GlobalSearchOverlay
 import com.expressive.files.ui.screens.HomeScreen
 import com.expressive.files.ui.screens.SettingsScreen
 import com.expressive.files.ui.screens.ToolsScreen
-import rikka.shizuku.Shizuku
 import com.expressive.files.BuildConfig
 import com.expressive.files.platform.DocumentScanPlatform
 import com.expressive.files.ui.theme.BouncyFileManagerTheme
@@ -308,16 +307,6 @@ fun FyloExpressiveApp(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    DisposableEffect(Unit) {
-        val shizukuListener = Shizuku.OnRequestPermissionResultListener { _, grantResult ->
-            viewModel.onShizukuPermissionResult(grantResult == PackageManager.PERMISSION_GRANTED)
-        }
-        runCatching { Shizuku.addRequestPermissionResultListener(shizukuListener) }
-        onDispose {
-            runCatching { Shizuku.removeRequestPermissionResultListener(shizukuListener) }
-        }
-    }
-
     LaunchedEffect(state.statusBanner) {
         if (state.statusBanner != null) {
             delay(3200L)
@@ -335,7 +324,10 @@ fun FyloExpressiveApp(
         themeMode = state.appearance.themeMode,
         amoledBlack = state.appearance.amoledBlack,
         dynamicColor = state.appearance.dynamicColor,
-        cornerRadiusDp = state.appearance.cornerRadiusDp
+        accentPreset = state.appearance.accentPreset,
+        cornerRadiusDp = state.appearance.cornerRadiusDp,
+        uiDensity = state.appearance.uiDensity,
+        motionFeel = state.appearance.motionFeel
     ) {
         val showNewFolderFab = !state.isSelectionMode &&
             state.currentDestination == AppDestination.BROWSE &&
@@ -365,13 +357,15 @@ fun FyloExpressiveApp(
                             exit = MotionSpecs.MiniPlayerExit,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
                         ) {
+                            val audioPosMs by viewModel.audioPositionMs.collectAsStateWithLifecycle()
                             AudioMiniPlayerBar(
                                 audioState = state.audioState,
                                 trackDetails = audioDetails,
                                 onExpand = viewModel::expandAudioPlayer,
                                 onTogglePlayPause = viewModel::toggleAudioPlayPause,
                                 onSkipNext = viewModel::skipAudioNext,
-                                onStop = viewModel::stopAudioPlayback
+                                onStop = viewModel::stopAudioPlayback,
+                                positionMs = audioPosMs
                             )
                         }
 
@@ -384,6 +378,7 @@ fun FyloExpressiveApp(
                                 destinations = destinations,
                                 currentRoute = state.currentDestination,
                                 floating = state.appearance.navBarFloating,
+                                showLabels = state.appearance.showNavBarLabels,
                                 onSelect = viewModel::selectDestination
                             )
                         }
@@ -480,7 +475,6 @@ fun FyloExpressiveApp(
                                 state = state,
                                 pagedFiles = pagedDirectoryFiles,
                                 onRequestStoragePermission = requestStorageAccess,
-                                onRequestShizuku = viewModel::requestShizukuPermission,
                                 onSelectVolume = { vol -> viewModel.openVolume(vol, promptBiometricVault) },
                                 onSelectCategoryFilter = viewModel::setCategoryFilter,
                                 onSelectColorTagFilter = viewModel::setColorTagFilter,
@@ -514,7 +508,6 @@ fun FyloExpressiveApp(
                         }
 
                         AppDestination.TOOLS -> ToolsScreen(
-                            state = state,
                             onLaunchDocumentScanner = launchDocumentScanner,
                             onOpenImageTool = { mode -> viewModel.openSheet(ActiveSheet.ImageStudioTool(mode)) },
                             onOpenDocsTool = { entry ->
@@ -546,23 +539,6 @@ fun FyloExpressiveApp(
                                     DocsToolEntry.PRINT_PDF -> printPdfPicker.launch(arrayOf("application/pdf"))
                                 }
                             },
-                            onOpenCompressDocs = {
-                                viewModel.openSheet(
-                                    ActiveSheet.DocsCompressor(
-                                        mode = DocsCompressorMode.COMPRESS_SIZE,
-                                        initialLockUnlock = null
-                                    )
-                                )
-                            },
-                            onOpenApkInspector = viewModel::openApkInspector,
-                            onOpenAutomation = viewModel::openAutomationOverlay,
-                            onOpenVault = {
-                                val vault = state.volumes.firstOrNull { it.kind == StorageVolumeKind.VAULT }
-                                if (vault != null) viewModel.openVolume(vault, promptBiometricVault)
-                                else promptBiometricVault()
-                            },
-                            onOpenVaultSettings = viewModel::openVaultLockEditor,
-                            onLockVault = viewModel::lockVault,
                             onOpenPrivacyPolicy = { viewModel.openSheet(ActiveSheet.PrivacyPolicy) }
                         )
                     }
@@ -657,20 +633,36 @@ fun FyloExpressiveApp(
                         viewModel.setThemeMode(next)
                     },
                     onOpenAutomation = viewModel::openAutomationOverlay,
+                    onOpenApkInspector = viewModel::openApkInspector,
+                    onOpenCompressDocs = {
+                        viewModel.openSheet(
+                            ActiveSheet.DocsCompressor(
+                                mode = DocsCompressorMode.COMPRESS_SIZE,
+                                initialLockUnlock = null
+                            )
+                        )
+                    },
                     onToggleMessagingGroup = viewModel::toggleMessagingGroup,
                     onCleanMessagingClutter = viewModel::cleanSelectedMessagingClutter,
                     onToggleCleanupSelection = viewModel::toggleCleanupSuggestion,
                     onRunCleanup = viewModel::runSelectedCleanup,
                     onOpenDuplicateFinder = viewModel::openDuplicateFinder,
-                    onOpenBurstCleaner = viewModel::openBurstCleaner,
                     onOpenWifiTransfer = { viewModel.openSheet(ActiveSheet.WifiTransfer) },
                     onOpenNetworkBrowser = { viewModel.openSheet(ActiveSheet.NetworkBrowser) },
-                    onRequestShizukuPermission = viewModel::requestShizukuPermission,
                     onSetThemeMode = viewModel::setThemeMode,
                     onSetAmoledBlack = viewModel::setAmoledBlack,
                     onSetDynamicColor = viewModel::setDynamicColor,
+                    onSetAccentPreset = viewModel::setAccentPreset,
                     onSetCornerRadius = viewModel::setCornerRadius,
                     onSetNavBarFloating = viewModel::setNavBarFloating,
+                    onSetShowNavBarLabels = viewModel::setShowNavBarLabels,
+                    onSetUiDensity = viewModel::setUiDensity,
+                    onSetMotionFeel = viewModel::setMotionFeel,
+                    onSetGridColumns = viewModel::setGridColumns,
+                    onSetShowFileExtensions = viewModel::setShowFileExtensions,
+                    onSetShowHiddenFiles = viewModel::setShowHiddenFiles,
+                    onOpenVaultSettings = viewModel::openVaultLockEditor,
+                    onLockVault = viewModel::lockVault,
                     onCheckForUpdates = { viewModel.checkForUpdates(userInitiated = true) },
                     onOpenUpdateSheet = { viewModel.openSheet(ActiveSheet.AppUpdate) },
                     onOpenPrivacyPolicy = { viewModel.openSheet(ActiveSheet.PrivacyPolicy) }
@@ -686,7 +678,8 @@ fun FyloExpressiveApp(
                     state = state,
                     onBack = viewModel::closeAutomationOverlay,
                     onToggleRule = viewModel::toggleJanitorRule,
-                    onEditRule = { rule -> viewModel.openSheet(ActiveSheet.JanitorRuleEditor(rule)) },
+                    onEditRule = { rule -> viewModel.openSheet(ActiveSheet.AutomationRuleEditor(rule)) },
+                    onSaveRule = viewModel::saveJanitorRule,
                     onDeleteRule = viewModel::deleteJanitorRule,
                     onRunJanitorNow = viewModel::runJanitorNow,
                     onUndoLog = viewModel::undoAutomationLog
@@ -710,6 +703,7 @@ fun FyloExpressiveApp(
                 enter = MotionSpecs.ExpressivePlayerEnter,
                 exit = MotionSpecs.ExpressivePlayerExit
             ) {
+                val expandedAudioPosMs by viewModel.audioPositionMs.collectAsStateWithLifecycle()
                 AudioNowPlayingScreen(
                     audioState = state.audioState,
                     trackDetails = audioDetails,
@@ -729,7 +723,8 @@ fun FyloExpressiveApp(
                     onSelectQueueIndex = viewModel::jumpAudioQueueIndex,
                     onRemoveQueueIndex = viewModel::removeAudioQueueIndex,
                     onScanDeviceLyrics = viewModel::scanLyricsForCurrentTrack,
-                    onImportLyricsUri = viewModel::importLyricsUriForCurrentTrack
+                    onImportLyricsUri = viewModel::importLyricsUriForCurrentTrack,
+                    positionMs = expandedAudioPosMs
                 )
             }
 
@@ -756,7 +751,6 @@ fun FyloExpressiveApp(
             currentSortOrder = state.sortOrder,
             currentPath = state.currentPath,
             duplicateGroups = state.duplicateGroups,
-            burstGroups = state.burstGroups,
             installedApps = state.installedApps,
             recentImages = recentImages,
             wifiServerRunning = state.wifiServerRunning,
@@ -795,7 +789,6 @@ fun FyloExpressiveApp(
             },
             onRunAutoOrganize = viewModel::runAutoOrganize,
             onDeleteDuplicates = viewModel::deleteDuplicateCopies,
-            onTrashBurstPhotos = viewModel::trashBurstRedundant,
             onBatchRename = viewModel::batchRenameFiles,
             onExportApk = viewModel::exportApk,
             onInstallApk = viewModel::installApk,

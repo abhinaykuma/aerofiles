@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import com.expressive.files.data.MotionFeel
 import kotlinx.coroutines.delay
 import kotlin.coroutines.cancellation.CancellationException
 
@@ -62,39 +63,54 @@ import kotlin.coroutines.cancellation.CancellationException
  * Zero tween() or linear animations are used anywhere in the app.
  */
 object MotionSpecs {
-    const val STANDARD_DAMPING: Float = 0.65f
-    const val STANDARD_STIFFNESS: Float = 480f
-    const val PRESS_DAMPING: Float = 0.48f
-    const val CLICK_STIFFNESS: Float = 1750f
+    const val STANDARD_DAMPING: Float = 0.62f
+    const val STANDARD_STIFFNESS: Float = 520f
+    const val PRESS_DAMPING: Float = 0.46f
+    const val CLICK_STIFFNESS: Float = 1850f
     const val PRESSED_SCALE: Float = 0.92f
 
+    @Volatile
+    var currentFeel: MotionFeel = MotionFeel.EXPRESSIVE
+
+    private fun stiffnessMul(): Float = when (currentFeel) {
+        MotionFeel.SNAPPY -> 1.45f
+        MotionFeel.EXPRESSIVE -> 1.0f
+        MotionFeel.GENTLE -> 0.72f
+    }
+
+    private fun dampingOverride(base: Float): Float = when (currentFeel) {
+        MotionFeel.SNAPPY -> (base + 0.08f).coerceAtMost(0.92f)
+        MotionFeel.EXPRESSIVE -> base
+        MotionFeel.GENTLE -> (base + 0.16f).coerceAtMost(0.96f)
+    }
+
     fun <T> expressiveSpring(visibilityThreshold: T? = null): SpringSpec<T> = spring(
-        dampingRatio = STANDARD_DAMPING,
-        stiffness = STANDARD_STIFFNESS,
+        dampingRatio = dampingOverride(STANDARD_DAMPING),
+        stiffness = STANDARD_STIFFNESS * stiffnessMul(),
         visibilityThreshold = visibilityThreshold
     )
 
     fun <T> effectsSpring(visibilityThreshold: T? = null): SpringSpec<T> = spring(
         dampingRatio = Spring.DampingRatioNoBouncy,
-        stiffness = 720f,
+        stiffness = 780f * stiffnessMul(),
         visibilityThreshold = visibilityThreshold
     )
 
     fun <T> snappyBouncySpring(visibilityThreshold: T? = null): SpringSpec<T> = spring(
-        dampingRatio = PRESS_DAMPING,
-        stiffness = CLICK_STIFFNESS,
+        dampingRatio = dampingOverride(PRESS_DAMPING),
+        stiffness = CLICK_STIFFNESS * stiffnessMul(),
         visibilityThreshold = visibilityThreshold
     )
 
     fun <T> smoothBouncySpring(visibilityThreshold: T? = null): SpringSpec<T> = spring(
-        dampingRatio = 0.68f,
-        stiffness = 460f,
+        dampingRatio = dampingOverride(0.66f),
+        stiffness = 490f * stiffnessMul(),
         visibilityThreshold = visibilityThreshold
     )
 
     fun <T> contentSizeSpring(visibilityThreshold: T? = null): SpringSpec<T> = spring(
-        dampingRatio = 0.66f,
-        stiffness = 440f,
+        dampingRatio = dampingOverride(0.64f),
+        stiffness = 460f * stiffnessMul(),
         visibilityThreshold = visibilityThreshold
     )
 

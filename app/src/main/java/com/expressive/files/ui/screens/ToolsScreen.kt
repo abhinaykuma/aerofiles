@@ -19,13 +19,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
-import androidx.compose.material.icons.rounded.Android
 import androidx.compose.material.icons.rounded.Article
-import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.CallMerge
 import androidx.compose.material.icons.rounded.CallSplit
 import androidx.compose.material.icons.rounded.Code
-import androidx.compose.material.icons.rounded.Compress
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material.icons.rounded.EditNote
@@ -36,7 +33,6 @@ import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Policy
 import androidx.compose.material.icons.rounded.Print
-import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Slideshow
 import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material3.Icon
@@ -96,22 +92,13 @@ enum class DocsToolEntry(
  * - Convert from PDF (PDF -> Word, Excel, PPT)
  * - Security & organize (Lock, Unlock, Edit, Split, Merge, Print PDF)
  * - Image Edit Studio (Target KB Compressor, Pixel Compressor, Dimension Resizer)
- * - Utilities (APK Inspector, Automation Hub, Compress Docs)
- * - Security & Vault (Private AES-256 Vault + Lock Settings)
  * - Privacy Policy & Support Footer (On-Device Privacy Policy + Buy Me a Coffee + Signature)
  */
 @Composable
 fun ToolsScreen(
-    state: FileManagerUiState,
     onLaunchDocumentScanner: () -> Unit,
     onOpenImageTool: (ImageEditMode) -> Unit,
     onOpenDocsTool: (DocsToolEntry) -> Unit,
-    onOpenCompressDocs: () -> Unit,
-    onOpenApkInspector: () -> Unit,
-    onOpenAutomation: () -> Unit = {},
-    onOpenVault: () -> Unit,
-    onOpenVaultSettings: () -> Unit,
-    onLockVault: () -> Unit,
     onOpenPrivacyPolicy: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -134,7 +121,7 @@ fun ToolsScreen(
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Tools", style = MaterialTheme.typography.headlineMedium)
                     Text(
-                        text = "Scan with OCR, Docs, Images & Vault",
+                        text = "Scan with OCR, PDFs & Image Studio",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -186,106 +173,7 @@ fun ToolsScreen(
             )
         }
 
-        // Category 3: Utilities & Automation
-        item(key = "cat_utilities", contentType = "cat_header") {
-            ToolsCategoryLabel("Utilities")
-        }
-
-        item(key = "apk_automation_row", contentType = "grid") {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    ToolTile(
-                        title = "APK Inspector",
-                        subtitle = "Export & signatures",
-                        icon = Icons.Rounded.Android,
-                        active = false,
-                        corner = corner,
-                        onClick = onOpenApkInspector,
-                        modifier = Modifier.weight(1f)
-                    )
-                    ToolTile(
-                        title = "Automation Hub",
-                        subtitle = "Smart rules",
-                        icon = Icons.Rounded.AutoFixHigh,
-                        active = false,
-                        corner = corner,
-                        onClick = onOpenAutomation,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                ToolTile(
-                    title = "Compress Docs",
-                    subtitle = "Shrink PDF, Excel & PPT to target KB size",
-                    icon = Icons.Rounded.Compress,
-                    active = false,
-                    corner = corner,
-                    onClick = onOpenCompressDocs,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        }
-
-        // Category 4: Vault
-        item(key = "cat_security", contentType = "cat_header") {
-            ToolsCategoryLabel("Security")
-        }
-
-        item(key = "vault_card", contentType = "vault") {
-            val vs = state.vaultSettings
-            val bioSummary = buildList {
-                if (vs.useFingerprint) add("Fingerprint")
-                if (vs.useFaceLock) add("Face Lock")
-            }.joinToString(" + ")
-            val lockSubtitle = when {
-                state.isVaultUnlocked -> "Unlocked • Tap to browse"
-                !vs.isConfigured -> "Tap to create PIN, Password or Pattern"
-                bioSummary.isNotBlank() -> "${vs.lockType.label} • $bioSummary"
-                else -> "Protected by ${vs.lockType.label} only"
-            }
-
-            Surface(
-                shape = RoundedCornerShape(corner),
-                color = MaterialTheme.colorScheme.tertiaryContainer,
-                contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(corner))
-                    .bouncyClick(pressedScale = 0.97f, onClick = onOpenVault)
-            ) {
-                Row(modifier = Modifier.padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier.size(46.dp).clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surface.copy(alpha = 0.65f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(if (state.isVaultUnlocked) Icons.Rounded.LockOpen else Icons.Rounded.Lock, contentDescription = null)
-                    }
-                    Spacer(modifier = Modifier.width(14.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Vault", style = MaterialTheme.typography.titleMedium)
-                        Text(text = lockSubtitle, style = MaterialTheme.typography.bodyMedium)
-                    }
-                    BouncyIconButton(
-                        onClick = onOpenVaultSettings,
-                        icon = Icons.Rounded.Security,
-                        contentDescription = "Vault lock settings",
-                        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
-                        contentColor = MaterialTheme.colorScheme.onSurface,
-                        size = 40.dp
-                    )
-                    if (state.isVaultUnlocked) {
-                        Spacer(modifier = Modifier.width(8.dp))
-                        BouncyButton(
-                            onClick = onLockVault,
-                            text = "Lock",
-                            containerColor = MaterialTheme.colorScheme.surface,
-                            contentColor = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                }
-            }
-        }
-
-        // Category 5: Privacy Policy & Support
+        // Category 3: Privacy Policy & Support
         item(key = "cat_privacy_support", contentType = "cat_header") {
             ToolsCategoryLabel("Privacy & Support")
         }

@@ -115,7 +115,8 @@ fun AudioMiniPlayerBar(
     onTogglePlayPause: () -> Unit,
     onSkipNext: () -> Unit,
     onStop: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    positionMs: Long = audioState.positionMs
 ) {
     val track = audioState.currentTrack ?: return
     val corner = LocalExpressiveCornerRadius.current
@@ -230,7 +231,7 @@ fun AudioMiniPlayerBar(
                 )
             }
 
-            val progress = (audioState.positionMs.toFloat() / audioState.durationMs.coerceAtLeast(1L).toFloat())
+            val progress = (positionMs.toFloat() / audioState.durationMs.coerceAtLeast(1L).toFloat())
                 .coerceIn(0f, 1f)
             BouncyProgressBar(
                 fraction = progress,
@@ -268,7 +269,8 @@ fun AudioNowPlayingScreen(
     onSelectQueueIndex: (Int) -> Unit,
     onRemoveQueueIndex: (Int) -> Unit,
     onScanDeviceLyrics: () -> Unit = {},
-    onImportLyricsUri: (Uri) -> Unit = {}
+    onImportLyricsUri: (Uri) -> Unit = {},
+    positionMs: Long = audioState.positionMs
 ) {
     val track = audioState.currentTrack ?: return
     val details = trackDetails?.takeIf { it.path == track.path }
@@ -420,7 +422,7 @@ fun AudioNowPlayingScreen(
                         SyncedLyricsStage(
                             syncedLyrics = syncedLyrics,
                             plainLyrics = plainLyrics,
-                            positionMs = audioState.positionMs,
+                            positionMs = positionMs,
                             onSeekTo = onSeekTo,
                             onScanDeviceLyrics = onScanDeviceLyrics,
                             onPickLrcFile = {
@@ -528,7 +530,7 @@ fun AudioNowPlayingScreen(
                             .padding(top = 10.dp)
                     ) {
                         val durationMs = audioState.durationMs.coerceAtLeast(1L)
-                        val progress = (audioState.positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                        val progress = (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
 
                         AeroAudioSeekbar(
                             progress = progress,
@@ -546,7 +548,7 @@ fun AudioNowPlayingScreen(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = formatPlayerMs(audioState.positionMs),
+                                text = formatPlayerMs(positionMs),
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

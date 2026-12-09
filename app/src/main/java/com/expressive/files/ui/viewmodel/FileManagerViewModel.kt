@@ -16,12 +16,12 @@ import androidx.work.WorkManager
 import com.expressive.files.BuildConfig
 import com.expressive.files.data.ActiveSheet
 import com.expressive.files.data.ActiveViewer
+import com.expressive.files.data.AccentPreset
 import com.expressive.files.data.ApkToolsRepository
 import com.expressive.files.data.AppDestination
 import com.expressive.files.data.AppUpdateUiState
 import com.expressive.files.data.BreadcrumbItem
 import com.expressive.files.data.BrowserTabState
-import com.expressive.files.data.BurstPhotoGroup
 import com.expressive.files.data.CategoryBucket
 import com.expressive.files.data.CategoryUiState
 import com.expressive.files.data.ClipboardMode
@@ -38,6 +38,7 @@ import com.expressive.files.data.JanitorActionType
 import com.expressive.files.data.JanitorLogEntry
 import com.expressive.files.data.JanitorRule
 import com.expressive.files.data.MessagingCleanerRepository
+import com.expressive.files.data.MotionFeel
 import com.expressive.files.data.PdfToolsProcessor
 import com.expressive.files.data.PreferencesDataStore
 import com.expressive.files.data.RealFileRepository
@@ -46,6 +47,7 @@ import com.expressive.files.data.StorageCacheRepository
 import com.expressive.files.data.StorageVolumeInfo
 import com.expressive.files.data.StorageVolumeKind
 import com.expressive.files.data.TransferConflictAction
+import com.expressive.files.data.UiDensity
 import com.expressive.files.data.UpdateChecker
 import com.expressive.files.data.VaultAuthType
 import com.expressive.files.data.formatFileSize
@@ -61,7 +63,6 @@ import com.expressive.files.service.FileTransferService
 import com.expressive.files.service.JanitorScheduler
 import com.expressive.files.service.TransferQueueService
 import com.expressive.files.service.WifiTransferServer
-import com.expressive.files.shizuku.ShizukuBridge
 import com.expressive.files.ui.theme.ThemeMode
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
@@ -94,13 +95,13 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     private val repository = RealFileRepository(application, dataStore)
     private val messagingCleaner = MessagingCleanerRepository()
     private val apkTools = ApkToolsRepository(application)
-    private val shizukuBridge = ShizukuBridge(application)
     private val categoryLruCache = LruCache<FileCategory, List<FileItem>>(16)
     private val audioPlayer = AudioPlaybackManager(application, viewModelScope)
 
     private val _uiState = MutableStateFlow(createInitialState())
     val uiState: StateFlow<FileManagerUiState> = _uiState.asStateFlow()
     val audioTrackDetails: StateFlow<AudioTrackDetails?> = audioPlayer.trackDetails
+    val audioPositionMs: StateFlow<Long> = audioPlayer.positionMs
     val transferQueueTasks: StateFlow<List<TransferTask>> = TransferQueueManager.tasks
 
     private data class DirectoryContextKey(
@@ -192,17 +193,6 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                         colorTags = current.colorTags
                     )
                     if (key.colorTag != null) queried.filter { it.colorTag == key.colorTag } else queried
-                } else if (key.volumeKind == StorageVolumeKind.INTERNAL &&
-                    shizukuBridge.isRestrictedAndroidDataPath(key.path) &&
-                    shizukuBridge.hasShizukuPermission()
-                ) {
-                    val shizukuItems = shizukuBridge.listDirectory(
-                        dirPath = key.path,
-                        bookmarks = current.bookmarks,
-                        colorTags = current.colorTags
-                    )
-                    val sorted = repository.sortItems(shizukuItems, key.sortOrder)
-                    if (key.colorTag != null) sorted.filter { it.colorTag == key.colorTag } else sorted
                 } else {
                     val listed = repository.listDirectory(
                         dirPath = key.path,
@@ -239,6 +229,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     private fun markSelfMediaWrite(durationMs: Long = 3500L) {
         suppressMediaObserverUntilMillis = System.currentTimeMillis() + durationMs
+        categoryLruCache.evictAll()
     }
 
     private data class NavSnapshot(
@@ -296,9 +287,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     private data class AccessStatusSnapshot(
         val allAccess: Boolean,
-        val mediaAccess: Boolean,
-        val shizukuRunning: Boolean,
-        val shizukuPerm: Boolean
+        val mediaAccess: Boolean
     )
 
     private fun loadCachedSnapshotThenRefresh() {
@@ -375,7 +364,17 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     private fun observePreferences() {
         viewModelScope.launch {
             dataStore.appearanceFlow.collect { appearance ->
-                _uiState.update { it.copy(appearance = appearance) }
+                val hiddenChanged = _uiState.value.showHiddenFiles != appearance.showHiddenFiles
+                _uiState.update {
+                    it.copy(
+                        appearance = appearance,
+                        showHiddenFiles = appearance.showHiddenFiles
+                    )
+                }
+                if (hiddenChanged) {
+                    pagingGeneration.update { it + 1L }
+                    reloadCurrentList()
+                }
             }
         }
         viewModelScope.launch {
@@ -509,28 +508,21 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             return
         }
         lastFullRefreshAtMillis = now
+        categoryLruCache.evictAll()
 
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch(safeHandler) {
             val access = withContext(Dispatchers.IO) {
-                val all = repository.hasAllFilesAccess()
-                val media = repository.hasAnyReadableAccess()
-                val shizRun = shizukuBridge.isShizukuRunning()
-                val shizPerm = if (shizRun) shizukuBridge.hasShizukuPermission() else false
                 AccessStatusSnapshot(
-                    allAccess = all,
-                    mediaAccess = media,
-                    shizukuRunning = shizRun,
-                    shizukuPerm = shizPerm
+                    allAccess = repository.hasAllFilesAccess(),
+                    mediaAccess = repository.hasAnyReadableAccess()
                 )
             }
             val allAccess = access.allAccess
             _uiState.update {
                 it.copy(
                     hasAllFilesAccess = access.allAccess,
-                    hasMediaAccess = access.mediaAccess,
-                    shizukuAvailable = access.shizukuRunning,
-                    shizukuGranted = access.shizukuPerm
+                    hasMediaAccess = access.mediaAccess
                 )
             }
 
@@ -1744,41 +1736,6 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    fun openBurstCleaner() {
-        viewModelScope.launch {
-            showStatus("Analyzing burst photos with perceptual dHash…")
-            val state = _uiState.value
-            val groups = repository.scanBurstShotGroups(state.bookmarks, state.colorTags)
-            _uiState.update {
-                it.copy(
-                    burstGroups = groups,
-                    activeSheet = ActiveSheet.BurstCleaner,
-                    statusBanner = null
-                )
-            }
-        }
-    }
-
-    fun trashBurstRedundant(paths: List<String>) {
-        if (paths.isEmpty()) return
-        viewModelScope.launch {
-            markSelfMediaWrite()
-            val res = repository.moveToTrash(paths)
-            val state = _uiState.value
-            val updated = repository.scanBurstShotGroups(state.bookmarks, state.colorTags)
-            _uiState.update {
-                it.copy(
-                    burstGroups = updated,
-                    statusBanner = res.fold(
-                        onSuccess = { n -> "Moved $n burst shot(s) to Bin" },
-                        onFailure = { e -> "Burst cleanup failed: ${e.message}" }
-                    )
-                )
-            }
-            refreshAll()
-        }
-    }
-
     fun openPathInBrowser(targetPath: String) {
         viewModelScope.launch(safeHandler) {
             val vol = _uiState.value.volumes.firstOrNull { targetPath.startsWith(it.rootPath) }
@@ -1811,32 +1768,22 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    fun requestShizukuPermission() {
-        shizukuBridge.requestPermission()
-    }
-
-    fun onShizukuPermissionResult(granted: Boolean) {
-        viewModelScope.launch(safeHandler) {
-            val running = withContext(Dispatchers.IO) { shizukuBridge.isShizukuRunning() }
-            _uiState.update {
-                it.copy(
-                    shizukuAvailable = running,
-                    shizukuGranted = granted,
-                    statusBanner = if (granted) "Shizuku Android/data access granted" else "Shizuku permission denied"
-                )
-            }
-            if (granted) reloadCurrentList()
-        }
-    }
-
     fun deleteDuplicateCopies(paths: List<String>) {
-        viewModelScope.launch {
+        if (paths.isEmpty()) return
+        viewModelScope.launch(safeHandler) {
             markSelfMediaWrite()
             val res = repository.moveToTrash(paths)
-            val state = _uiState.value
-            val updatedGroups = repository.findExactDuplicates(state.bookmarks, state.colorTags)
-            _uiState.update {
-                it.copy(
+            val removedSet = if (res.isSuccess) paths.toSet() else emptySet()
+            _uiState.update { current ->
+                val updatedGroups = if (removedSet.isEmpty()) {
+                    current.duplicateGroups
+                } else {
+                    current.duplicateGroups.mapNotNull { group ->
+                        val remaining = group.files.filterNot { it.path in removedSet }
+                        if (remaining.size >= 2) group.copy(files = remaining) else null
+                    }
+                }
+                current.copy(
                     duplicateGroups = updatedGroups,
                     statusBanner = res.fold(
                         onSuccess = { n -> "Moved $n duplicate(s) to Bin" },
@@ -1940,7 +1887,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             _uiState.update {
                 it.copy(
                     activeSheet = ActiveSheet.None,
-                    statusBanner = "Saved Janitor rule \"${rule.name}\""
+                    statusBanner = "Saved automation rule \"${rule.name}\""
                 )
             }
         }
@@ -1950,7 +1897,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch(safeHandler) {
             val updated = _uiState.value.janitorRules.filterNot { it.id == ruleId }
             dataStore.saveJanitorRules(updated)
-            showStatus("Deleted Janitor rule")
+            showStatus("Deleted automation rule")
         }
     }
 
@@ -2128,6 +2075,34 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun setNavBarFloating(floating: Boolean) {
         viewModelScope.launch { dataStore.setNavBarFloating(floating) }
+    }
+
+    fun setAccentPreset(preset: AccentPreset) {
+        viewModelScope.launch { dataStore.setAccentPreset(preset) }
+    }
+
+    fun setUiDensity(density: UiDensity) {
+        viewModelScope.launch { dataStore.setUiDensity(density) }
+    }
+
+    fun setMotionFeel(feel: MotionFeel) {
+        viewModelScope.launch { dataStore.setMotionFeel(feel) }
+    }
+
+    fun setGridColumns(columns: Int) {
+        viewModelScope.launch { dataStore.setGridColumns(columns) }
+    }
+
+    fun setShowNavBarLabels(show: Boolean) {
+        viewModelScope.launch { dataStore.setShowNavBarLabels(show) }
+    }
+
+    fun setShowFileExtensions(show: Boolean) {
+        viewModelScope.launch { dataStore.setShowFileExtensions(show) }
+    }
+
+    fun setShowHiddenFiles(show: Boolean) {
+        viewModelScope.launch { dataStore.setShowHiddenFiles(show) }
     }
 
     fun openSheet(sheet: ActiveSheet) {
@@ -2829,26 +2804,14 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                     queried
                 }
                 else -> {
-                    val useShizuku = withContext(Dispatchers.IO) {
-                        shizukuBridge.isRestrictedAndroidDataPath(requestPath) && shizukuBridge.hasShizukuPermission()
-                    }
-                    if (useShizuku) {
-                        val shizukuItems = shizukuBridge.listDirectory(
-                            dirPath = requestPath,
-                            bookmarks = state.bookmarks,
-                            colorTags = state.colorTags
-                        )
-                        repository.sortItems(shizukuItems, requestSortOrder)
-                    } else {
-                        repository.listDirectory(
-                            dirPath = requestPath,
-                            volumeKind = requestVolume,
-                            sortOrder = requestSortOrder,
-                            bookmarks = state.bookmarks,
-                            colorTags = state.colorTags,
-                            showHiddenFiles = requestShowHidden
-                        )
-                    }
+                    repository.listDirectory(
+                        dirPath = requestPath,
+                        volumeKind = requestVolume,
+                        sortOrder = requestSortOrder,
+                        bookmarks = state.bookmarks,
+                        colorTags = state.colorTags,
+                        showHiddenFiles = requestShowHidden
+                    )
                 }
             }
             val filteredByTag = (if (requestColorTag != null) {

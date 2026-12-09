@@ -3,9 +3,7 @@ package com.expressive.files.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -52,7 +50,6 @@ import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PictureAsPdf
@@ -95,6 +92,7 @@ import com.expressive.files.data.FileItem
 import com.expressive.files.data.FileManagerUiState
 import com.expressive.files.data.StorageVolumeInfo
 import com.expressive.files.data.StorageVolumeKind
+import com.expressive.files.data.UiDensity
 import com.expressive.files.ui.components.BouncyButton
 import com.expressive.files.ui.components.BouncyFilterChip
 import com.expressive.files.ui.components.BouncyIconButton
@@ -103,17 +101,19 @@ import com.expressive.files.ui.components.FileThumbnailBox
 import com.expressive.files.ui.motion.MotionSpecs
 import com.expressive.files.ui.motion.bouncyClick
 import com.expressive.files.ui.motion.bouncyContentSize
+import com.expressive.files.ui.motion.bouncyGridItemPlacement
+import com.expressive.files.ui.motion.bouncyItemPlacement
 import com.expressive.files.ui.motion.checkboxStripDragSelect
 import com.expressive.files.ui.motion.photoGridDragSelect
 import com.expressive.files.ui.motion.photoListDragSelect
 import com.expressive.files.ui.theme.LocalExpressiveCornerRadius
+import com.expressive.files.ui.theme.LocalUiDensity
 
 @Composable
 fun BrowseScreen(
     state: FileManagerUiState,
     pagedFiles: LazyPagingItems<FileItem>? = null,
     onRequestStoragePermission: () -> Unit,
-    onRequestShizuku: () -> Unit,
     onSelectVolume: (StorageVolumeInfo) -> Unit,
     onSelectCategoryFilter: (FileCategory) -> Unit,
     onSelectColorTagFilter: (ColorTag?) -> Unit,
@@ -221,14 +221,12 @@ fun BrowseScreen(
     val usePagedSource = isPagedCandidate &&
         (pagedFiles?.itemCount ?: 0) > 0 &&
         !(state.isLoading && state.directoryItems.isEmpty())
-    val pagedSnapshotKeys = if (usePagedSource) {
-        pagedFiles?.itemSnapshotList?.items?.map { it.path }
-    } else {
-        null
-    }
-    val itemKeys = remember(usePagedSource, pagedSnapshotKeys, visibleItems) {
-        if (usePagedSource && pagedSnapshotKeys != null) {
-            pagedSnapshotKeys
+    val gridColumns = state.appearance.gridColumns.coerceIn(2, 4)
+    val showFileExtensions = state.appearance.showFileExtensions
+    val snapshotItems = if (usePagedSource) pagedFiles?.itemSnapshotList?.items else null
+    val itemKeys = remember(usePagedSource, snapshotItems, visibleItems) {
+        if (usePagedSource && snapshotItems != null) {
+            snapshotItems.map { it.path }
         } else {
             visibleItems.map { it.path }
         }
@@ -787,6 +785,7 @@ fun BrowseScreen(
         ) {
             CategorySkeletonShimmer(
                 isGridView = state.isGridView,
+                gridColumns = gridColumns,
                 corner = corner,
                 modifier = Modifier.fillMaxSize()
             )
@@ -807,7 +806,7 @@ fun BrowseScreen(
                 }
             } else if (state.isGridView) {
                 LazyVerticalGrid(
-                    columns = GridCells.Fixed(2),
+                    columns = GridCells.Fixed(gridColumns),
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 132.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -879,7 +878,7 @@ fun BrowseScreen(
             } else {
                 LazyVerticalGrid(
                     state = gridState,
-                    columns = GridCells.Fixed(2),
+                    columns = GridCells.Fixed(gridColumns),
                     modifier = Modifier
                         .fillMaxSize()
                         .photoGridDragSelect(
@@ -903,6 +902,7 @@ fun BrowseScreen(
                             FileGridCard(
                                 file = file,
                                 corner = corner,
+                                showFileExtensions = showFileExtensions,
                                 selectionMode = state.isSelectionMode,
                                 selected = file.path in state.selectedPaths,
                                 isPlaying = isPlaying,
@@ -920,6 +920,7 @@ fun BrowseScreen(
                             FileGridCard(
                                 file = file,
                                 corner = corner,
+                                showFileExtensions = showFileExtensions,
                                 selectionMode = state.isSelectionMode,
                                 selected = file.path in state.selectedPaths,
                                 isPlaying = isPlaying,
@@ -930,7 +931,8 @@ fun BrowseScreen(
                                         onOpenFileOrFolder(file)
                                     }
                                 },
-                                onLongClick = { onToggleFileSelection(file.path) }
+                                onLongClick = { onToggleFileSelection(file.path) },
+                                modifier = Modifier.bouncyGridItemPlacement(this)
                             )
                         }
                     }
@@ -954,45 +956,6 @@ fun BrowseScreen(
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 132.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    val isRestrictedAndroidDir = state.currentVolumeKind != StorageVolumeKind.TRASH && (
-                        state.currentPath.contains("/Android/data", ignoreCase = true) ||
-                            state.currentPath.contains("/Android/obb", ignoreCase = true)
-                        ) && !state.shizukuGranted
-                    if (isRestrictedAndroidDir) {
-                        item(key = "shizuku_prompt", contentType = "banner") {
-                            Surface(
-                                shape = RoundedCornerShape(corner),
-                                color = MaterialTheme.colorScheme.secondaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(modifier = Modifier.padding(18.dp)) {
-                                    Text(
-                                        text = "Android/data & obb Restricted Access",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    Text(
-                                        text = if (state.shizukuAvailable) {
-                                            "Shizuku is running. Grant permission to read & copy protected app folders."
-                                        } else {
-                                            "Start the Shizuku service to inspect Android/data and Android/obb directories."
-                                        },
-                                        style = MaterialTheme.typography.bodyMedium
-                                    )
-                                    if (state.shizukuAvailable) {
-                                        Spacer(modifier = Modifier.height(10.dp))
-                                        BouncyButton(
-                                            onClick = onRequestShizuku,
-                                            leadingIcon = Icons.Rounded.LockOpen,
-                                            text = "Grant Shizuku Access"
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
                     if (!usePagedList && visibleItems.isEmpty() && !state.isLoading && !isPagedLoading) {
                         item(key = "empty", contentType = "empty") {
                             Surface(
@@ -1026,6 +989,7 @@ fun BrowseScreen(
                             FileListRowCard(
                                 file = file,
                                 corner = corner,
+                                showFileExtensions = showFileExtensions,
                                 selectionMode = state.isSelectionMode,
                                 selected = file.path in state.selectedPaths,
                                 isPlaying = isPlaying,
@@ -1045,6 +1009,7 @@ fun BrowseScreen(
                             FileListRowCard(
                                 file = file,
                                 corner = corner,
+                                showFileExtensions = showFileExtensions,
                                 selectionMode = state.isSelectionMode,
                                 selected = file.path in state.selectedPaths,
                                 isPlaying = isPlaying,
@@ -1057,7 +1022,8 @@ fun BrowseScreen(
                                 },
                                 onDetails = { onOpenFileDetails(file) },
                                 onRecover = { onRecoverFile(file) },
-                                onLongClick = { onToggleFileSelection(file.path) }
+                                onLongClick = { onToggleFileSelection(file.path) },
+                                modifier = Modifier.bouncyItemPlacement(this)
                             )
                         }
                     }
@@ -1122,10 +1088,18 @@ private fun SearchPillBar(
     }
 }
 
+private fun FileItem.displayName(showFileExtensions: Boolean): String =
+    if (!showFileExtensions && !isDirectory && name.contains('.')) {
+        name.substringBeforeLast('.')
+    } else {
+        name
+    }
+
 @Composable
 private fun FileListRowCard(
     file: FileItem,
     corner: androidx.compose.ui.unit.Dp,
+    showFileExtensions: Boolean = true,
     selectionMode: Boolean,
     selected: Boolean,
     isPlaying: Boolean = false,
@@ -1135,6 +1109,12 @@ private fun FileListRowCard(
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val uiDensity = LocalUiDensity.current
+    val verticalPadding = when (uiDensity) {
+        UiDensity.COMPACT -> 9.dp
+        UiDensity.STANDARD -> 13.dp
+        UiDensity.COMFORTABLE -> 17.dp
+    }
     val bg by animateColorAsState(
         targetValue = when {
             selected -> MaterialTheme.colorScheme.primaryContainer
@@ -1144,37 +1124,16 @@ private fun FileListRowCard(
         animationSpec = MotionSpecs.colorSpring(),
         label = "fileRowBg"
     )
-    val rowCorner by animateDpAsState(
-        targetValue = if (selected || isPlaying) 16.dp else corner,
-        animationSpec = MotionSpecs.dpSpring(),
-        label = "fileRowCorner"
-    )
+    val rowCorner = if (selected || isPlaying) 16.dp else corner
     val shape = RoundedCornerShape(rowCorner)
-    var bounceTarget by remember(file.path) { mutableFloatStateOf(1f) }
-    LaunchedEffect(isPlaying) {
-        if (isPlaying) {
-            bounceTarget = 1.035f
-            delay(110L)
-            bounceTarget = 1f
-        }
-    }
-    val playPulseScale by animateFloatAsState(
-        targetValue = bounceTarget,
-        animationSpec = MotionSpecs.bouncyPlaySpring(visibilityThreshold = 0.001f),
-        label = "audioRowPulse"
-    )
 
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .graphicsLayer {
-                scaleX = playPulseScale
-                scaleY = playPulseScale
-            }
             .clip(shape)
             .then(if (selected || isPlaying) Modifier.border(1.5.dp, MaterialTheme.colorScheme.primary, shape) else Modifier)
             .bouncyClick(
-                pressedScale = if (file.category == FileCategory.AUDIO) 0.93f else 0.97f,
+                pressedScale = if (file.category == FileCategory.AUDIO) 0.94f else 0.97f,
                 onLongClick = onLongClick,
                 onClick = onClick
             ),
@@ -1182,7 +1141,7 @@ private fun FileListRowCard(
         color = bg
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 13.dp),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = verticalPadding),
             verticalAlignment = Alignment.CenterVertically
         ) {
             AnimatedVisibility(
@@ -1203,7 +1162,7 @@ private fun FileListRowCard(
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = file.name,
+                    text = file.displayName(showFileExtensions),
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = if (isPlaying) FontWeight.SemiBold else FontWeight.Normal,
                     color = if (isPlaying) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
@@ -1268,6 +1227,7 @@ private fun FileListRowCard(
 private fun FileGridCard(
     file: FileItem,
     corner: androidx.compose.ui.unit.Dp,
+    showFileExtensions: Boolean = true,
     selectionMode: Boolean,
     selected: Boolean,
     isPlaying: Boolean = false,
@@ -1319,7 +1279,7 @@ private fun FileGridCard(
             }
             Spacer(modifier = Modifier.height(12.dp))
             Text(
-                text = file.name,
+                text = file.displayName(showFileExtensions),
                 style = MaterialTheme.typography.bodyLarge,
                 color = if (isPlaying) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
@@ -1338,7 +1298,7 @@ private fun FileGridCard(
 internal fun SquircleCheckbox(checked: Boolean) {
     val bg by animateColorAsState(
         targetValue = if (checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest,
-        animationSpec = spring(dampingRatio = 0.75f, stiffness = 400f),
+        animationSpec = MotionSpecs.colorSpring(),
         label = "chkBg"
     )
     Box(
@@ -1491,6 +1451,7 @@ private fun AudioGroupCard(
 @Composable
 private fun CategorySkeletonShimmer(
     isGridView: Boolean,
+    gridColumns: Int = 2,
     corner: androidx.compose.ui.unit.Dp,
     modifier: Modifier = Modifier
 ) {
@@ -1503,7 +1464,7 @@ private fun CategorySkeletonShimmer(
     }
     val shimmerAlpha by animateFloatAsState(
         targetValue = if (pulseHigh) 0.72f else 0.34f,
-        animationSpec = spring(dampingRatio = 0.85f, stiffness = 120f),
+        animationSpec = MotionSpecs.smoothBouncySpring(),
         label = "skeletonPulse"
     )
     val baseColor = MaterialTheme.colorScheme.surfaceContainerLow
@@ -1511,7 +1472,7 @@ private fun CategorySkeletonShimmer(
 
     if (isGridView) {
         LazyVerticalGrid(
-            columns = GridCells.Fixed(2),
+            columns = GridCells.Fixed(gridColumns.coerceIn(2, 4)),
             modifier = modifier,
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 132.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),

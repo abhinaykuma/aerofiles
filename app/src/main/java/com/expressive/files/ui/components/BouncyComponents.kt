@@ -601,14 +601,15 @@ data class ExpressiveNavDestination<T>(
 )
 
 /**
- * PixelPlayer-style Expressive Navigation Bar supporting both Floating Pill and Docked styles
- * with GPU-only spring pill sliding.
+ * AeroFiles Expressive Navigation Bar supporting both Floating Pill and Docked styles
+ * with GPU-only spring pill sliding and optional labels.
  */
 @Composable
 fun <T> ExpressiveNavigationBar(
     destinations: List<ExpressiveNavDestination<T>>,
     currentRoute: T,
     floating: Boolean,
+    showLabels: Boolean = true,
     onSelect: (T) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -662,8 +663,8 @@ fun <T> ExpressiveNavigationBar(
                 modifier = Modifier
                     .fillMaxWidth()
                     .then(if (!floating) Modifier.navigationBarsPadding() else Modifier)
-                    .padding(horizontal = 12.dp, vertical = 10.dp)
-                    .height(62.dp)
+                    .padding(horizontal = 12.dp, vertical = if (showLabels) 10.dp else 8.dp)
+                    .height(if (showLabels) 62.dp else 50.dp)
             ) {
                 val itemWidth = maxWidth / destinations.size.coerceAtLeast(1)
                 val pillWidth = (itemWidth - 10.dp).coerceAtLeast(56.dp)
@@ -747,13 +748,15 @@ fun <T> ExpressiveNavigationBar(
                                             }
                                     )
                                 }
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = dest.label,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                    maxLines = 1
-                                )
+                                if (showLabels) {
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = dest.label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                        maxLines = 1
+                                    )
+                                }
                             }
                         }
                     }

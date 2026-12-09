@@ -62,7 +62,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -92,6 +91,7 @@ import com.expressive.files.data.FileManagerUiState
 import com.expressive.files.data.HomeSection
 import com.expressive.files.data.StorageVolumeInfo
 import com.expressive.files.data.StorageVolumeKind
+import com.expressive.files.data.UiDensity
 import com.expressive.files.data.formatFileSize
 import com.expressive.files.ui.components.BouncyButton
 import com.expressive.files.ui.components.BouncyExpandableCard
@@ -102,6 +102,7 @@ import com.expressive.files.ui.components.FileThumbnailBox
 import com.expressive.files.ui.motion.MotionSpecs
 import com.expressive.files.ui.motion.bouncyClick
 import com.expressive.files.ui.theme.LocalExpressiveCornerRadius
+import com.expressive.files.ui.theme.LocalUiDensity
 
 @Composable
 fun HomeScreen(
@@ -334,8 +335,19 @@ fun HomeScreen(
                         ) {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 val topBuckets = remember(state.categoryBuckets) {
+                                    // DOCUMENTS already aggregates PDF/Word/PPT/Excel/eBook subtypes, so exclude
+                                    // those sub-buckets + RECENTS + DOWNLOADS to prevent double-counted usage slices.
+                                    val subBuckets = setOf(
+                                        FileCategory.RECENTS,
+                                        FileCategory.DOWNLOADS,
+                                        FileCategory.PDFS,
+                                        FileCategory.WORD,
+                                        FileCategory.PPT,
+                                        FileCategory.EXCEL,
+                                        FileCategory.EBOOKS
+                                    )
                                     state.categoryBuckets
-                                        .filter { it.totalBytes > 0L && it.category != FileCategory.RECENTS && it.category != FileCategory.DOWNLOADS }
+                                        .filter { it.totalBytes > 0L && it.category !in subBuckets }
                                         .sortedByDescending { it.totalBytes }
                                         .take(6)
                                 }
@@ -468,7 +480,7 @@ fun HomeScreen(
                     item(key = "categories_grid", contentType = "category_grid") {
                         val buckets = state.categoryBuckets
                         val latestBuckets by rememberUpdatedState(buckets)
-                        val tileRects = remember { mutableStateMapOf<Int, Rect>() }
+                        val tileRects = remember { HashMap<Int, Rect>() }
                         var gridCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
                         var draggedIdx by remember { mutableStateOf<Int?>(null) }
                         var targetIdx by remember { mutableStateOf<Int?>(null) }
@@ -559,10 +571,13 @@ fun HomeScreen(
                                                         val parent = gridCoords
                                                         if (parent != null && parent.isAttached && coords.isAttached) {
                                                             val topLeft = parent.localPositionOf(coords, Offset.Zero)
-                                                            tileRects[globalIdx] = Rect(
+                                                            val nextRect = Rect(
                                                                 topLeft,
                                                                 Size(coords.size.width.toFloat(), coords.size.height.toFloat())
                                                             )
+                                                            if (tileRects[globalIdx] != nextRect) {
+                                                                tileRects[globalIdx] = nextRect
+                                                            }
                                                         }
                                                     }
                                                     .graphicsLayer {
@@ -619,6 +634,7 @@ fun HomeScreen(
                             HomeFileRow(
                                 file = file,
                                 corner = corner,
+                                showFileExtensions = state.appearance.showFileExtensions,
                                 onClick = { onOpenFile(file) },
                                 onDetails = { onOpenFileDetails(file) },
                                 onToggleBookmark = { onToggleBookmark(file.path) }
@@ -758,11 +774,25 @@ private fun CategoryBucketTile(
 private fun HomeFileRow(
     file: FileItem,
     corner: androidx.compose.ui.unit.Dp,
+    showFileExtensions: Boolean = true,
     onClick: () -> Unit,
     onDetails: () -> Unit,
     onToggleBookmark: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val uiDensity = LocalUiDensity.current
+    val verticalPadding = when (uiDensity) {
+        UiDensity.COMPACT -> 10.dp
+        UiDensity.STANDARD -> 14.dp
+        UiDensity.COMFORTABLE -> 18.dp
+    }
+    val displayName = remember(file.name, file.isDirectory, showFileExtensions) {
+        if (!showFileExtensions && !file.isDirectory && file.name.contains('.')) {
+            file.name.substringBeforeLast('.')
+        } else {
+            file.name
+        }
+    }
     val shape = RoundedCornerShape(corner)
     Surface(
         modifier = modifier
@@ -773,7 +803,7 @@ private fun HomeFileRow(
         color = MaterialTheme.colorScheme.surfaceContainerLow
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = verticalPadding),
             verticalAlignment = Alignment.CenterVertically
         ) {
             FileThumbnailBox(
@@ -783,7 +813,7 @@ private fun HomeFileRow(
             )
             Spacer(modifier = Modifier.width(14.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text(file.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(displayName, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)

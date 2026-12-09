@@ -4,9 +4,9 @@
 
 **A modern, offline-first Material You 3 Expressive file manager for Android — built with Jetpack Compose, spring physics, AES-256 Vault security, built-in OCR scanner, Photo Editor, and native Office & Media viewers.**
 
-[![Latest Release](https://img.shields.io/badge/Release-v2.6-6750A4?style=for-the-badge&logo=github)](https://github.com/abhinaykuma/aerofiles/releases/latest)
-[![Download APK](https://img.shields.io/badge/Download-aerofiles.v2.6.apk_(Full)-2E7D32?style=for-the-badge&logo=android)](https://github.com/abhinaykuma/aerofiles/releases/download/v2.6/aerofiles.v2.6.apk)
-[![Download FOSS APK](https://img.shields.io/badge/Download-FOSS_APK_(Zero_GMS)-00897B?style=for-the-badge&logo=fdroid)](https://github.com/abhinaykuma/aerofiles/releases/download/v2.6/foss-aerofiles.v2.6.apk)
+[![Latest Release](https://img.shields.io/badge/Release-v2.7-6750A4?style=for-the-badge&logo=github)](https://github.com/abhinaykuma/aerofiles/releases/latest)
+[![Download APK](https://img.shields.io/badge/Download-aerofiles.v2.7.apk_(Full)-2E7D32?style=for-the-badge&logo=android)](https://github.com/abhinaykuma/aerofiles/releases/download/v2.7/aerofiles.v2.7.apk)
+[![Download FOSS APK](https://img.shields.io/badge/Download-FOSS_APK_(Zero_GMS)-00897B?style=for-the-badge&logo=fdroid)](https://github.com/abhinaykuma/aerofiles/releases/download/v2.7/foss-aerofiles.v2.7.apk)
 [![Obtainium](https://img.shields.io/badge/Auto--Update-Obtainium-1E88E5?style=for-the-badge&logo=android)](https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/abhinaykuma/aerofiles)
 [![License: MIT](https://img.shields.io/badge/License-MIT-orange?style=for-the-badge)](LICENSE)
 
@@ -57,9 +57,9 @@
 - **Integrated Music Player:** Smooth spring expand/collapse animations, swipe-down collapse, waveform visualizer, queue management, and automatic `.lrc` device scan / manual `.lrc` lyrics import in sync with playback.
 - **Gesture-Driven Video Player:** Swipe left for brightness, right for volume, horizontal scrub preview, double-tap `±10s`, long-press `2.0x` speed boost, audio/subtitle tracks, lock mode, and Picture-in-Picture (PiP).
 
-### Opt-In Smart Automation & Utilities
-- **Strictly Opt-In Rule Engine:** All WorkManager rules (`ON_FILE_CREATED`, daily schedule, Wi-Fi + charging) stay **OFF by default** until you enable them, with a full **Execution History + Undo** log.
-- **Power Utilities (in Settings & Tools):** Wi-Fi PC Transfer browser server, SMB/FTP/WebDAV client, Shizuku `/Android/data` & `/Android/obb` bridge, APK Inspector/Exporter, Duplicate SHA-256 finder, Burst Photo Cleaner, PixelPlayer Appearance Studio (AMOLED Black + Dynamic Colors), and built-in GitHub auto-update checker.
+### Conversational AI Automation & Utilities
+- **On-Device AI Automation Chatbox:** Zero rules pre-populated by default—opening Automation launches an offline conversational assistant that asks one clear question at a time to build custom `ON_FILE_CREATED`, daily, or Wi-Fi + charging rules, complete with **Execution History + Undo**.
+- **Organized Settings & Appearance Studio:** All power utilities live cleanly in Settings (`Automation`, `APK Inspector`, `Compress Docs`, Wi-Fi PC Transfer, SMB/FTP/WebDAV client, ultra-fast parallel SHA-256 Duplicate Finder, WhatsApp & Telegram cleaner) alongside an expanded Appearance & UI Studio (Theme Presets, AMOLED Black, Dynamic Colors, UI Density, Spring Motion Feel, Grid Columns, Nav Labels, File Extensions, Hidden Files, and built-in GitHub auto-update checker).
 
 ---
 
@@ -71,7 +71,7 @@
 
 ## Installation
 
-1. Download the latest signed APK: [**aerofiles.v2.5.apk (Full)**](https://github.com/abhinaykuma/aerofiles/releases/download/v2.5/aerofiles.v2.5.apk) or [**foss-aerofiles.v2.5.apk (Zero-GMS FOSS)**](https://github.com/abhinaykuma/aerofiles/releases/download/v2.5/foss-aerofiles.v2.5.apk) *(or browse all [**Releases**](https://github.com/abhinaykuma/aerofiles/releases))*.
+1. Download the latest signed APK: [**aerofiles.v2.7.apk (Full)**](https://github.com/abhinaykuma/aerofiles/releases/download/v2.7/aerofiles.v2.7.apk) or [**foss-aerofiles.v2.7.apk (Zero-GMS FOSS)**](https://github.com/abhinaykuma/aerofiles/releases/download/v2.7/foss-aerofiles.v2.7.apk) *(or browse all [**Releases**](https://github.com/abhinaykuma/aerofiles/releases))*.
 2. Install the APK on your Android device (Android 8.0+ / optimized for Android 10–17).
 3. **In-App Updates & Obtainium:** AeroFiles automatically checks GitHub Releases for newer versions and lets you update directly inside the app—or track releases via [**Obtainium**](https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/abhinaykuma/aerofiles).
 
@@ -83,7 +83,7 @@
 - **Architecture:** MVVM, `StateFlow`, Kotlin Coroutines, Preferences DataStore, WorkManager
 - **Media:** AndroidX Media3 (`ExoPlayer` & `MediaSessionService`)
 - **Documents & OCR:** PDFBox Android, Apache POI, ML Kit Document Scanner & Text Recognition (`play-services-mlkit-text-recognition`), Android `PdfRenderer`
-- **Networking & System:** NanoHTTPD (Wi-Fi PC Transfer), SMBJ, Apache Commons Net (FTP), Sardine (WebDAV), Shizuku v13.1.5, AndroidX Security Crypto (`AES256-GCM`) & Biometric
+- **Networking & System:** NanoHTTPD (Wi-Fi PC Transfer), SMBJ, Apache Commons Net (FTP), Sardine (WebDAV), AndroidX Security Crypto (`AES256-GCM`) & Biometric
 
 ---
 
