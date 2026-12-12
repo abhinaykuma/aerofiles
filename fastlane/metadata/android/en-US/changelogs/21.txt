@@ -1,0 +1,3 @@
+- Reactive Animation Engine (`ui/reactive/`): Zero-recomposition `graphicsLayer` physics with `VelocityTracker`, scroll-velocity card tilt, 1:1 scroll-linked header collapse, swipe-to-Vault/Bin rows, audio-reactive waveforms, and speed-reactive transfer progress.
+- Crash & Jitter Fixes: Replaced heavy `Modifier.composed` click wrappers with Compose `Modifier.Node`, eliminated Settings scroll frame-spikes by splitting Appearance Studio into modular items, removed competing `PredictiveBackHandler`s, and clamped animated corner/padding springs against negative crashes.
+- Tools Screen Upgrade: Separated Image Edit Studio into Target KB Pictures, Dimension Resizer, Format Converter, and Pixel Compressor cards matching PDF sections.

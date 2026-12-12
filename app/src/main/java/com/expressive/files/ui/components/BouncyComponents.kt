@@ -74,7 +74,7 @@ fun BouncyButton(
 
     val cornerRadius by animateDpAsState(
         targetValue = if (isPressed) ExpressiveRadius.MorphPressed else 28.dp,
-        animationSpec = MotionSpecs.dpSpring(),
+        animationSpec = MotionSpecs.effectsDpSpring(),
         label = "buttonCornerMorph"
     )
     val animatedBg by animateColorAsState(
@@ -88,7 +88,7 @@ fun BouncyButton(
         label = "buttonContentColor"
     )
 
-    val shape = RoundedCornerShape(cornerRadius)
+    val shape = RoundedCornerShape(cornerRadius.coerceAtLeast(0.dp))
 
     Surface(
         modifier = modifier
@@ -148,7 +148,7 @@ fun BouncyFilterChip(
     }
     val cornerRadius by animateDpAsState(
         targetValue = targetCorner,
-        animationSpec = MotionSpecs.dpSpring(),
+        animationSpec = MotionSpecs.effectsDpSpring(),
         label = "chipCornerMorph"
     )
     val containerColor by animateColorAsState(
@@ -179,7 +179,7 @@ fun BouncyFilterChip(
         label = "chipBorder"
     )
 
-    val shape = RoundedCornerShape(cornerRadius)
+    val shape = RoundedCornerShape(cornerRadius.coerceAtLeast(0.dp))
 
     Surface(
         modifier = modifier
@@ -244,7 +244,7 @@ fun BouncyFab(
 
     val cornerRadius by animateDpAsState(
         targetValue = if (isPressed) 16.dp else 29.dp,
-        animationSpec = MotionSpecs.dpSpring(),
+        animationSpec = MotionSpecs.effectsDpSpring(),
         label = "fabCornerMorph"
     )
 
@@ -254,7 +254,7 @@ fun BouncyFab(
         label = "fabIconTilt"
     )
 
-    val shape = RoundedCornerShape(cornerRadius)
+    val shape = RoundedCornerShape(cornerRadius.coerceAtLeast(0.dp))
     val isCircularIconOnly = !expanded || label == null
 
     Surface(
@@ -330,7 +330,7 @@ fun BouncyIconButton(
             active -> 16.dp
             else -> size / 2
         },
-        animationSpec = MotionSpecs.dpSpring(),
+        animationSpec = MotionSpecs.effectsDpSpring(),
         label = "iconBtnCorner"
     )
     val bg by animateColorAsState(
@@ -344,7 +344,7 @@ fun BouncyIconButton(
         label = "iconBtnFg"
     )
 
-    val shape = RoundedCornerShape(cornerRadius)
+    val shape = RoundedCornerShape(cornerRadius.coerceAtLeast(0.dp))
 
     Box(
         modifier = modifier
@@ -511,8 +511,7 @@ fun BouncyExpandableCard(
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .clip(shape)
-            .bouncyContentSize(),
+            .clip(shape),
         shape = shape,
         color = containerColor,
         tonalElevation = 0.dp,
@@ -547,7 +546,11 @@ fun BouncyExpandableCard(
                     )
                 }
             }
-            if (expanded) {
+            androidx.compose.animation.AnimatedVisibility(
+                visible = expanded,
+                enter = MotionSpecs.BouncyEnter,
+                exit = MotionSpecs.BouncyExit
+            ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -619,17 +622,17 @@ fun <T> ExpressiveNavigationBar(
 
     val outerHorizontalPadding by animateDpAsState(
         targetValue = if (floating) 16.dp else 0.dp,
-        animationSpec = MotionSpecs.dpSpring(),
+        animationSpec = MotionSpecs.effectsDpSpring(),
         label = "navOuterPad"
     )
     val outerCorner by animateDpAsState(
         targetValue = if (floating) 32.dp else 0.dp,
-        animationSpec = MotionSpecs.dpSpring(),
+        animationSpec = MotionSpecs.effectsDpSpring(),
         label = "navOuterCorner"
     )
 
     val containerShape = if (floating) {
-        RoundedCornerShape(outerCorner)
+        RoundedCornerShape(outerCorner.coerceAtLeast(0.dp))
     } else {
         RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
     }
@@ -641,7 +644,7 @@ fun <T> ExpressiveNavigationBar(
                 if (floating) {
                     Modifier
                         .navigationBarsPadding()
-                        .padding(horizontal = outerHorizontalPadding, vertical = 10.dp)
+                        .padding(horizontal = outerHorizontalPadding.coerceAtLeast(0.dp), vertical = 10.dp)
                 } else {
                     Modifier
                 }

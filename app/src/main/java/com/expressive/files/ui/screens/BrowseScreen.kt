@@ -83,6 +83,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -98,6 +99,7 @@ import com.expressive.files.ui.components.BouncyFilterChip
 import com.expressive.files.ui.components.BouncyIconButton
 import com.expressive.files.ui.components.ColorTagBadge
 import com.expressive.files.ui.components.FileThumbnailBox
+import com.expressive.files.ui.components.ReactiveFileRow
 import com.expressive.files.ui.motion.MotionSpecs
 import com.expressive.files.ui.motion.bouncyClick
 import com.expressive.files.ui.motion.bouncyContentSize
@@ -106,6 +108,9 @@ import com.expressive.files.ui.motion.bouncyItemPlacement
 import com.expressive.files.ui.motion.checkboxStripDragSelect
 import com.expressive.files.ui.motion.photoGridDragSelect
 import com.expressive.files.ui.motion.photoListDragSelect
+import com.expressive.files.ui.reactive.rememberReactiveScrollController
+import com.expressive.files.ui.reactive.scrollLinkedCollapse
+import com.expressive.files.ui.reactive.velocityTilt
 import com.expressive.files.ui.theme.LocalExpressiveCornerRadius
 import com.expressive.files.ui.theme.LocalUiDensity
 
@@ -138,11 +143,14 @@ fun BrowseScreen(
     onRecoverFile: (FileItem) -> Unit = {},
     onRecoverAllFromBin: () -> Unit = {},
     onDeleteAllFromBin: () -> Unit = {},
+    onSwipeRightFile: (FileItem) -> Unit = {},
+    onSwipeLeftFile: (FileItem) -> Unit = {},
     onChangeVaultLock: () -> Unit = {},
     onLockVault: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val corner = LocalExpressiveCornerRadius.current
+    val scrollController = rememberReactiveScrollController(maxCollapsePx = 180f)
     val isAudioMode = state.activeCategoryFilter == FileCategory.AUDIO &&
         !state.isDualPane &&
         state.currentVolumeKind == StorageVolumeKind.INTERNAL
@@ -238,11 +246,17 @@ fun BrowseScreen(
             .statusBarsPadding()
             .padding(top = 8.dp)
     ) {
-        // Pill SearchBar + view controls
+        // Pill SearchBar + view controls (reactively morphs height & corner radius on scroll)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp),
+                .padding(horizontal = 16.dp)
+                .scrollLinkedCollapse(
+                    controller = scrollController,
+                    minScaleY = 0.88f,
+                    expandedCorner = 24.dp,
+                    collapsedCorner = 14.dp
+                ),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -852,8 +866,7 @@ fun BrowseScreen(
         } else if (state.isGridView) {
             val gridState = rememberLazyGridState()
             val pFiles = pagedFiles
-            val usePagedGrid = usePagedSource && pFiles != null
-            if (!usePagedGrid && visibleItems.isEmpty() && !state.isLoading && !isPagedLoading) {
+            if (!usePagedSource && visibleItems.isEmpty() && !state.isLoading && !isPagedLoading) {
                 Box(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
                     Surface(
                         shape = RoundedCornerShape(corner),
@@ -881,6 +894,7 @@ fun BrowseScreen(
                     columns = GridCells.Fixed(gridColumns),
                     modifier = Modifier
                         .fillMaxSize()
+                        .nestedScroll(scrollController)
                         .photoGridDragSelect(
                             lazyGridState = gridState,
                             itemKeys = itemKeys,
@@ -891,7 +905,7 @@ fun BrowseScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    if (usePagedGrid && pFiles != null) {
+                    if (usePagedSource && pFiles != null) {
                         items(
                             count = pFiles.itemCount,
                             key = pFiles.itemKey { it.path },
@@ -907,7 +921,8 @@ fun BrowseScreen(
                                 selected = file.path in state.selectedPaths,
                                 isPlaying = isPlaying,
                                 onClick = { onOpenFileOrFolder(file) },
-                                onLongClick = { onToggleFileSelection(file.path) }
+                                onLongClick = { onToggleFileSelection(file.path) },
+                                modifier = Modifier.velocityTilt(scrollController, tiltFactor = 0.55f)
                             )
                         }
                     } else {
@@ -932,7 +947,9 @@ fun BrowseScreen(
                                     }
                                 },
                                 onLongClick = { onToggleFileSelection(file.path) },
-                                modifier = Modifier.bouncyGridItemPlacement(this)
+                                modifier = Modifier
+                                    .bouncyGridItemPlacement(this)
+                                    .velocityTilt(scrollController, tiltFactor = 0.55f)
                             )
                         }
                     }
@@ -941,12 +958,12 @@ fun BrowseScreen(
         } else {
             val listState = rememberLazyListState()
             val pFiles = pagedFiles
-            val usePagedList = usePagedSource && pFiles != null
             Box(modifier = Modifier.fillMaxSize()) {
                 LazyColumn(
                     state = listState,
                     modifier = Modifier
                         .fillMaxSize()
+                        .nestedScroll(scrollController)
                         .photoListDragSelect(
                             lazyListState = listState,
                             itemKeys = itemKeys,
@@ -956,7 +973,7 @@ fun BrowseScreen(
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 132.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    if (!usePagedList && visibleItems.isEmpty() && !state.isLoading && !isPagedLoading) {
+                    if (!usePagedSource && visibleItems.isEmpty() && !state.isLoading && !isPagedLoading) {
                         item(key = "empty", contentType = "empty") {
                             Surface(
                                 shape = RoundedCornerShape(corner),
@@ -978,7 +995,7 @@ fun BrowseScreen(
                                 }
                             }
                         }
-                    } else if (usePagedList && pFiles != null) {
+                    } else if (usePagedSource && pFiles != null) {
                         items(
                             count = pFiles.itemCount,
                             key = pFiles.itemKey { it.path },
@@ -986,18 +1003,29 @@ fun BrowseScreen(
                         ) { idx ->
                             val file = pFiles[idx] ?: return@items
                             val isPlaying = file.path == currentPlayingPath
-                            FileListRowCard(
-                                file = file,
-                                corner = corner,
-                                showFileExtensions = showFileExtensions,
-                                selectionMode = state.isSelectionMode,
-                                selected = file.path in state.selectedPaths,
-                                isPlaying = isPlaying,
-                                onClick = { onOpenFileOrFolder(file) },
-                                onDetails = { onOpenFileDetails(file) },
-                                onRecover = { onRecoverFile(file) },
-                                onLongClick = { onToggleFileSelection(file.path) }
-                            )
+                            ReactiveFileRow(
+                                enabled = !state.isSelectionMode && !isAudioMode && !file.isDirectory,
+                                isTrashMode = state.currentVolumeKind == StorageVolumeKind.TRASH,
+                                isVaultMode = state.currentVolumeKind == StorageVolumeKind.VAULT,
+                                baseCorner = corner,
+                                onSwipeRightCommit = { onSwipeRightFile(file) },
+                                onSwipeLeftCommit = { onSwipeLeftFile(file) },
+                                modifier = Modifier.velocityTilt(scrollController, tiltFactor = 0.55f)
+                            ) { dragMod ->
+                                FileListRowCard(
+                                    file = file,
+                                    corner = corner,
+                                    showFileExtensions = showFileExtensions,
+                                    selectionMode = state.isSelectionMode,
+                                    selected = file.path in state.selectedPaths,
+                                    isPlaying = isPlaying,
+                                    onClick = { onOpenFileOrFolder(file) },
+                                    onDetails = { onOpenFileDetails(file) },
+                                    onRecover = { onRecoverFile(file) },
+                                    onLongClick = { onToggleFileSelection(file.path) },
+                                    modifier = dragMod
+                                )
+                            }
                         }
                     } else {
                         itemsIndexed(
@@ -1006,25 +1034,37 @@ fun BrowseScreen(
                             contentType = { _, it -> if (it.isDirectory) "folder" else it.mimeCategory }
                         ) { idx, file ->
                             val isPlaying = file.path == currentPlayingPath
-                            FileListRowCard(
-                                file = file,
-                                corner = corner,
-                                showFileExtensions = showFileExtensions,
-                                selectionMode = state.isSelectionMode,
-                                selected = file.path in state.selectedPaths,
-                                isPlaying = isPlaying,
-                                onClick = {
-                                    if (!state.isSelectionMode && isAudioMode) {
-                                        onPlayAudioQueue(visibleItems, idx)
-                                    } else {
-                                        onOpenFileOrFolder(file)
-                                    }
-                                },
-                                onDetails = { onOpenFileDetails(file) },
-                                onRecover = { onRecoverFile(file) },
-                                onLongClick = { onToggleFileSelection(file.path) },
-                                modifier = Modifier.bouncyItemPlacement(this)
-                            )
+                            ReactiveFileRow(
+                                enabled = !state.isSelectionMode && !isAudioMode && !file.isDirectory,
+                                isTrashMode = state.currentVolumeKind == StorageVolumeKind.TRASH,
+                                isVaultMode = state.currentVolumeKind == StorageVolumeKind.VAULT,
+                                baseCorner = corner,
+                                onSwipeRightCommit = { onSwipeRightFile(file) },
+                                onSwipeLeftCommit = { onSwipeLeftFile(file) },
+                                modifier = Modifier
+                                    .bouncyItemPlacement(this)
+                                    .velocityTilt(scrollController, tiltFactor = 0.55f)
+                            ) { dragMod ->
+                                FileListRowCard(
+                                    file = file,
+                                    corner = corner,
+                                    showFileExtensions = showFileExtensions,
+                                    selectionMode = state.isSelectionMode,
+                                    selected = file.path in state.selectedPaths,
+                                    isPlaying = isPlaying,
+                                    onClick = {
+                                        if (!state.isSelectionMode && isAudioMode) {
+                                            onPlayAudioQueue(visibleItems, idx)
+                                        } else {
+                                            onOpenFileOrFolder(file)
+                                        }
+                                    },
+                                    onDetails = { onOpenFileDetails(file) },
+                                    onRecover = { onRecoverFile(file) },
+                                    onLongClick = { onToggleFileSelection(file.path) },
+                                    modifier = dragMod
+                                )
+                            }
                         }
                     }
                 }
@@ -1325,6 +1365,7 @@ private fun PaneColumn(
     modifier: Modifier = Modifier
 ) {
     val corner = LocalExpressiveCornerRadius.current
+    val scrollController = rememberReactiveScrollController(maxCollapsePx = 180f)
     Surface(
         modifier = modifier.fillMaxSize(),
         shape = RoundedCornerShape(topStart = corner, topEnd = corner),

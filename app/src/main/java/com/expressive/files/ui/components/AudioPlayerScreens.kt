@@ -100,6 +100,7 @@ import com.expressive.files.service.SyncedLyricLine
 import com.expressive.files.ui.motion.MotionSpecs
 import com.expressive.files.ui.motion.bouncyClick
 import com.expressive.files.ui.motion.predictiveBackGesture
+import com.expressive.files.ui.reactive.AudioReactiveWaveformBar
 import com.expressive.files.ui.theme.ExpressiveRadius
 import com.expressive.files.ui.theme.LocalExpressiveCornerRadius
 import java.util.Locale
@@ -231,17 +232,16 @@ fun AudioMiniPlayerBar(
                 )
             }
 
-            val progress = (positionMs.toFloat() / audioState.durationMs.coerceAtLeast(1L).toFloat())
-                .coerceIn(0f, 1f)
-            BouncyProgressBar(
-                fraction = progress,
-                color = MaterialTheme.colorScheme.primary,
-                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                height = 6.dp,
+            AudioReactiveWaveformBar(
+                isPlaying = audioState.isPlaying,
+                positionMs = positionMs,
+                durationMs = audioState.durationMs,
+                barCount = 30,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 14.dp)
                     .padding(bottom = 10.dp)
+                    .height(16.dp)
             )
         }
     }
@@ -531,6 +531,17 @@ fun AudioNowPlayingScreen(
                     ) {
                         val durationMs = audioState.durationMs.coerceAtLeast(1L)
                         val progress = (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+
+                        AudioReactiveWaveformBar(
+                            isPlaying = audioState.isPlaying,
+                            positionMs = positionMs,
+                            durationMs = durationMs,
+                            barCount = 34,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 8.dp)
+                                .height(22.dp)
+                        )
 
                         AeroAudioSeekbar(
                             progress = progress,

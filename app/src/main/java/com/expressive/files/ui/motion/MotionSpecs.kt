@@ -5,10 +5,10 @@ import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.SpringSpec
 import androidx.compose.animation.core.VisibilityThreshold
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -26,8 +26,9 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridItemScope
@@ -47,15 +48,26 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Measurable
+import androidx.compose.ui.layout.MeasureResult
+import androidx.compose.ui.layout.MeasureScope
+import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
+import androidx.compose.ui.node.LayoutModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.currentValueOf
+import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.expressive.files.data.MotionFeel
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.coroutines.cancellation.CancellationException
 
 /**
@@ -116,6 +128,9 @@ object MotionSpecs {
 
     fun dpSpring(): SpringSpec<Dp> = expressiveSpring(visibilityThreshold = Dp.VisibilityThreshold)
 
+    /** Critically-damped Dp spring guaranteeing corner radii and paddings never overshoot below 0.dp. */
+    fun effectsDpSpring(): SpringSpec<Dp> = effectsSpring(visibilityThreshold = Dp.VisibilityThreshold)
+
     fun intOffsetSpring(): SpringSpec<IntOffset> =
         expressiveSpring(visibilityThreshold = IntOffset.VisibilityThreshold)
 
@@ -124,23 +139,23 @@ object MotionSpecs {
 
     fun colorSpring(): SpringSpec<Color> = effectsSpring()
 
-    val BouncyEnter: EnterTransition =
-        fadeIn(animationSpec = smoothBouncySpring()) +
+    val BouncyEnter: EnterTransition
+        get() = fadeIn(animationSpec = effectsSpring()) +
             scaleIn(initialScale = 0.94f, animationSpec = smoothBouncySpring()) +
             expandVertically(animationSpec = intSizeSpring())
 
-    val BouncyExit: ExitTransition =
-        fadeOut(animationSpec = smoothBouncySpring()) +
-            scaleOut(targetScale = 0.94f, animationSpec = smoothBouncySpring()) +
-            shrinkVertically(animationSpec = intSizeSpring())
+    val BouncyExit: ExitTransition
+        get() = fadeOut(animationSpec = effectsSpring()) +
+            scaleOut(targetScale = 0.94f, animationSpec = effectsSpring()) +
+            shrinkVertically(animationSpec = effectsSpring(visibilityThreshold = IntSize.VisibilityThreshold))
 
-    val PopEnter: EnterTransition =
-        fadeIn(animationSpec = smoothBouncySpring()) +
+    val PopEnter: EnterTransition
+        get() = fadeIn(animationSpec = effectsSpring()) +
             scaleIn(initialScale = 0.92f, animationSpec = smoothBouncySpring())
 
-    val PopExit: ExitTransition =
-        fadeOut(animationSpec = smoothBouncySpring()) +
-            scaleOut(targetScale = 0.92f, animationSpec = smoothBouncySpring())
+    val PopExit: ExitTransition
+        get() = fadeOut(animationSpec = effectsSpring()) +
+            scaleOut(targetScale = 0.92f, animationSpec = effectsSpring())
 
     fun <T> bouncyPlaySpring(visibilityThreshold: T? = null): SpringSpec<T> = spring(
         dampingRatio = Spring.DampingRatioMediumBouncy,
@@ -193,6 +208,10 @@ object MotionSpecs {
         ) + fadeOut(animationSpec = effectsSpring())
 }
 
+/**
+ * Zero-allocation Compose [Modifier.Node] implementation for press spring scaling + haptics.
+ * Avoids `Modifier.composed`, `LaunchedEffect`, and `animateFloatAsState` per card/row during scrolling.
+ */
 @OptIn(ExperimentalFoundationApi::class)
 fun Modifier.bouncyClick(
     enabled: Boolean = true,
@@ -205,21 +224,7 @@ fun Modifier.bouncyClick(
     onClick: () -> Unit
 ): Modifier = composed {
     val resolvedInteractionSource = interactionSource ?: remember { MutableInteractionSource() }
-    val isPressed by resolvedInteractionSource.collectIsPressedAsState()
     val haptic = LocalHapticFeedback.current
-
-    LaunchedEffect(isPressed, enabled) {
-        if (enabled && hapticOnPress && isPressed) {
-            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        }
-    }
-
-    val scale by animateFloatAsState(
-        targetValue = if (enabled && isPressed) pressedScale else 1f,
-        animationSpec = MotionSpecs.snappyBouncySpring(visibilityThreshold = 0.001f),
-        label = "bouncyClickScale"
-    )
-
     val indication: Indication? = if (showIndication) LocalIndication.current else null
 
     val clickableModifier = if (onLongClick != null) {
@@ -245,11 +250,119 @@ fun Modifier.bouncyClick(
     }
 
     this
-        .graphicsLayer {
-            scaleX = scale
-            scaleY = scale
-        }
+        .then(
+            BouncyScaleElement(
+                interactionSource = resolvedInteractionSource,
+                pressedScale = pressedScale,
+                enabled = enabled,
+                hapticOnPress = hapticOnPress
+            )
+        )
         .then(clickableModifier)
+}
+
+private data class BouncyScaleElement(
+    val interactionSource: InteractionSource,
+    val pressedScale: Float,
+    val enabled: Boolean,
+    val hapticOnPress: Boolean
+) : ModifierNodeElement<BouncyScaleNode>() {
+    override fun create() = BouncyScaleNode(interactionSource, pressedScale, enabled, hapticOnPress)
+
+    override fun update(node: BouncyScaleNode) {
+        node.updateParams(interactionSource, pressedScale, enabled, hapticOnPress)
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "bouncyScale"
+        properties["pressedScale"] = pressedScale
+        properties["enabled"] = enabled
+    }
+}
+
+private class BouncyScaleNode(
+    private var interactionSource: InteractionSource,
+    private var pressedScale: Float,
+    private var enabled: Boolean,
+    private var hapticOnPress: Boolean
+) : Modifier.Node(), LayoutModifierNode, CompositionLocalConsumerModifierNode {
+
+    private val scaleAnim = Animatable(1f)
+    private var observerJob: Job? = null
+
+    override fun onAttach() {
+        startCollecting()
+    }
+
+    override fun onDetach() {
+        observerJob?.cancel()
+        observerJob = null
+    }
+
+    fun updateParams(
+        newSource: InteractionSource,
+        newPressedScale: Float,
+        newEnabled: Boolean,
+        newHapticOnPress: Boolean
+    ) {
+        val sourceChanged = interactionSource != newSource
+        interactionSource = newSource
+        pressedScale = newPressedScale
+        enabled = newEnabled
+        hapticOnPress = newHapticOnPress
+        if (!newEnabled) {
+            coroutineScope.launch { scaleAnim.snapTo(1f) }
+        }
+        if (sourceChanged && isAttached) {
+            startCollecting()
+        }
+    }
+
+    private fun startCollecting() {
+        observerJob?.cancel()
+        observerJob = coroutineScope.launch {
+            interactionSource.interactions.collect { interaction ->
+                when (interaction) {
+                    is PressInteraction.Press -> {
+                        if (enabled) {
+                            if (hapticOnPress) {
+                                currentValueOf(LocalHapticFeedback)
+                                    .performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            scaleAnim.animateTo(
+                                targetValue = pressedScale,
+                                animationSpec = MotionSpecs.snappyBouncySpring(visibilityThreshold = 0.001f)
+                            )
+                        }
+                    }
+                    is PressInteraction.Release, is PressInteraction.Cancel -> {
+                        scaleAnim.animateTo(
+                            targetValue = 1f,
+                            animationSpec = MotionSpecs.snappyBouncySpring(visibilityThreshold = 0.001f)
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    override fun MeasureScope.measure(
+        measurable: Measurable,
+        constraints: Constraints
+    ): MeasureResult {
+        val placeable = measurable.measure(constraints)
+        return layout(placeable.width, placeable.height) {
+            val s = scaleAnim.value
+            if (s == 1f) {
+                placeable.place(0, 0)
+            } else {
+                placeable.placeWithLayer(0, 0) {
+                    scaleX = s
+                    scaleY = s
+                }
+            }
+        }
+    }
 }
 
 fun Modifier.bouncyContentSize(): Modifier = animateContentSize(
@@ -533,46 +646,40 @@ fun Modifier.photoGridDragSelect(
 
 /**
  * Predictive Back gesture handler with Material 3 Expressive spring physics.
- * Interactively scales, translates, and rounds corners during Android system back swipes.
+ * Interactively scales, translates, and rounds corners on GPU layer during system back swipes.
  */
 fun Modifier.predictiveBackGesture(
     enabled: Boolean = true,
     onBack: () -> Unit
 ): Modifier = composed {
     val currentOnBack by rememberUpdatedState(onBack)
-    var rawProgress by remember { mutableFloatStateOf(0f) }
+    val progressAnim = remember { Animatable(0f) }
     var swipeEdge by remember { mutableIntStateOf(BackEventCompat.EDGE_LEFT) }
-
-    val progress by animateFloatAsState(
-        targetValue = rawProgress,
-        animationSpec = MotionSpecs.snappyBouncySpring(visibilityThreshold = 0.001f),
-        label = "predictiveBackProgress"
-    )
+    val backClipShape = remember { RoundedCornerShape(28.dp) }
 
     PredictiveBackHandler(enabled = enabled) { events ->
         try {
             events.collect { backEvent ->
-                rawProgress = backEvent.progress.coerceIn(0f, 1f)
                 swipeEdge = backEvent.swipeEdge
+                progressAnim.snapTo(backEvent.progress.coerceIn(0f, 1f))
             }
-            rawProgress = 0f
+            progressAnim.animateTo(0f, animationSpec = MotionSpecs.snappyBouncySpring(0.001f))
             currentOnBack()
         } catch (_: CancellationException) {
-            rawProgress = 0f
+            progressAnim.animateTo(0f, animationSpec = MotionSpecs.snappyBouncySpring(0.001f))
         }
     }
 
-    if (progress <= 0.001f) {
-        this
-    } else {
-        val dir = if (swipeEdge == BackEventCompat.EDGE_LEFT) 1f else -1f
-        this.graphicsLayer {
-            val scale = 1f - (progress * 0.10f)
+    this.graphicsLayer {
+        val progress = progressAnim.value.coerceIn(0f, 1f)
+        if (progress > 0.001f) {
+            val dir = if (swipeEdge == BackEventCompat.EDGE_LEFT) 1f else -1f
+            val scale = (1f - (progress * 0.10f)).coerceIn(0.8f, 1f)
             scaleX = scale
             scaleY = scale
             translationX = dir * (progress * size.width * 0.14f)
-            alpha = 1f - (progress * 0.18f)
-            shape = RoundedCornerShape((progress * 32f).dp)
+            alpha = (1f - (progress * 0.18f)).coerceIn(0.5f, 1f)
+            shape = backClipShape
             clip = true
         }
     }

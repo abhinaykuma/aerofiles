@@ -49,6 +49,7 @@ import com.expressive.files.domain.transfer.TransferTask
 import com.expressive.files.domain.transfer.TransferTaskStatus
 import com.expressive.files.ui.motion.MotionSpecs
 import com.expressive.files.ui.motion.bouncyClick
+import com.expressive.files.ui.reactive.TransferFluidProgress
 import com.expressive.files.ui.theme.ExpressiveRadius
 
 /**
@@ -122,10 +123,11 @@ fun TransferProgressAndConflictOverlay(
                         )
                     }
                     Spacer(modifier = Modifier.height(8.dp))
-                    BouncyProgressBar(
+                    TransferFluidProgress(
                         fraction = state.progressFraction,
-                        color = MaterialTheme.colorScheme.primary,
-                        height = 6.dp
+                        speedBytesPerSec = state.speedBytesPerSec,
+                        isPaused = state.isPaused,
+                        height = 10.dp
                     )
                 }
             }

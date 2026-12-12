@@ -503,7 +503,21 @@ fun FyloExpressiveApp(
                                     val paths = state.directoryItems.map { it.path }
                                     viewModel.restoreSelectedFromTrash(paths)
                                 },
-                                onDeleteAllFromBin = viewModel::shredAllFromTrash
+                                onDeleteAllFromBin = viewModel::shredAllFromTrash,
+                                onSwipeRightFile = { file ->
+                                    when (state.currentVolumeKind) {
+                                        StorageVolumeKind.TRASH -> viewModel.restoreItem(file)
+                                        StorageVolumeKind.VAULT -> viewModel.toggleBookmark(file.path)
+                                        else -> viewModel.encryptSingleToVault(file)
+                                    }
+                                },
+                                onSwipeLeftFile = { file ->
+                                    if (state.currentVolumeKind == StorageVolumeKind.TRASH) {
+                                        viewModel.shredSingle(file)
+                                    } else {
+                                        viewModel.moveSingleToTrash(file)
+                                    }
+                                }
                             )
                         }
 

@@ -16,6 +16,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -217,46 +218,54 @@ fun BouncyFileManagerTheme(
     }
 
     val context = LocalContext.current
-    val baseScheme: ColorScheme = when {
-        dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+    val baseScheme: ColorScheme = remember(context, dynamicColor, darkTheme, accentPreset) {
+        when {
+            dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
+                if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+            }
+            else -> accentColorScheme(accentPreset, darkTheme)
         }
-        else -> accentColorScheme(accentPreset, darkTheme)
     }
 
-    val finalScheme = if (darkTheme && amoledBlack) {
-        baseScheme.copy(
-            background = Color(0xFF000000),
-            surface = Color(0xFF000000),
-            surfaceContainerLowest = Color(0xFF000000),
-            surfaceContainerLow = Color(0xFF121212),
-            surfaceContainer = Color(0xFF19191C),
-            surfaceContainerHigh = Color(0xFF222228),
-            surfaceContainerHighest = Color(0xFF2B2B33)
-        )
-    } else {
-        baseScheme
+    val finalScheme = remember(baseScheme, darkTheme, amoledBlack) {
+        if (darkTheme && amoledBlack) {
+            baseScheme.copy(
+                background = Color(0xFF000000),
+                surface = Color(0xFF000000),
+                surfaceContainerLowest = Color(0xFF000000),
+                surfaceContainerLow = Color(0xFF121212),
+                surfaceContainer = Color(0xFF19191C),
+                surfaceContainerHigh = Color(0xFF222228),
+                surfaceContainerHighest = Color(0xFF2B2B33)
+            )
+        } else {
+            baseScheme
+        }
     }
 
     val view = LocalView.current
     if (!view.isInEditMode) {
         LaunchedEffect(darkTheme) {
-            val window = (view.context as? Activity)?.window ?: return@LaunchedEffect
-            WindowCompat.getInsetsController(window, view).apply {
-                isAppearanceLightStatusBars = !darkTheme
-                isAppearanceLightNavigationBars = !darkTheme
+            runCatching {
+                val window = (view.context as? Activity)?.window ?: return@LaunchedEffect
+                WindowCompat.getInsetsController(window, view).apply {
+                    isAppearanceLightStatusBars = !darkTheme
+                    isAppearanceLightNavigationBars = !darkTheme
+                }
             }
         }
     }
 
     val userRadius = cornerRadiusDp.coerceIn(14f, 32f).dp
-    val expressiveShapes = Shapes(
-        extraSmall = RoundedCornerShape((userRadius * 0.45f).coerceAtLeast(8.dp)),
-        small = CircleShape,
-        medium = RoundedCornerShape((userRadius * 0.65f).coerceAtLeast(12.dp)),
-        large = RoundedCornerShape(userRadius),
-        extraLarge = RoundedCornerShape(28.dp)
-    )
+    val expressiveShapes = remember(userRadius) {
+        Shapes(
+            extraSmall = RoundedCornerShape((userRadius * 0.45f).coerceAtLeast(8.dp)),
+            small = CircleShape,
+            medium = RoundedCornerShape((userRadius * 0.65f).coerceAtLeast(12.dp)),
+            large = RoundedCornerShape(userRadius),
+            extraLarge = RoundedCornerShape(28.dp)
+        )
+    }
 
     CompositionLocalProvider(
         LocalExpressiveCornerRadius provides userRadius,

@@ -52,6 +52,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -59,6 +60,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -76,7 +78,8 @@ import com.expressive.files.ui.components.BouncyIconButton
 import com.expressive.files.ui.components.BouncySwitch
 import com.expressive.files.ui.motion.MotionSpecs
 import com.expressive.files.ui.motion.bouncyClick
-import com.expressive.files.ui.motion.predictiveBackGesture
+import com.expressive.files.ui.reactive.rememberReactiveScrollController
+import com.expressive.files.ui.reactive.velocityTilt
 import com.expressive.files.ui.theme.LocalExpressiveCornerRadius
 import com.expressive.files.ui.theme.ThemeMode
 
@@ -123,17 +126,18 @@ fun SettingsScreen(
     val corner = LocalExpressiveCornerRadius.current
     var messagingExpanded by remember { mutableStateOf(false) }
     var cleanerExpanded by remember { mutableStateOf(false) }
+    val scrollController = rememberReactiveScrollController()
 
     Surface(
         modifier = modifier
             .fillMaxSize()
-            .zIndex(44f)
-            .predictiveBackGesture(onBack = onBack),
+            .zIndex(44f),
         color = MaterialTheme.colorScheme.background
     ) {
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
+                .nestedScroll(scrollController)
                 .statusBarsPadding()
                 .navigationBarsPadding(),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 52.dp),
@@ -338,11 +342,13 @@ fun SettingsScreen(
                 SettingsCategoryLabel("Appearance & UI")
             }
 
-            item(key = "appearance_studio", contentType = "appearance") {
+            item(key = "appearance_studio_header", contentType = "appearance_hdr") {
                 Surface(
                     shape = RoundedCornerShape(corner),
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .velocityTilt(scrollController, tiltFactor = 0.6f)
                 ) {
                     Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -388,101 +394,123 @@ fun SettingsScreen(
                             checked = state.appearance.dynamicColor,
                             onCheckedChange = onSetDynamicColor
                         )
+                    }
+                }
+            }
 
-                        // Accent Color Swatches
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(MaterialTheme.colorScheme.surfaceContainer)
-                                .padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
+            item(key = "appearance_accent_palette", contentType = "appearance_palette") {
+                Surface(
+                    shape = RoundedCornerShape(corner),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .velocityTilt(scrollController, tiltFactor = 0.6f)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("Accent Color Palette", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                text = if (state.appearance.dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) "Wallpaper Active" else state.appearance.accentPreset.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                Text("Accent Color Palette", style = MaterialTheme.typography.titleSmall)
-                                Text(
-                                    text = if (state.appearance.dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) "Wallpaper Active" else state.appearance.accentPreset.label,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                AccentPreset.entries.forEach { preset ->
-                                    val selected = state.appearance.accentPreset == preset
-                                    val swatchColor = Color(preset.seedHex)
-                                    Box(
-                                        modifier = Modifier
-                                            .size(38.dp)
-                                            .clip(CircleShape)
-                                            .background(swatchColor)
-                                            .then(
-                                                if (selected) Modifier.border(3.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
-                                                else Modifier
-                                            )
-                                            .bouncyClick(pressedScale = 0.88f) {
-                                                onSetAccentPreset(preset)
-                                            },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        if (selected) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Check,
-                                                contentDescription = preset.label,
-                                                tint = Color.White,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        }
+                            AccentPreset.entries.forEach { preset ->
+                                val selected = state.appearance.accentPreset == preset
+                                val swatchColor = Color(preset.seedHex)
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(CircleShape)
+                                        .background(swatchColor)
+                                        .then(
+                                            if (selected) Modifier.border(3.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
+                                            else Modifier
+                                        )
+                                        .bouncyClick(pressedScale = 0.88f) {
+                                            onSetAccentPreset(preset)
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (selected) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = preset.label,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(18.dp)
+                                        )
                                     }
                                 }
                             }
                         }
+                    }
+                }
+            }
 
-                        // UI Density & Animation Feel
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(MaterialTheme.colorScheme.surfaceContainer)
-                                .padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Text("Layout Density", style = MaterialTheme.typography.titleSmall)
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                UiDensity.entries.forEach { density ->
-                                    BouncyFilterChip(
-                                        selected = state.appearance.uiDensity == density,
-                                        onClick = { onSetUiDensity(density) },
-                                        label = density.label
-                                    )
-                                }
-                            }
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text("Animation Feel", style = MaterialTheme.typography.titleSmall)
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                MotionFeel.entries.forEach { feel ->
-                                    BouncyFilterChip(
-                                        selected = state.appearance.motionFeel == feel,
-                                        onClick = { onSetMotionFeel(feel) },
-                                        label = feel.label
-                                    )
-                                }
-                            }
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text("Grid Columns", style = MaterialTheme.typography.titleSmall)
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                listOf(2, 3, 4).forEach { cols ->
-                                    BouncyFilterChip(
-                                        selected = state.appearance.gridColumns == cols,
-                                        onClick = { onSetGridColumns(cols) },
-                                        label = "$cols Columns"
-                                    )
-                                }
+            item(key = "appearance_density_motion", contentType = "appearance_density") {
+                Surface(
+                    shape = RoundedCornerShape(corner),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .velocityTilt(scrollController, tiltFactor = 0.6f)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text("Layout Density", style = MaterialTheme.typography.titleSmall)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            UiDensity.entries.forEach { density ->
+                                BouncyFilterChip(
+                                    selected = state.appearance.uiDensity == density,
+                                    onClick = { onSetUiDensity(density) },
+                                    label = density.label
+                                )
                             }
                         }
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text("Animation Feel", style = MaterialTheme.typography.titleSmall)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            MotionFeel.entries.forEach { feel ->
+                                BouncyFilterChip(
+                                    selected = state.appearance.motionFeel == feel,
+                                    onClick = { onSetMotionFeel(feel) },
+                                    label = feel.label
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text("Grid Columns", style = MaterialTheme.typography.titleSmall)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(2, 3, 4).forEach { cols ->
+                                BouncyFilterChip(
+                                    selected = state.appearance.gridColumns == cols,
+                                    onClick = { onSetGridColumns(cols) },
+                                    label = "$cols Columns"
+                                )
+                            }
+                        }
+                    }
+                }
+            }
 
+            item(key = "appearance_switches_nav", contentType = "appearance_switches") {
+                Surface(
+                    shape = RoundedCornerShape(corner),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .velocityTilt(scrollController, tiltFactor = 0.6f)
+                ) {
+                    Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         SettingsSwitchRow(
                             title = "Floating Pill Navigation Bar",
                             subtitle = if (state.appearance.navBarFloating) "Floating pill style" else "Docked bottom bar",
@@ -507,24 +535,32 @@ fun SettingsScreen(
                             checked = state.appearance.showHiddenFiles,
                             onCheckedChange = onSetShowHiddenFiles
                         )
+                    }
+                }
+            }
 
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(MaterialTheme.colorScheme.surfaceContainer)
-                                .padding(14.dp)
-                        ) {
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("Card Corner Radius", style = MaterialTheme.typography.titleSmall)
-                                Text("${state.appearance.cornerRadiusDp.toInt()} dp", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                            }
-                            Slider(
-                                value = state.appearance.cornerRadiusDp,
-                                onValueChange = onSetCornerRadius,
-                                valueRange = 14f..32f
-                            )
+            item(key = "appearance_corner_slider", contentType = "appearance_slider") {
+                var sliderRadius by remember(state.appearance.cornerRadiusDp) {
+                    mutableFloatStateOf(state.appearance.cornerRadiusDp)
+                }
+                Surface(
+                    shape = RoundedCornerShape(corner),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .velocityTilt(scrollController, tiltFactor = 0.6f)
+                ) {
+                    Column(modifier = Modifier.padding(18.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Card Corner Radius", style = MaterialTheme.typography.titleSmall)
+                            Text("${sliderRadius.toInt()} dp", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                         }
+                        Slider(
+                            value = sliderRadius,
+                            onValueChange = { sliderRadius = it },
+                            onValueChangeFinished = { onSetCornerRadius(sliderRadius) },
+                            valueRange = 14f..32f
+                        )
                     }
                 }
             }

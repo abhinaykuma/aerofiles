@@ -76,6 +76,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -101,6 +102,8 @@ import com.expressive.files.ui.components.ColorTagBadge
 import com.expressive.files.ui.components.FileThumbnailBox
 import com.expressive.files.ui.motion.MotionSpecs
 import com.expressive.files.ui.motion.bouncyClick
+import com.expressive.files.ui.reactive.rememberReactiveScrollController
+import com.expressive.files.ui.reactive.velocityTilt
 import com.expressive.files.ui.theme.LocalExpressiveCornerRadius
 import com.expressive.files.ui.theme.LocalUiDensity
 
@@ -129,10 +132,12 @@ fun HomeScreen(
     val haptic = LocalHapticFeedback.current
     val recentsPreview = remember(state.recentFiles) { state.recentFiles.take(15) }
     var reorderSections by remember { mutableStateOf(false) }
+    val scrollController = rememberReactiveScrollController()
 
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
+            .nestedScroll(scrollController)
             .statusBarsPadding(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 128.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -292,6 +297,7 @@ fun HomeScreen(
                             expanded = state.isStorageCardExpanded,
                             onToggleExpand = onToggleStorageExpanded,
                             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier.velocityTilt(scrollController, tiltFactor = 0.55f),
                             header = {
                                 Column {
                                     Row(
@@ -534,9 +540,7 @@ fun HomeScreen(
                                 }
                         ) {
                             Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .animateContentSize(animationSpec = MotionSpecs.intSizeSpring()),
+                                modifier = Modifier.fillMaxWidth(),
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 bucketRows.forEachIndexed { rowIdx, rowItems ->
@@ -637,7 +641,8 @@ fun HomeScreen(
                                 showFileExtensions = state.appearance.showFileExtensions,
                                 onClick = { onOpenFile(file) },
                                 onDetails = { onOpenFileDetails(file) },
-                                onToggleBookmark = { onToggleBookmark(file.path) }
+                                onToggleBookmark = { onToggleBookmark(file.path) },
+                                modifier = Modifier.velocityTilt(scrollController, tiltFactor = 0.5f)
                             )
                         }
                     }

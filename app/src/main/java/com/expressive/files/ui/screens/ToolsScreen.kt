@@ -20,9 +20,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Article
+import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.CallMerge
 import androidx.compose.material.icons.rounded.CallSplit
 import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.Compress
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material.icons.rounded.EditNote
@@ -30,11 +32,15 @@ import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.LocalCafe
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
-import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.PhotoSizeSelectLarge
 import androidx.compose.material.icons.rounded.Policy
 import androidx.compose.material.icons.rounded.Print
 import androidx.compose.material.icons.rounded.Slideshow
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.TableChart
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import com.expressive.files.ui.reactive.rememberReactiveScrollController
+import com.expressive.files.ui.reactive.velocityTilt
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -104,10 +110,12 @@ fun ToolsScreen(
 ) {
     val corner = LocalExpressiveCornerRadius.current
     val uriHandler = LocalUriHandler.current
+    val scrollController = rememberReactiveScrollController()
 
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
+            .nestedScroll(scrollController)
             .statusBarsPadding(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 128.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -156,21 +164,47 @@ fun ToolsScreen(
             }
         }
 
-        // Category 2: Image Edit Studio
+        // Category 2: Image Edit Studio (separated individual grid tiles matching PDF sections)
         item(key = "cat_image_edit", contentType = "cat_header") {
-            ToolsCategoryLabel("Image Edit Studio")
+            Text(
+                text = "Image Edit Studio",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.padding(start = 4.dp, top = 6.dp)
+            )
         }
 
-        item(key = "image_edit_tools", contentType = "card") {
-            ToolTile(
-                title = "Image Edit",
-                subtitle = "Target KB • Pixel Scale • Dimension Resizer • Format Converter",
-                icon = Icons.Rounded.PhotoLibrary,
-                active = false,
-                corner = corner,
-                onClick = { onOpenImageTool(ImageEditMode.TARGET_KB) },
-                modifier = Modifier.fillMaxWidth()
+        item(key = "image_edit_tools_grid", contentType = "docs_grid") {
+            val imageTools = listOf(
+                Triple("Target KB Pictures", ImageEditMode.TARGET_KB, Icons.Rounded.Compress),
+                Triple("Dimension Resizer", ImageEditMode.DIMENSION_RESIZE, Icons.Rounded.AspectRatio),
+                Triple("Format Converter", ImageEditMode.CONVERT_FORMAT, Icons.Rounded.SwapHoriz),
+                Triple("Pixel Compressor", ImageEditMode.PIXEL_COMPRESS, Icons.Rounded.PhotoSizeSelectLarge)
             )
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                imageTools.chunked(3).forEach { rowTools ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        rowTools.forEach { (label, mode, icon) ->
+                            ImageToolGridTile(
+                                label = label,
+                                icon = icon,
+                                highlighted = mode == ImageEditMode.TARGET_KB,
+                                onClick = { onOpenImageTool(mode) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .velocityTilt(scrollController, tiltFactor = 0.7f)
+                            )
+                        }
+                        repeat(3 - rowTools.size) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
         }
 
         // Category 3: Privacy Policy & Support
@@ -369,6 +403,69 @@ private fun DocsGridTile(
                 color = MaterialTheme.colorScheme.onSurface,
                 textAlign = TextAlign.Center,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun ImageToolGridTile(
+    label: String,
+    icon: ImageVector,
+    highlighted: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val badgeBg = if (highlighted) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+    }
+    val iconTint = if (highlighted) {
+        MaterialTheme.colorScheme.onPrimary
+    } else {
+        MaterialTheme.colorScheme.primary
+    }
+    val tileShape = RoundedCornerShape(18.dp)
+
+    Surface(
+        shape = tileShape,
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+        modifier = modifier
+            .clip(tileShape)
+            .bouncyClick(pressedScale = 0.94f, onClick = onClick)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(46.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(badgeBg),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = iconTint,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
         }
