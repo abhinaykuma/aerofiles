@@ -4,6 +4,7 @@ import androidx.compose.runtime.Immutable
 import com.expressive.files.ui.screens.DocsToolEntry
 import com.expressive.files.ui.theme.ThemeMode
 import kotlinx.serialization.Serializable
+import java.util.Locale
 
 enum class AppDestination(val label: String) {
     HOME("Overview"),
@@ -557,9 +558,9 @@ fun formatFileSize(bytes: Long): String {
     val mb = kb * 1024.0
     val gb = mb * 1024.0
     return when {
-        bytes >= gb -> String.format("%.2f GB", bytes / gb)
-        bytes >= mb -> String.format("%.1f MB", bytes / mb)
-        bytes >= kb -> String.format("%.0f KB", bytes / kb)
+        bytes >= gb -> String.format(Locale.US, "%.2f GB", bytes / gb)
+        bytes >= mb -> String.format(Locale.US, "%.1f MB", bytes / mb)
+        bytes >= kb -> String.format(Locale.US, "%.0f KB", bytes / kb)
         else -> "$bytes B"
     }
 }

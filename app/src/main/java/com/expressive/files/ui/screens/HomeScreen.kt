@@ -446,7 +446,7 @@ fun HomeScreen(
 
                     item(key = "volumes_row", contentType = "volumes") {
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            items(state.volumes, key = { it.id }) { vol ->
+                            items(state.volumes, key = { it.id }, contentType = { "volume_card" }) { vol ->
                                 VolumeCard(
                                     volume = vol,
                                     isVaultUnlocked = state.isVaultUnlocked,

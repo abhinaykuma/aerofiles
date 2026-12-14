@@ -1,5 +1,6 @@
 package com.expressive.files.service
 
+import android.annotation.SuppressLint
 import android.app.ActivityManager
 import android.app.Notification
 import android.app.NotificationChannel
@@ -15,6 +16,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.expressive.files.MainActivity
+import com.expressive.files.data.StoragePermissionHelper
 import com.expressive.files.data.formatFileSize
 import com.expressive.files.domain.transfer.TransferQueueManager
 import com.expressive.files.domain.transfer.TransferTask
@@ -113,7 +115,9 @@ class TransferQueueService : Service() {
         }
     }
 
+    @SuppressLint("MissingPermission", "NotificationPermission")
     private fun updateNotification(task: TransferTask) {
+        if (!StoragePermissionHelper.hasNotificationPermission(this)) return
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         runCatching { nm.notify(NOTIFICATION_ID, buildNotification(task)) }
     }
@@ -176,15 +180,13 @@ class TransferQueueService : Service() {
     }
 
     private fun ensureChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "Background Transfers & Conversions",
-                NotificationManager.IMPORTANCE_LOW
-            )
-            nm.createNotificationChannel(channel)
-        }
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            "Background Transfers & Conversions",
+            NotificationManager.IMPORTANCE_LOW
+        )
+        nm.createNotificationChannel(channel)
     }
 
     override fun onDestroy() {

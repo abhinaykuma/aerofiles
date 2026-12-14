@@ -2,10 +2,7 @@ package com.expressive.files.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,6 +10,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -33,29 +32,20 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.automirrored.rounded.ViewList
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Album
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteForever
-import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PictureAsPdf
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RestoreFromTrash
-import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Splitscreen
@@ -65,10 +55,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.paging.LoadState
-import androidx.paging.compose.LazyPagingItems
-import androidx.paging.compose.itemContentType
-import androidx.paging.compose.itemKey
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -76,29 +62,27 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.paging.LoadState
+import androidx.paging.compose.LazyPagingItems
+import androidx.paging.compose.itemContentType
+import androidx.paging.compose.itemKey
 import com.expressive.files.data.ColorTag
 import com.expressive.files.data.FileCategory
 import com.expressive.files.data.FileItem
 import com.expressive.files.data.FileManagerUiState
 import com.expressive.files.data.StorageVolumeInfo
 import com.expressive.files.data.StorageVolumeKind
-import com.expressive.files.data.UiDensity
 import com.expressive.files.ui.components.BouncyButton
 import com.expressive.files.ui.components.BouncyFilterChip
 import com.expressive.files.ui.components.BouncyIconButton
-import com.expressive.files.ui.components.ColorTagBadge
-import com.expressive.files.ui.components.FileThumbnailBox
 import com.expressive.files.ui.components.ReactiveFileRow
 import com.expressive.files.ui.motion.MotionSpecs
 import com.expressive.files.ui.motion.bouncyClick
@@ -112,7 +96,6 @@ import com.expressive.files.ui.reactive.rememberReactiveScrollController
 import com.expressive.files.ui.reactive.scrollLinkedCollapse
 import com.expressive.files.ui.reactive.velocityTilt
 import com.expressive.files.ui.theme.LocalExpressiveCornerRadius
-import com.expressive.files.ui.theme.LocalUiDensity
 
 @Composable
 fun BrowseScreen(
@@ -244,6 +227,7 @@ fun BrowseScreen(
         modifier = modifier
             .fillMaxSize()
             .statusBarsPadding()
+            .displayCutoutPadding()
             .padding(top = 8.dp)
     ) {
         // Pill SearchBar + view controls (reactively morphs height & corner radius on scroll)
@@ -301,7 +285,11 @@ fun BrowseScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                itemsIndexed(state.browserTabs, key = { _, tab -> tab.id }) { idx, tab ->
+                itemsIndexed(
+                    items = state.browserTabs,
+                    key = { _, tab -> tab.id },
+                    contentType = { _, _ -> "browser_tab" }
+                ) { idx, tab ->
                     val isActive = idx == state.activeBrowserTabIndex
                     Surface(
                         shape = CircleShape,
@@ -420,7 +408,7 @@ fun BrowseScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(switchableVolumes, key = { it.id }) { vol ->
+                items(switchableVolumes, key = { it.id }, contentType = { "vol_chip" }) { vol ->
                     BouncyFilterChip(
                         selected = state.currentVolumeId == vol.id,
                         onClick = { onSelectVolume(vol) },
@@ -458,7 +446,7 @@ fun BrowseScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                items(AudioGroupTab.entries, key = { "aud_tab_${it.name}" }) { tab ->
+                items(AudioGroupTab.entries, key = { "aud_tab_${it.name}" }, contentType = { "audio_tab" }) { tab ->
                     BouncyFilterChip(
                         selected = activeAudioTab == tab && activeAudioGroupKey == null,
                         onClick = {
@@ -548,7 +536,7 @@ fun BrowseScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                items(state.pathBreadcrumbs, key = { "bc_${it.path}" }) { crumb ->
+                items(state.pathBreadcrumbs, key = { "bc_${it.path}" }, contentType = { "crumb" }) { crumb ->
                     val isCurrent = crumb.path == state.currentPath
                     val label = if (crumb == state.pathBreadcrumbs.firstOrNull()) {
                         state.volumes.firstOrNull { it.id == state.currentVolumeId }?.label ?: crumb.label
@@ -564,7 +552,11 @@ fun BrowseScreen(
                             text = label,
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .widthIn(max = 180.dp)
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
                         )
                     }
                     if (!isCurrent) {
@@ -865,28 +857,10 @@ fun BrowseScreen(
             }
         } else if (state.isGridView) {
             val gridState = rememberLazyGridState()
-            val pFiles = pagedFiles
+            val pFiles = pagedFiles?.takeIf { usePagedSource }
             if (!usePagedSource && visibleItems.isEmpty() && !state.isLoading && !isPagedLoading) {
                 Box(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
-                    Surface(
-                        shape = RoundedCornerShape(corner),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(28.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Text("No files here", style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                if (state.searchQuery.isNotBlank()) "No filename or PDF text matched \"${state.searchQuery}\"."
-                                else if (isAudioMode) "No audio files matched in this view."
-                                else "Tap + to create a folder or paste copied items.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
+                    EmptyDirectoryCard(state = state, isAudioMode = isAudioMode, corner = corner)
                 }
             } else {
                 LazyVerticalGrid(
@@ -905,7 +879,7 @@ fun BrowseScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    if (usePagedSource && pFiles != null) {
+                    if (pFiles != null) {
                         items(
                             count = pFiles.itemCount,
                             key = pFiles.itemKey { it.path },
@@ -957,7 +931,7 @@ fun BrowseScreen(
             }
         } else {
             val listState = rememberLazyListState()
-            val pFiles = pagedFiles
+            val pFiles = pagedFiles?.takeIf { usePagedSource }
             Box(modifier = Modifier.fillMaxSize()) {
                 LazyColumn(
                     state = listState,
@@ -975,27 +949,9 @@ fun BrowseScreen(
                 ) {
                     if (!usePagedSource && visibleItems.isEmpty() && !state.isLoading && !isPagedLoading) {
                         item(key = "empty", contentType = "empty") {
-                            Surface(
-                                shape = RoundedCornerShape(corner),
-                                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(28.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally
-                                ) {
-                                    Text("No files here", style = MaterialTheme.typography.titleMedium)
-                                    Text(
-                                        if (state.searchQuery.isNotBlank()) "No filename or PDF text matched \"${state.searchQuery}\"."
-                                        else if (isAudioMode) "No audio files matched in this view."
-                                        else "Tap + to create a folder or paste copied items.",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
+                            EmptyDirectoryCard(state = state, isAudioMode = isAudioMode, corner = corner)
                         }
-                    } else if (usePagedSource && pFiles != null) {
+                    } else if (pFiles != null) {
                         items(
                             count = pFiles.itemCount,
                             key = pFiles.itemKey { it.path },
@@ -1084,504 +1040,6 @@ fun BrowseScreen(
                                 onSelectionChange = onSelectionChange
                             )
                     )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SearchPillBar(
-    query: String,
-    onQueryChange: (String) -> Unit,
-    placeholder: String,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        modifier = modifier.height(46.dp),
-        shape = CircleShape,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh
-    ) {
-        Row(
-            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(Icons.Rounded.Search, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
-            Spacer(modifier = Modifier.width(8.dp))
-            Box(modifier = Modifier.weight(1f)) {
-                if (query.isEmpty()) {
-                    Text(placeholder, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                BasicTextField(
-                    value = query,
-                    onValueChange = onQueryChange,
-                    singleLine = true,
-                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
-                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-            if (query.isNotEmpty()) {
-                Icon(Icons.Rounded.Close, contentDescription = "Clear", modifier = Modifier.size(18.dp).bouncyClick { onQueryChange("") })
-            }
-        }
-    }
-}
-
-private fun FileItem.displayName(showFileExtensions: Boolean): String =
-    if (!showFileExtensions && !isDirectory && name.contains('.')) {
-        name.substringBeforeLast('.')
-    } else {
-        name
-    }
-
-@Composable
-private fun FileListRowCard(
-    file: FileItem,
-    corner: androidx.compose.ui.unit.Dp,
-    showFileExtensions: Boolean = true,
-    selectionMode: Boolean,
-    selected: Boolean,
-    isPlaying: Boolean = false,
-    onClick: () -> Unit,
-    onDetails: () -> Unit,
-    onRecover: () -> Unit = {},
-    onLongClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val uiDensity = LocalUiDensity.current
-    val verticalPadding = when (uiDensity) {
-        UiDensity.COMPACT -> 9.dp
-        UiDensity.STANDARD -> 13.dp
-        UiDensity.COMFORTABLE -> 17.dp
-    }
-    val bg by animateColorAsState(
-        targetValue = when {
-            selected -> MaterialTheme.colorScheme.primaryContainer
-            isPlaying -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f)
-            else -> MaterialTheme.colorScheme.surfaceContainerLow
-        },
-        animationSpec = MotionSpecs.colorSpring(),
-        label = "fileRowBg"
-    )
-    val rowCorner = if (selected || isPlaying) 16.dp else corner
-    val shape = RoundedCornerShape(rowCorner)
-
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .then(if (selected || isPlaying) Modifier.border(1.5.dp, MaterialTheme.colorScheme.primary, shape) else Modifier)
-            .bouncyClick(
-                pressedScale = if (file.category == FileCategory.AUDIO) 0.94f else 0.97f,
-                onLongClick = onLongClick,
-                onClick = onClick
-            ),
-        shape = shape,
-        color = bg
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = verticalPadding),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            AnimatedVisibility(
-                visible = selectionMode,
-                enter = MotionSpecs.PopEnter,
-                exit = MotionSpecs.PopExit
-            ) {
-                Row {
-                    SquircleCheckbox(checked = selected)
-                    Spacer(modifier = Modifier.width(10.dp))
-                }
-            }
-            FileThumbnailBox(
-                file = file,
-                size = 46.dp,
-                decodeSizePx = 256
-            )
-            Spacer(modifier = Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = file.displayName(showFileExtensions),
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = if (isPlaying) FontWeight.SemiBold else FontWeight.Normal,
-                    color = if (isPlaying) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    val meta = if (file.category == FileCategory.AUDIO) {
-                        listOfNotNull(file.artist ?: file.album, file.durationLabel ?: file.sizeLabel).joinToString(" • ")
-                    } else {
-                        "${file.sizeLabel} • ${file.modifiedLabel}"
-                    }
-                    Text(
-                        text = meta,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    file.colorTag?.let { ColorTagBadge(it) }
-                }
-                file.matchedSnippet?.let { snippet ->
-                    Text(
-                        text = snippet,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-            if (isPlaying && !selectionMode) {
-                Icon(
-                    imageVector = Icons.Rounded.GraphicEq,
-                    contentDescription = "Playing",
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(end = 6.dp).size(20.dp)
-                )
-            }
-            if (!selectionMode) {
-                if (file.volumeKind == StorageVolumeKind.TRASH) {
-                    BouncyIconButton(
-                        onClick = onRecover,
-                        icon = Icons.Rounded.RestoreFromTrash,
-                        contentDescription = "Recover file",
-                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                        size = 36.dp
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                }
-                BouncyIconButton(onClick = onDetails, icon = Icons.Rounded.MoreVert, contentDescription = "Options", size = 36.dp)
-            }
-        }
-    }
-}
-
-@Composable
-private fun FileGridCard(
-    file: FileItem,
-    corner: androidx.compose.ui.unit.Dp,
-    showFileExtensions: Boolean = true,
-    selectionMode: Boolean,
-    selected: Boolean,
-    isPlaying: Boolean = false,
-    onClick: () -> Unit,
-    onLongClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val bg by animateColorAsState(
-        targetValue = when {
-            selected -> MaterialTheme.colorScheme.primaryContainer
-            isPlaying -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f)
-            else -> MaterialTheme.colorScheme.surfaceContainerLow
-        },
-        animationSpec = MotionSpecs.colorSpring(),
-        label = "gridCardBg"
-    )
-    val shape = RoundedCornerShape(corner)
-
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .then(if (selected || isPlaying) Modifier.border(1.5.dp, MaterialTheme.colorScheme.primary, shape) else Modifier)
-            .bouncyClick(onLongClick = onLongClick, onClick = onClick),
-        shape = shape,
-        color = bg
-    ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                FileThumbnailBox(
-                    file = file,
-                    size = 56.dp,
-                    decodeSizePx = 256
-                )
-                if (selectionMode) {
-                    SquircleCheckbox(checked = selected)
-                } else if (isPlaying) {
-                    Icon(
-                        imageVector = Icons.Rounded.GraphicEq,
-                        contentDescription = "Playing",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.height(12.dp))
-            Text(
-                text = file.displayName(showFileExtensions),
-                style = MaterialTheme.typography.bodyLarge,
-                color = if (isPlaying) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(file.durationLabel ?: file.sizeLabel, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            file.colorTag?.let {
-                Spacer(modifier = Modifier.height(6.dp))
-                ColorTagBadge(it)
-            }
-        }
-    }
-}
-
-@Composable
-internal fun SquircleCheckbox(checked: Boolean) {
-    val bg by animateColorAsState(
-        targetValue = if (checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest,
-        animationSpec = MotionSpecs.colorSpring(),
-        label = "chkBg"
-    )
-    Box(
-        modifier = Modifier
-            .size(24.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(bg)
-            .border(1.5.dp, if (checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline, RoundedCornerShape(8.dp)),
-        contentAlignment = Alignment.Center
-    ) {
-        if (checked) {
-            Icon(Icons.Rounded.Check, contentDescription = "Selected", tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(16.dp))
-        }
-    }
-}
-
-@Composable
-private fun PaneColumn(
-    title: String,
-    files: List<FileItem>,
-    selectedPaths: Set<String>,
-    onClickFile: (FileItem) -> Unit,
-    onLongPressFile: (FileItem) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val corner = LocalExpressiveCornerRadius.current
-    val scrollController = rememberReactiveScrollController(maxCollapsePx = 180f)
-    Surface(
-        modifier = modifier.fillMaxSize(),
-        shape = RoundedCornerShape(topStart = corner, topEnd = corner),
-        color = MaterialTheme.colorScheme.surfaceContainerLow
-    ) {
-        LazyColumn(
-            contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 12.dp, bottom = 128.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            item(key = "pane_hdr_$title", contentType = "header") {
-                Text(title, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp))
-            }
-            items(
-                files,
-                key = { "pane_${title}_${it.path}" },
-                contentType = { if (it.isDirectory) "folder" else it.mimeCategory }
-            ) { file ->
-                val selected = file.path in selectedPaths
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .bouncyClick(pressedScale = 0.95f, onLongClick = { onLongPressFile(file) }, onClick = { onClickFile(file) })
-                ) {
-                    Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(if (file.isDirectory) Icons.Rounded.Folder else categoryIcon(file.category), contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Column {
-                            Text(file.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(file.sizeLabel, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-private enum class AudioGroupTab(val label: String) {
-    SONGS("Songs"),
-    ALBUMS("Albums"),
-    ARTISTS("Artists"),
-    FOLDERS("Folders")
-}
-
-private data class AudioGroupBucket(
-    val key: String,
-    val title: String,
-    val subtitle: String,
-    val tracks: List<FileItem>
-)
-
-@Composable
-private fun AudioGroupCard(
-    group: AudioGroupBucket,
-    tab: AudioGroupTab,
-    corner: androidx.compose.ui.unit.Dp,
-    onClick: () -> Unit,
-    onPlayGroup: () -> Unit
-) {
-    val firstTrack = group.tracks.firstOrNull()
-    val shape = RoundedCornerShape(corner)
-    Surface(
-        shape = shape,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .bouncyClick(pressedScale = 0.97f, onClick = onClick)
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            if (tab == AudioGroupTab.ALBUMS && firstTrack != null) {
-                FileThumbnailBox(file = firstTrack, size = 46.dp, decodeSizePx = 128)
-            } else {
-                Box(
-                    modifier = Modifier
-                        .size(46.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(MaterialTheme.colorScheme.primaryContainer),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = when (tab) {
-                            AudioGroupTab.ARTISTS -> Icons.Rounded.Person
-                            AudioGroupTab.FOLDERS -> Icons.Rounded.Folder
-                            else -> Icons.Rounded.Album
-                        },
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = group.title,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = group.subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            BouncyIconButton(
-                onClick = onPlayGroup,
-                icon = Icons.Rounded.PlayArrow,
-                contentDescription = "Play group",
-                size = 38.dp
-            )
-        }
-    }
-}
-
-@Composable
-private fun CategorySkeletonShimmer(
-    isGridView: Boolean,
-    gridColumns: Int = 2,
-    corner: androidx.compose.ui.unit.Dp,
-    modifier: Modifier = Modifier
-) {
-    var pulseHigh by remember { mutableStateOf(true) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(650L)
-            pulseHigh = !pulseHigh
-        }
-    }
-    val shimmerAlpha by animateFloatAsState(
-        targetValue = if (pulseHigh) 0.72f else 0.34f,
-        animationSpec = MotionSpecs.smoothBouncySpring(),
-        label = "skeletonPulse"
-    )
-    val baseColor = MaterialTheme.colorScheme.surfaceContainerLow
-    val placeholderColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = shimmerAlpha)
-
-    if (isGridView) {
-        LazyVerticalGrid(
-            columns = GridCells.Fixed(gridColumns.coerceIn(2, 4)),
-            modifier = modifier,
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 132.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            items(6, key = { "skel_g_$it" }, contentType = { "skeleton" }) {
-                Surface(shape = RoundedCornerShape(corner), color = baseColor) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Box(
-                            modifier = Modifier
-                                .size(56.dp)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(placeholderColor)
-                        )
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(0.8f)
-                                .height(16.dp)
-                                .clip(CircleShape)
-                                .background(placeholderColor)
-                        )
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(0.45f)
-                                .height(12.dp)
-                                .clip(CircleShape)
-                                .background(placeholderColor)
-                        )
-                    }
-                }
-            }
-        }
-    } else {
-        LazyColumn(
-            modifier = modifier,
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 132.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            items(7, key = { "skel_l_$it" }, contentType = { "skeleton" }) {
-                Surface(shape = RoundedCornerShape(corner), color = baseColor, modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 13.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(46.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(placeholderColor)
-                        )
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth(0.72f)
-                                    .height(16.dp)
-                                    .clip(CircleShape)
-                                    .background(placeholderColor)
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth(0.42f)
-                                    .height(12.dp)
-                                    .clip(CircleShape)
-                                    .background(placeholderColor)
-                            )
-                        }
-                    }
                 }
             }
         }

@@ -97,6 +97,60 @@ object FileOpener {
             ?: "application/octet-stream"
     }
 
+    /**
+     * Single canonical extension/MIME -> [FileCategory] classifier shared across
+     * storage indexing, intent opening, and UI badges.
+     */
+    fun resolveCategory(
+        fileName: String,
+        mimeType: String = "",
+        fallback: FileCategory = FileCategory.ALL
+    ): FileCategory {
+        val ext = fileName.substringAfterLast('.', "").lowercase()
+        val mime = mimeType.lowercase()
+        return when {
+            mime.startsWith("image/") ||
+                ext in setOf("png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "heif", "dng", "svg", "ico") ->
+                FileCategory.IMAGES
+            mime.startsWith("video/") ||
+                ext in setOf("mp4", "m4v", "mkv", "mov", "webm", "avi", "3gp") ->
+                FileCategory.VIDEOS
+            mime.startsWith("audio/") ||
+                ext in setOf("mp3", "flac", "wav", "ogg", "aac", "m4a", "opus") ->
+                FileCategory.AUDIO
+            mime == "application/pdf" || ext == "pdf" ->
+                FileCategory.PDFS
+            ext in WORD_EXTENSIONS || ext in setOf("odt", "rtf") ->
+                FileCategory.WORD
+            ext in PPT_EXTENSIONS || ext == "odp" ->
+                FileCategory.PPT
+            ext in EXCEL_EXTENSIONS || ext == "ods" ->
+                FileCategory.EXCEL
+            ext in setOf("epub", "mobi", "azw3", "fb2") ->
+                FileCategory.EBOOKS
+            ext in setOf("apk", "xapk", "apks") ->
+                FileCategory.APKS
+            ext in setOf("zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz", "iso") ->
+                FileCategory.ARCHIVES
+            ext in setOf("txt", "md", "log", "json", "xml", "html", "htm", "kt", "java", "py", "js", "ts", "yml", "yaml", "ttf", "otf") ->
+                FileCategory.DOCUMENTS
+            else -> fallback
+        }
+    }
+
+    fun resolveMimeCategory(cat: FileCategory, mimeType: String): String = when (cat) {
+        FileCategory.IMAGES -> "image"
+        FileCategory.VIDEOS -> "video"
+        FileCategory.AUDIO -> "audio"
+        FileCategory.PDFS -> "pdf"
+        FileCategory.WORD -> "word"
+        FileCategory.PPT -> "ppt"
+        FileCategory.EXCEL -> "excel"
+        FileCategory.APKS -> "apk"
+        FileCategory.ARCHIVES -> "archive"
+        else -> mimeType.substringBefore('/').ifBlank { "file" }
+    }
+
     fun resolveContentUri(context: Context, file: FileItem): Uri? {
         val physical = File(file.path)
         if (physical.exists()) {

@@ -14,9 +14,11 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -237,6 +239,8 @@ fun PhotoEditorScreen(
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
+                .displayCutoutPadding()
+                .imePadding()
         ) {
             // Header
             Row(
@@ -322,7 +326,17 @@ fun PhotoEditorScreen(
                             )
                         }
                     } else {
-                        Text("Loading editor…", color = Color.White.copy(alpha = 0.7f))
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(28.dp),
+                                color = Color.White,
+                                strokeWidth = 2.5.dp
+                            )
+                            Text("Loading editor…", color = Color.White.copy(alpha = 0.78f))
+                        }
                     }
                 }
             }
@@ -336,7 +350,7 @@ fun PhotoEditorScreen(
                     .padding(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(PhotoEditorTab.entries, key = { it.name }) { tab ->
+                items(PhotoEditorTab.entries, key = { it.name }, contentType = { "editor_tab" }) { tab ->
                     val icon = when (tab) {
                         PhotoEditorTab.TRANSFORM -> Icons.Rounded.Crop
                         PhotoEditorTab.ADJUST -> Icons.Rounded.Tune

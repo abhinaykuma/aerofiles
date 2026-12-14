@@ -1,5 +1,6 @@
 package com.expressive.files.data
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
@@ -20,6 +21,7 @@ import java.security.MessageDigest
  */
 class ApkToolsRepository(private val context: Context) {
 
+    @SuppressLint("QueryPermissionsNeeded")
     @Suppress("DEPRECATION")
     suspend fun loadInstalledApps(includeSystem: Boolean = false): List<InstalledAppInfo> =
         withContext(Dispatchers.IO) {

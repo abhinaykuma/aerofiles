@@ -9,6 +9,7 @@ import java.io.OutputStream
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Crash-safe atomic file writer, copier, and mover guaranteeing zero corrupted or
@@ -29,9 +30,12 @@ import java.nio.file.StandardCopyOption
  */
 object AtomicFileOperations {
 
+    private val tmpSeq = AtomicLong(0L)
+    private const val MAX_NAME_BYTES = 240
+
     /**
-     * Atomically writes [targetFile] by writing to `<targetFile>.tmp`, flushing & calling `fd.sync()`,
-     * verifying length > 0 (and exact match when [expectedBytes] >= 0), and atomically swapping into place.
+     * Atomically writes [targetFile] by writing to a bounded-length `.tmp` sibling file, flushing &
+     * calling `fd.sync()`, verifying length (`>= 0` or exact [expectedBytes]), and atomically swapping into place.
      */
     @Throws(IOException::class)
     fun atomicWrite(
@@ -44,7 +48,7 @@ object AtomicFileOperations {
             throw IOException("Cannot create parent directory: ${parent.path}")
         }
 
-        val tmpFile = File(parent, ".${targetFile.name}.${System.nanoTime()}.tmp")
+        val tmpFile = buildTempFile(parent, targetFile.name)
         var swapSucceeded = false
         try {
             FileOutputStream(tmpFile).use { fos ->
@@ -68,10 +72,10 @@ object AtomicFileOperations {
                 throw IOException("Temporary file disappeared before verification: ${tmpFile.path}")
             }
             val actualLen = tmpFile.length()
-            if (expectedBytes > 0L && actualLen != expectedBytes) {
+            if (expectedBytes >= 0L && actualLen != expectedBytes) {
                 throw IOException("Byte count mismatch for ${targetFile.name}: expected $expectedBytes, got $actualLen")
             }
-            if (expectedBytes != 0L && actualLen <= 0L) {
+            if (expectedBytes < 0L && actualLen <= 0L) {
                 throw IOException("Temporary output was unexpectedly empty for ${targetFile.name}")
             }
 
@@ -107,7 +111,11 @@ object AtomicFileOperations {
         onChunkCopied: ((Long) -> Unit)? = null
     ): File {
         if (!source.exists()) throw IOException("Source does not exist: ${source.path}")
+        if (canonicalPathSafe(source) == canonicalPathSafe(destination)) return destination
         if (source.isDirectory) {
+            if (isSameOrDescendant(source, destination)) {
+                throw IOException("Cannot copy folder inside itself: ${destination.path}")
+            }
             if (!destination.exists() && !destination.mkdirs()) {
                 throw IOException("Unable to create directory: ${destination.path}")
             }
@@ -157,7 +165,10 @@ object AtomicFileOperations {
         onChunkCopied: ((Long) -> Unit)? = null
     ): Boolean {
         if (!source.exists()) return false
-        if (source.absolutePath == destination.absolutePath) return true
+        if (canonicalPathSafe(source) == canonicalPathSafe(destination)) return true
+        if (source.isDirectory && isSameOrDescendant(source, destination)) {
+            throw IOException("Cannot move folder inside itself: ${destination.path}")
+        }
 
         destination.parentFile?.mkdirs()
         val fastMoved = try {
@@ -224,5 +235,127 @@ object AtomicFileOperations {
             if (targetFile.exists() && !targetFile.delete()) throw err
             if (!tmpFile.renameTo(targetFile)) throw err
         }
+    }
+
+    /**
+     * Validates a single directory/file name supplied by a user for rename or mkdir,
+     * rejecting path separators, `.` / `..`, NUL bytes, and empty strings.
+     */
+    @Throws(IllegalArgumentException::class)
+    fun validateSingleSegmentName(rawName: String): String {
+        val trimmed = rawName.trim()
+        require(trimmed.isNotEmpty()) { "Name cannot be empty" }
+        require(trimmed != "." && trimmed != "..") { "Invalid relative name: $trimmed" }
+        require(!trimmed.contains('/') && !trimmed.contains('\\') && !trimmed.contains('\u0000')) {
+            "Name cannot contain path separators or control characters"
+        }
+        return clampUtf8FileName(trimmed, MAX_NAME_BYTES)
+    }
+
+    /**
+     * Sanitizes external SAF (`DocumentFile` / `DISPLAY_NAME`) or archive filenames to prevent
+     * path traversal, FAT/exFAT illegal characters, and `ENAMETOOLONG` overflows.
+     */
+    fun sanitizeExternalFileName(rawName: String?, fallback: String = "file"): String {
+        val normalized = rawName.orEmpty()
+            .substringAfterLast('/')
+            .substringAfterLast('\\')
+            .trim()
+            .replace(Regex("""[\u0000-\u001F\\/:*?"<>|]"""), "_")
+            .trim('.')
+            .trim()
+        val safe = if (normalized.isBlank() || normalized == "." || normalized == "..") {
+            fallback.ifBlank { "file" }
+        } else {
+            normalized
+        }
+        return clampUtf8FileName(safe, MAX_NAME_BYTES)
+    }
+
+    /**
+     * Resolves a collision-free child [File] inside [parent] while handling dotfiles (`.env` -> `.env (1)`),
+     * special characters, extensions, and filesystem byte-length limits cleanly.
+     */
+    fun uniqueChild(parent: File, baseName: String): File {
+        val cleanName = sanitizeExternalFileNameKeepLeadingDot(baseName)
+        var candidate = File(parent, cleanName)
+        if (!candidate.exists()) return candidate
+
+        val lastDot = cleanName.lastIndexOf('.')
+        val isDotFileWithoutExt = lastDot == 0
+        val hasExt = lastDot > 0 && lastDot < cleanName.lastIndex
+        val stem = if (hasExt) cleanName.substring(0, lastDot) else cleanName
+        val ext = if (hasExt) cleanName.substring(lastDot) else if (isDotFileWithoutExt) "" else ""
+
+        var i = 1
+        while (candidate.exists()) {
+            val suffix = " ($i)$ext"
+            val maxStemBytes = (MAX_NAME_BYTES - suffix.toByteArray(Charsets.UTF_8).size).coerceAtLeast(16)
+            val safeStem = clampUtf8Prefix(stem, maxStemBytes)
+            candidate = File(parent, "$safeStem$suffix")
+            i++
+        }
+        return candidate
+    }
+
+    /** Returns `true` if [target] equals [sourceDir] or resides inside [sourceDir] canonically. */
+    fun isSameOrDescendant(sourceDir: File, target: File): Boolean {
+        val src = canonicalPathSafe(sourceDir)
+        val dst = canonicalPathSafe(target)
+        return dst == src || dst.startsWith("$src${File.separator}")
+    }
+
+    fun canonicalPathSafe(file: File): String =
+        runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
+
+    private fun buildTempFile(parent: File, baseName: String): File {
+        val suffix = ".${System.nanoTime()}_${tmpSeq.incrementAndGet()}.tmp"
+        val stemBudget = (MAX_NAME_BYTES - suffix.toByteArray(Charsets.UTF_8).size - 1).coerceAtLeast(16)
+        val cleanPrefix = clampUtf8Prefix(sanitizeExternalFileNameKeepLeadingDot(baseName).trimStart('.'), stemBudget)
+            .ifBlank { "aero" }
+        return File(parent, ".$cleanPrefix$suffix")
+    }
+
+    private fun sanitizeExternalFileNameKeepLeadingDot(rawName: String): String {
+        val segment = rawName
+            .substringAfterLast('/')
+            .substringAfterLast('\\')
+            .trim()
+            .replace(Regex("""[\u0000-\u001F\\/:*?"<>|]"""), "_")
+        return if (segment.isBlank() || segment == "." || segment == "..") "file" else clampUtf8FileName(segment, MAX_NAME_BYTES)
+    }
+
+    private fun clampUtf8FileName(name: String, maxBytes: Int): String {
+        if (name.toByteArray(Charsets.UTF_8).size <= maxBytes) return name
+        val lastDot = name.lastIndexOf('.')
+        return if (lastDot > 0 && lastDot < name.lastIndex) {
+            val ext = name.substring(lastDot)
+            val extBytes = ext.toByteArray(Charsets.UTF_8).size
+            if (extBytes < maxBytes - 8) {
+                clampUtf8Prefix(name.substring(0, lastDot), maxBytes - extBytes) + ext
+            } else {
+                clampUtf8Prefix(name, maxBytes)
+            }
+        } else {
+            clampUtf8Prefix(name, maxBytes)
+        }
+    }
+
+    private fun clampUtf8Prefix(text: String, maxBytes: Int): String {
+        if (maxBytes <= 0) return ""
+        val out = StringBuilder(text.length)
+        var usedBytes = 0
+        var i = 0
+        while (i < text.length) {
+            val cp = text.codePointAt(i)
+            val charCount = Character.charCount(cp)
+            val piece = text.substring(i, i + charCount)
+            val pieceBytes = piece.toByteArray(Charsets.UTF_8).size
+            if (usedBytes + pieceBytes > maxBytes) break
+            out.append(piece)
+            usedBytes += pieceBytes
+            i += charCount
+        }
+        return out.toString()
     }
 }

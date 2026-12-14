@@ -22,8 +22,8 @@ android {
         applicationId = "com.expressive.files"
         minSdk = 26
         targetSdk = 35
-        versionCode = 21
-        versionName = "2.8"
+        versionCode = 22
+        versionName = "2.9"
         multiDexEnabled = true
 
         vectorDrawables {
@@ -96,6 +96,17 @@ android {
         buildConfig = true
     }
 
+    lint {
+        // Offline builds do not cache androidTest transitive deps; disable Compose 1.7 UAST detector crash on Kotlin 2.0 extensions.
+        checkTestSources = false
+        ignoreTestSources = true
+        disable += setOf(
+            "ModifierFactoryExtensionFunction",
+            "ModifierFactoryReturnType",
+            "ModifierFactoryUnreferencedReceiver"
+        )
+    }
+
     packaging {
         jniLibs {
             useLegacyPackaging = false
@@ -146,10 +157,12 @@ dependencies {
     implementation(libs.androidx.material3)
     implementation(libs.androidx.material.icons.extended)
 
+    implementation(libs.androidx.datastore)
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.androidx.biometric)
     implementation(libs.androidx.security.crypto)
+    implementation(libs.tink.android)
     implementation(libs.androidx.exifinterface)
 
     implementation(libs.coil.compose)

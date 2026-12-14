@@ -319,8 +319,12 @@ object TransferQueueManager {
             for (srcPath in req.sourcePaths) {
                 val src = File(srcPath)
                 if (src.exists()) {
+                    val destForRoot = File(destRoot, src.name)
+                    if (src.isDirectory && AtomicFileOperations.isSameOrDescendant(src, destRoot)) {
+                        continue
+                    }
                     sourceRoots += src
-                    collectCopyEntries(src, File(destRoot, src.name), pairs, targetDirs)
+                    collectCopyEntries(src, destForRoot, pairs, targetDirs)
                 }
             }
             targetDirs.forEach { it.mkdirs() }
@@ -352,7 +356,7 @@ object TransferQueueManager {
             for ((srcFile, initialTarget) in pairs) {
                 if (cancelFlag.get()) break
                 var targetFile = initialTarget
-                if (targetFile.absolutePath == srcFile.absolutePath) {
+                if (AtomicFileOperations.canonicalPathSafe(targetFile) == AtomicFileOperations.canonicalPathSafe(srcFile)) {
                     completedCount++
                     continue
                 }
@@ -602,18 +606,8 @@ object TransferQueueManager {
         }
     }
 
-    private fun uniqueTarget(parent: File, baseName: String): File {
-        var candidate = File(parent, baseName)
-        if (!candidate.exists()) return candidate
-        val stem = baseName.substringBeforeLast('.', baseName)
-        val ext = if (baseName.contains('.')) ".${baseName.substringAfterLast('.')}" else ""
-        var i = 1
-        while (candidate.exists()) {
-            candidate = File(parent, "$stem ($i)$ext")
-            i++
-        }
-        return candidate
-    }
+    private fun uniqueTarget(parent: File, baseName: String): File =
+        AtomicFileOperations.uniqueChild(parent, baseName)
 
     private fun updateTask(taskId: String, transform: (TransferTask) -> TransferTask) {
         _tasks.update { list -> list.map { if (it.id == taskId) transform(it) else it } }

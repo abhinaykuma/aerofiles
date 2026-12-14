@@ -2,9 +2,7 @@ package com.expressive.files.ui.components
 
 import android.content.Context
 import android.graphics.Typeface
-import android.media.MediaScannerConnection
 import android.net.Uri
-import android.os.Environment
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -20,40 +18,27 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.FormatAlignLeft
-import androidx.compose.material.icons.automirrored.rounded.FormatListBulleted
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
-import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderZip
-import androidx.compose.material.icons.rounded.FormatAlignCenter
-import androidx.compose.material.icons.rounded.FormatAlignRight
-import androidx.compose.material.icons.rounded.Save
-import androidx.compose.material.icons.rounded.Title
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,399 +51,19 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.expressive.files.data.ArchiveEntryInfo
 import com.expressive.files.data.FileItem
 import com.expressive.files.data.OfficeDocumentEngine
-import com.expressive.files.data.PptSlideData
 import com.expressive.files.data.SpreadsheetData
-import com.expressive.files.data.WordParagraphBlock
 import com.expressive.files.domain.fileops.AtomicFileOperations
 import com.expressive.files.ui.motion.bouncyClick
 import com.expressive.files.ui.theme.LocalExpressiveCornerRadius
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.io.IOException
-
-/**
- * Word (.docx / .doc) lightweight editor: headings, bullet lists, alignment, font size, colors & Save.
- */
-@Composable
-fun WordDocumentEditor(
-    file: FileItem,
-    onOpenExternal: () -> Unit,
-    onStatusMessage: (String) -> Unit
-) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val corner = LocalExpressiveCornerRadius.current
-    val blocks = remember(file.path, file.contentUri) { mutableStateListOf<WordParagraphBlock>() }
-    var selectedIdx by remember { mutableIntStateOf(0) }
-    var errorText by remember(file.path, file.contentUri) { mutableStateOf<String?>(null) }
-    var loading by remember(file.path, file.contentUri) { mutableStateOf(true) }
-    var workingSource by remember(file.path, file.contentUri) { mutableStateOf<StagedOfficeFile?>(null) }
-
-    DisposableEffect(file.path, file.contentUri) {
-        onDispose {
-            workingSource?.cleanupIfStaged()
-            workingSource = null
-        }
-    }
-
-    LaunchedEffect(file.path, file.contentUri) {
-        loading = true
-        val stagedRes = withContext(Dispatchers.IO) {
-            runCatching { resolveOfficeWorkingFile(context, file) }
-        }
-        stagedRes.onSuccess { staged ->
-            workingSource = staged
-            OfficeDocumentEngine.loadWordParagraphs(staged.workingFile.absolutePath)
-                .onSuccess { loaded ->
-                    blocks.clear()
-                    if (loaded.isEmpty()) {
-                        blocks += WordParagraphBlock(0, "")
-                    } else {
-                        blocks += loaded
-                    }
-                    errorText = null
-                }
-                .onFailure { errorText = it.message }
-        }.onFailure {
-            errorText = it.message ?: "Cannot open Word document"
-        }
-        loading = false
-    }
-
-    Column(modifier = Modifier.fillMaxSize()) {
-        if (errorText != null) {
-            Surface(
-                shape = RoundedCornerShape(corner),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(24.dp),
-                    verticalArrangement = Arrangement.Center,
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text(text = errorText.orEmpty(), style = MaterialTheme.typography.bodyLarge)
-                    Spacer(modifier = Modifier.height(16.dp))
-                    BouncyButton(
-                        onClick = onOpenExternal,
-                        leadingIcon = Icons.AutoMirrored.Rounded.OpenInNew,
-                        text = "Open in External Word App"
-                    )
-                }
-            }
-        } else if (loading) {
-            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Text("Loading Word document…", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        } else {
-            val active = blocks.getOrNull(selectedIdx)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                BouncyIconButton(
-                    onClick = {
-                        if (active != null) {
-                            blocks[selectedIdx] = active.copy(isHeading = !active.isHeading)
-                        }
-                    },
-                    icon = Icons.Rounded.Title,
-                    contentDescription = "Heading",
-                    active = active?.isHeading == true,
-                    size = 40.dp
-                )
-                BouncyIconButton(
-                    onClick = {
-                        if (active != null) {
-                            blocks[selectedIdx] = active.copy(isBullet = !active.isBullet)
-                        }
-                    },
-                    icon = Icons.AutoMirrored.Rounded.FormatListBulleted,
-                    contentDescription = "Bullet",
-                    active = active?.isBullet == true,
-                    size = 40.dp
-                )
-                BouncyIconButton(
-                    onClick = {
-                        if (active != null) blocks[selectedIdx] = active.copy(alignment = "LEFT")
-                    },
-                    icon = Icons.AutoMirrored.Rounded.FormatAlignLeft,
-                    contentDescription = "Align Left",
-                    active = active?.alignment == "LEFT",
-                    size = 40.dp
-                )
-                BouncyIconButton(
-                    onClick = {
-                        if (active != null) blocks[selectedIdx] = active.copy(alignment = "CENTER")
-                    },
-                    icon = Icons.Rounded.FormatAlignCenter,
-                    contentDescription = "Align Center",
-                    active = active?.alignment == "CENTER",
-                    size = 40.dp
-                )
-                BouncyIconButton(
-                    onClick = {
-                        if (active != null) blocks[selectedIdx] = active.copy(alignment = "RIGHT")
-                    },
-                    icon = Icons.Rounded.FormatAlignRight,
-                    contentDescription = "Align Right",
-                    active = active?.alignment == "RIGHT",
-                    size = 40.dp
-                )
-                BouncyFilterChip(
-                    selected = false,
-                    onClick = {
-                        if (active != null) {
-                            blocks[selectedIdx] = active.copy(fontSizeSp = (active.fontSizeSp + 2).coerceAtMost(28))
-                        }
-                    },
-                    label = "A+"
-                )
-                BouncyFilterChip(
-                    selected = false,
-                    onClick = {
-                        if (active != null) {
-                            blocks[selectedIdx] = active.copy(fontSizeSp = (active.fontSizeSp - 2).coerceAtLeast(12))
-                        }
-                    },
-                    label = "A-"
-                )
-                BouncyIconButton(
-                    onClick = {
-                        val nextIdx = blocks.size
-                        blocks += WordParagraphBlock(nextIdx, "")
-                        selectedIdx = nextIdx
-                    },
-                    icon = Icons.Rounded.Add,
-                    contentDescription = "Add paragraph",
-                    size = 40.dp
-                )
-                BouncyButton(
-                    onClick = {
-                        val src = workingSource ?: return@BouncyButton
-                        scope.launch {
-                            OfficeDocumentEngine.saveWordParagraphs(src.workingFile.absolutePath, blocks.toList())
-                                .mapCatching {
-                                    withContext(Dispatchers.IO) {
-                                        commitOfficeWorkingFile(context, src, "Saved ${file.name}")
-                                    }
-                                }
-                                .onSuccess { msg -> onStatusMessage(msg) }
-                                .onFailure { onStatusMessage("Save failed: ${it.message}") }
-                        }
-                    },
-                    leadingIcon = Icons.Rounded.Save,
-                    text = "Save"
-                )
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            LazyColumn(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                contentPadding = PaddingValues(bottom = 24.dp)
-            ) {
-                itemsIndexed(blocks, key = { idx, _ -> "wp_$idx" }) { idx, block ->
-                    val align = when (block.alignment) {
-                        "CENTER" -> TextAlign.Center
-                        "RIGHT" -> TextAlign.End
-                        else -> TextAlign.Start
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(corner),
-                        color = if (idx == selectedIdx) {
-                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainerLow
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .bouncyClick(pressedScale = 0.98f) { selectedIdx = idx }
-                    ) {
-                        OutlinedTextField(
-                            value = block.text,
-                            onValueChange = { updated ->
-                                selectedIdx = idx
-                                blocks[idx] = block.copy(text = updated)
-                            },
-                            textStyle = MaterialTheme.typography.bodyLarge.copy(
-                                fontSize = (if (block.isHeading) block.fontSizeSp.coerceAtLeast(20) else block.fontSizeSp).sp,
-                                fontWeight = if (block.isHeading) FontWeight.Bold else FontWeight.Normal,
-                                textAlign = align
-                            ),
-                            prefix = if (block.isBullet) { { Text("• ") } } else null,
-                            shape = RoundedCornerShape(corner),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(8.dp)
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-/**
- * PowerPoint (.pptx / .ppt) slide deck pager + inline slide text box editor.
- */
-@Composable
-fun PptSlideDeckEditor(
-    file: FileItem,
-    onOpenExternal: () -> Unit,
-    onStatusMessage: (String) -> Unit
-) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val corner = LocalExpressiveCornerRadius.current
-    var slides by remember(file.path, file.contentUri) { mutableStateOf<List<PptSlideData>>(emptyList()) }
-    var errorText by remember(file.path, file.contentUri) { mutableStateOf<String?>(null) }
-    var loading by remember(file.path, file.contentUri) { mutableStateOf(true) }
-    var workingSource by remember(file.path, file.contentUri) { mutableStateOf<StagedOfficeFile?>(null) }
-
-    DisposableEffect(file.path, file.contentUri) {
-        onDispose {
-            workingSource?.cleanupIfStaged()
-            workingSource = null
-        }
-    }
-
-    LaunchedEffect(file.path, file.contentUri) {
-        loading = true
-        val stagedRes = withContext(Dispatchers.IO) {
-            runCatching { resolveOfficeWorkingFile(context, file) }
-        }
-        stagedRes.onSuccess { staged ->
-            workingSource = staged
-            OfficeDocumentEngine.loadPptSlides(staged.workingFile.absolutePath)
-                .onSuccess { slides = it; errorText = null }
-                .onFailure { errorText = it.message }
-        }.onFailure {
-            errorText = it.message ?: "Cannot open presentation"
-        }
-        loading = false
-    }
-
-    if (errorText != null) {
-        Surface(
-            shape = RoundedCornerShape(corner),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            modifier = Modifier.fillMaxSize()
-        ) {
-            Column(
-                modifier = Modifier.padding(24.dp),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Text(text = errorText.orEmpty(), style = MaterialTheme.typography.bodyLarge)
-                Spacer(modifier = Modifier.height(16.dp))
-                BouncyButton(
-                    onClick = onOpenExternal,
-                    leadingIcon = Icons.AutoMirrored.Rounded.OpenInNew,
-                    text = "Open in External Slides App"
-                )
-            }
-        }
-    } else if (loading) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text("Loading slides…", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    } else if (slides.isEmpty()) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text("Presentation has no text slides.")
-        }
-    } else {
-        val pagerState = rememberPagerState(pageCount = { slides.size })
-        Column(modifier = Modifier.fillMaxSize()) {
-            Text(
-                text = "Slide ${pagerState.currentPage + 1} of ${slides.size}",
-                style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.padding(bottom = 8.dp)
-            )
-            HorizontalPager(
-                state = pagerState,
-                modifier = Modifier.weight(1f),
-                pageSpacing = 12.dp
-            ) { idx ->
-                val slide = slides[idx]
-                var titleEdit by remember(idx, slide.title) { mutableStateOf(slide.title) }
-                var bodyEdit by remember(idx, slide.bodyLines) {
-                    mutableStateOf(slide.bodyLines.joinToString("\n"))
-                }
-                Surface(
-                    shape = RoundedCornerShape(corner),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(18.dp)
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        OutlinedTextField(
-                            value = titleEdit,
-                            onValueChange = { titleEdit = it },
-                            label = { Text("Slide Title") },
-                            textStyle = MaterialTheme.typography.titleLarge,
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        OutlinedTextField(
-                            value = bodyEdit,
-                            onValueChange = { bodyEdit = it },
-                            label = { Text("Slide Content") },
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f, fill = false)
-                        )
-                        BouncyButton(
-                            onClick = {
-                                val src = workingSource ?: return@BouncyButton
-                                scope.launch {
-                                    OfficeDocumentEngine.updatePptSlideText(
-                                        filePath = src.workingFile.absolutePath,
-                                        slideIndex = idx,
-                                        newTitle = titleEdit,
-                                        newBodyText = bodyEdit
-                                    ).mapCatching {
-                                        withContext(Dispatchers.IO) {
-                                            commitOfficeWorkingFile(context, src, "Saved slide ${idx + 1}")
-                                        }
-                                    }.onSuccess { msg ->
-                                        onStatusMessage(msg)
-                                    }.onFailure {
-                                        onStatusMessage("Save failed: ${it.message}")
-                                    }
-                                }
-                            },
-                            leadingIcon = Icons.Rounded.Save,
-                            text = "Save Slide ${idx + 1}",
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
 
 /**
  * Excel (.xlsx / .csv) tabular viewer with frozen top header row and clickable column sorting.
@@ -470,16 +75,17 @@ fun SpreadsheetGridViewer(
 ) {
     val context = LocalContext.current
     val corner = LocalExpressiveCornerRadius.current
-    var data by remember(file.path, file.contentUri) { mutableStateOf<SpreadsheetData?>(null) }
-    var errorText by remember(file.path, file.contentUri) { mutableStateOf<String?>(null) }
+    var data by remember(file.path, file.contentUri, file.modifiedMillis, file.sizeBytes) { mutableStateOf<SpreadsheetData?>(null) }
+    var errorText by remember(file.path, file.contentUri, file.modifiedMillis, file.sizeBytes) { mutableStateOf<String?>(null) }
+    var selectedSheetIdx by remember(file.path, file.contentUri, file.modifiedMillis, file.sizeBytes) { mutableStateOf<Int?>(null) }
     var sortCol by remember { mutableIntStateOf(-1) }
     var sortAsc by remember { mutableStateOf(true) }
 
-    LaunchedEffect(file.path, file.contentUri) {
+    LaunchedEffect(file.path, file.contentUri, file.modifiedMillis, file.sizeBytes, selectedSheetIdx) {
         var staged: StagedOfficeFile? = null
         try {
             staged = withContext(Dispatchers.IO) { resolveOfficeWorkingFile(context, file) }
-            OfficeDocumentEngine.loadSpreadsheet(staged.workingFile.absolutePath)
+            OfficeDocumentEngine.loadSpreadsheet(staged.workingFile.absolutePath, selectedSheetIdx)
                 .onSuccess { data = it; errorText = null }
                 .onFailure { errorText = it.message }
         } catch (t: Throwable) {
@@ -525,11 +131,33 @@ fun SpreadsheetGridViewer(
                 }
             }
             val hScroll = rememberScrollState()
-            Surface(
-                shape = RoundedCornerShape(corner),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                modifier = Modifier.fillMaxSize()
-            ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                if (sheet.sheetNames.size > 1) {
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        contentPadding = PaddingValues(bottom = 8.dp)
+                    ) {
+                        itemsIndexed(
+                            items = sheet.sheetNames,
+                            key = { idx, name -> "sheet_${idx}_$name" },
+                            contentType = { _, _ -> "sheet_tab" }
+                        ) { idx, name ->
+                            BouncyFilterChip(
+                                selected = idx == sheet.activeSheetIndex,
+                                onClick = {
+                                    sortCol = -1
+                                    selectedSheetIdx = idx
+                                },
+                                label = name
+                            )
+                        }
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(corner),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier.weight(1f).fillMaxWidth()
+                ) {
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
@@ -563,7 +191,11 @@ fun SpreadsheetGridViewer(
                     }
 
                     LazyColumn(modifier = Modifier.fillMaxSize()) {
-                        itemsIndexed(sortedRows) { rowIdx, row ->
+                        itemsIndexed(
+                            items = sortedRows,
+                            key = { rowIdx, _ -> "xls_r_$rowIdx" },
+                            contentType = { _, _ -> "xls_row" }
+                        ) { rowIdx, row ->
                             Row(
                                 modifier = Modifier
                                     .background(
@@ -587,6 +219,7 @@ fun SpreadsheetGridViewer(
                         }
                     }
                 }
+            }
             }
         }
     }
@@ -673,9 +306,9 @@ fun SyntaxCodeViewer(
 fun FontFilePreviewer(file: FileItem) {
     val context = LocalContext.current
     val corner = LocalExpressiveCornerRadius.current
-    var customFamily by remember(file.path, file.contentUri) { mutableStateOf<FontFamily?>(null) }
+    var customFamily by remember(file.path, file.contentUri, file.modifiedMillis, file.sizeBytes) { mutableStateOf<FontFamily?>(null) }
 
-    LaunchedEffect(file.path, file.contentUri) {
+    LaunchedEffect(file.path, file.contentUri, file.modifiedMillis, file.sizeBytes) {
         customFamily = withContext(Dispatchers.IO) {
             var staged: StagedOfficeFile? = null
             try {
@@ -741,7 +374,11 @@ fun ArchiveBrowserViewer(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            itemsIndexed(entries, key = { idx, it -> "arch_${idx}_${it.name}" }) { _, entry ->
+            itemsIndexed(
+                items = entries,
+                key = { idx, it -> "arch_${idx}_${it.name}" },
+                contentType = { _, it -> if (it.isDirectory) "arch_dir" else "arch_file" }
+            ) { _, entry ->
                 Surface(
                     shape = RoundedCornerShape(corner),
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -781,8 +418,6 @@ fun ArchiveBrowserViewer(
 private data class StagedOfficeFile(
     val workingFile: File,
     val isStaged: Boolean,
-    val sourceUri: Uri?,
-    val displayName: String,
     val stagingDir: File? = null
 ) {
     fun cleanupIfStaged() {
@@ -799,9 +434,7 @@ private fun resolveOfficeWorkingFile(context: Context, file: FileItem): StagedOf
         if (physical.exists() && physical.canRead()) {
             return StagedOfficeFile(
                 workingFile = physical,
-                isStaged = false,
-                sourceUri = file.contentUri?.let { Uri.parse(it) },
-                displayName = file.name.ifBlank { physical.name }
+                isStaged = false
             )
         }
     }
@@ -834,42 +467,6 @@ private fun resolveOfficeWorkingFile(context: Context, file: FileItem): StagedOf
     return StagedOfficeFile(
         workingFile = stagedFile,
         isStaged = true,
-        sourceUri = uri,
-        displayName = safeName,
         stagingDir = subDir
     )
-}
-
-private fun commitOfficeWorkingFile(
-    context: Context,
-    source: StagedOfficeFile,
-    defaultSuccessMessage: String
-): String {
-    if (!source.isStaged) {
-        MediaScannerConnection.scanFile(context, arrayOf(source.workingFile.absolutePath), null, null)
-        return defaultSuccessMessage
-    }
-    val uri = source.sourceUri
-    if (uri != null) {
-        val wroteBack = runCatching {
-            val out = context.contentResolver.openOutputStream(uri, "wt")
-                ?: context.contentResolver.openOutputStream(uri, "w")
-                ?: throw IOException("Read-only content URI")
-            out.use { os ->
-                source.workingFile.inputStream().use { ins -> ins.copyTo(os) }
-                os.flush()
-            }
-            true
-        }.getOrDefault(false)
-        if (wroteBack) return defaultSuccessMessage
-    }
-
-    val docsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
-    val outDir = File(docsDir, "AeroFiles").apply { mkdirs() }
-    val base = source.displayName.substringBeforeLast('.').ifBlank { "document" }
-    val ext = source.displayName.substringAfterLast('.', "docx")
-    val outCopy = File(outDir, "${base}_edited_${System.currentTimeMillis() % 100000}.$ext")
-    AtomicFileOperations.atomicCopy(source.workingFile, outCopy)
-    MediaScannerConnection.scanFile(context, arrayOf(outCopy.absolutePath), null, null)
-    return "Read-only URI — saved copy to Documents/AeroFiles/${outCopy.name}"
 }

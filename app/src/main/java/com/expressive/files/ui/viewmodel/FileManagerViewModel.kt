@@ -26,6 +26,7 @@ import com.expressive.files.data.CategoryBucket
 import com.expressive.files.data.CategoryUiState
 import com.expressive.files.data.ClipboardMode
 import com.expressive.files.data.ColorTag
+import com.expressive.files.data.DateFormatUtils
 import com.expressive.files.data.DocsProcessor
 import com.expressive.files.data.FileCategory
 import com.expressive.files.data.FileClipboard
@@ -44,12 +45,14 @@ import com.expressive.files.data.PreferencesDataStore
 import com.expressive.files.data.RealFileRepository
 import com.expressive.files.data.SortOrder
 import com.expressive.files.data.StorageCacheRepository
+import com.expressive.files.data.StoragePermissionHelper
 import com.expressive.files.data.StorageVolumeInfo
 import com.expressive.files.data.StorageVolumeKind
 import com.expressive.files.data.TransferConflictAction
 import com.expressive.files.data.UiDensity
 import com.expressive.files.data.UpdateChecker
 import com.expressive.files.data.VaultAuthType
+import com.expressive.files.data.VaultCryptoDelegate
 import com.expressive.files.data.formatFileSize
 import com.expressive.files.data.paging.DirectoryPagingSource
 import com.expressive.files.domain.transfer.TransferQueueManager
@@ -84,9 +87,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 class FileManagerViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -1035,7 +1035,22 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun openFileViewer(file: FileItem) {
         if (file.isEncrypted && file.volumeKind == StorageVolumeKind.VAULT) {
-            viewModelScope.launch {
+            val ext = file.name.substringAfterLast('.', "").lowercase()
+            if (ext in FileOpener.TEXT_EXTENSIONS) {
+                viewModelScope.launch(safeHandler) {
+                    repository.readVaultTextPreview(file.path)
+                        .onSuccess { (content, truncated) ->
+                            _uiState.update { it.copy(activeViewer = ActiveViewer.TextViewer(file, content, truncated)) }
+                        }
+                        .onFailure { showStatus("Vault decryption failed: ${it.message}") }
+                }
+                return
+            }
+            if (file.category == FileCategory.IMAGES && ext != "svg" && ext != "dng") {
+                _uiState.update { it.copy(activeViewer = ActiveViewer.ImageViewer(file)) }
+                return
+            }
+            viewModelScope.launch(safeHandler) {
                 repository.decryptVaultFileToCache(file.path)
                     .onSuccess { decrypted ->
                         val tempItem = file.copy(path = decrypted.absolutePath, isEncrypted = false)
@@ -1048,7 +1063,28 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         launchViewerForPlainFile(file)
     }
 
-    private fun launchViewerForPlainFile(file: FileItem) {
+    private fun launchViewerForPlainFile(rawFile: FileItem) {
+        viewModelScope.launch(safeHandler) {
+            val file = withContext(Dispatchers.IO) {
+                val physical = if (!rawFile.path.startsWith("content://")) File(rawFile.path) else null
+                if (physical != null && physical.exists()) {
+                    val freshSize = physical.length()
+                    val freshMod = physical.lastModified().takeIf { it > 0L } ?: rawFile.modifiedMillis
+                    if (freshSize != rawFile.sizeBytes || freshMod != rawFile.modifiedMillis) {
+                        rawFile.copy(
+                            sizeBytes = freshSize,
+                            formattedSize = formatFileSize(freshSize),
+                            modifiedMillis = freshMod,
+                            formattedDate = DateFormatUtils.formatMediumDate(freshMod)
+                        )
+                    } else rawFile
+                } else rawFile
+            }
+            openResolvedPlainFile(file)
+        }
+    }
+
+    private fun openResolvedPlainFile(file: FileItem) {
         val ext = file.name.substringAfterLast('.', "").lowercase()
         when {
             file.category == FileCategory.IMAGES && ext != "svg" && ext != "dng" -> {
@@ -1113,13 +1149,9 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     private fun cleanupVaultPreviewCache() {
-        val previewDir = File(getApplication<Application>().cacheDir, "vault_preview")
+        val app = getApplication<Application>()
         viewModelScope.launch(Dispatchers.IO) {
-            if (previewDir.exists()) {
-                previewDir.listFiles()?.forEach { file ->
-                    runCatching { file.deleteRecursively() }
-                }
-            }
+            VaultCryptoDelegate.wipePreviewCache(app)
         }
     }
 
@@ -2303,123 +2335,15 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         ActiveViewer.None -> null
     }
 
-    private fun cleanupOldExternalCache(cacheDir: File, activePath: String?) {
-        val cutoffMillis = System.currentTimeMillis() - 6L * 60L * 60L * 1000L
-        val files = cacheDir.listFiles()?.sortedByDescending { it.lastModified() }.orEmpty()
-        files.forEachIndexed { idx, file ->
-            if (file.absolutePath != activePath && (idx >= 12 || file.lastModified() < cutoffMillis)) {
-                runCatching { file.delete() }
-            }
-        }
-    }
-
     private suspend fun resolveUriToFileItem(
         uri: Uri,
         forcePdfExtension: Boolean = false
-    ): Result<FileItem> = withContext(Dispatchers.IO) {
-        runCatching {
-            val ctx = getApplication<Application>()
-            val cr = ctx.contentResolver
-            val mime = cr.getType(uri).orEmpty()
-            var displayName = cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                if (c.moveToFirst()) c.getString(0) else null
-            }
-            if (displayName.isNullOrBlank()) {
-                val lastSeg = uri.lastPathSegment?.substringAfterLast('/')?.takeIf { '.' in it }
-                displayName = lastSeg ?: run {
-                    val extGuess = when {
-                        forcePdfExtension -> "pdf"
-                        mime.contains("pdf") -> "pdf"
-                        mime.contains("wordprocessingml") -> "docx"
-                        mime.contains("msword") -> "doc"
-                        mime.contains("presentationml") -> "pptx"
-                        mime.contains("ms-powerpoint") -> "ppt"
-                        mime.contains("spreadsheetml") -> "xlsx"
-                        mime.contains("ms-excel") -> "xls"
-                        mime.contains("csv") -> "csv"
-                        mime.contains("epub") -> "epub"
-                        mime.contains("zip") -> "zip"
-                        mime.startsWith("image/") -> mime.substringAfter("image/").substringBefore('+')
-                        mime.startsWith("video/") -> mime.substringAfter("video/").substringBefore('+')
-                        mime.startsWith("audio/") -> mime.substringAfter("audio/").substringBefore('+')
-                        else -> "bin"
-                    }
-                    "shared_file_${System.currentTimeMillis() % 10000}.$extGuess"
-                }
-            }
-            if (forcePdfExtension && !displayName.endsWith(".pdf", ignoreCase = true)) {
-                displayName = "${displayName.substringBeforeLast('.', displayName)}.pdf"
-            }
-
-            val cacheDir = File(ctx.cacheDir, "external_open").apply { mkdirs() }
-            cleanupOldExternalCache(cacheDir, activeViewerPath())
-
-            val directPath = if (uri.scheme == "file") uri.path?.takeIf { it.isNotBlank() } else null
-            val directFile = directPath?.let { File(it) }
-            val targetFile: File = if (directFile != null && directFile.exists() && directFile.canRead()) {
-                directFile
-            } else {
-                val safeName = displayName.replace(Regex("""[\\/:*?"<>|]"""), "_")
-                val uriHash = Integer.toHexString(uri.toString().hashCode())
-                val uniquePrefix = "${System.currentTimeMillis()}_${uriHash}_"
-                val dest = File(cacheDir, "$uniquePrefix$safeName")
-                val copiedFromResolver = cr.openInputStream(uri)?.use { ins ->
-                    FileOutputStream(dest).use { fos -> ins.copyTo(fos) }
-                    true
-                } ?: false
-                if (!copiedFromResolver) {
-                    if (directFile != null && directFile.exists()) {
-                        runCatching {
-                            directFile.inputStream().use { ins ->
-                                FileOutputStream(dest).use { fos -> ins.copyTo(fos) }
-                            }
-                        }.getOrElse { throw IllegalStateException("Cannot read file stream", it) }
-                    } else {
-                        throw IllegalStateException("Cannot read file stream")
-                    }
-                }
-                dest
-            }
-
-            val ext = if (forcePdfExtension) "pdf" else targetFile.extension.lowercase()
-            val category = when {
-                forcePdfExtension || ext == "pdf" -> FileCategory.PDFS
-                mime.startsWith("image/") || ext in setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif") -> FileCategory.IMAGES
-                mime.startsWith("video/") || ext in setOf("mp4", "mkv", "mov", "avi", "webm", "m4v", "3gp") -> FileCategory.VIDEOS
-                mime.startsWith("audio/") || ext in setOf("mp3", "flac", "wav", "m4a", "aac", "ogg", "opus") -> FileCategory.AUDIO
-                ext in FileOpener.WORD_EXTENSIONS -> FileCategory.WORD
-                ext in FileOpener.PPT_EXTENSIONS -> FileCategory.PPT
-                ext in FileOpener.EXCEL_EXTENSIONS -> FileCategory.EXCEL
-                ext in setOf("epub", "mobi", "azw3") -> FileCategory.EBOOKS
-                ext in FileOpener.ARCHIVE_EXTENSIONS -> FileCategory.ARCHIVES
-                else -> FileCategory.DOCUMENTS
-            }
-            val size = targetFile.length()
-            val mod = targetFile.lastModified().takeIf { it > 0L } ?: System.currentTimeMillis()
-            val resolvedMime = if (forcePdfExtension) {
-                "application/pdf"
-            } else {
-                mime.ifBlank { FileOpener.resolveMimeType(targetFile.name) }
-            }
-            FileItem(
-                id = targetFile.absolutePath,
-                name = displayName,
-                path = targetFile.absolutePath,
-                parentPath = targetFile.parent ?: "",
-                volumeKind = StorageVolumeKind.INTERNAL,
-                isDirectory = false,
-                category = category,
-                extension = ext,
-                mimeCategory = resolvedMime,
-                sizeBytes = size,
-                formattedSize = formatFileSize(size),
-                modifiedMillis = mod,
-                formattedDate = SimpleDateFormat("MMM d, yyyy", Locale.getDefault()).format(Date(mod)),
-                mimeType = resolvedMime,
-                contentUri = uri.toString()
-            )
-        }
-    }
+    ): Result<FileItem> = ExternalIntentResolver.resolveUriToFileItem(
+        context = getApplication(),
+        uri = uri,
+        activeViewerPath = activeViewerPath(),
+        forcePdfExtension = forcePdfExtension
+    )
 
     fun openExternalContentUri(uri: Uri) {
         viewModelScope.launch {
@@ -2512,7 +2436,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                     sizeBytes = size,
                     formattedSize = formatFileSize(size),
                     modifiedMillis = mod,
-                    formattedDate = SimpleDateFormat("MMM d, yyyy", Locale.getDefault()).format(Date(mod)),
+                    formattedDate = DateFormatUtils.formatMediumDate(mod),
                     mimeType = "application/pdf"
                 )
                 _uiState.update {
@@ -2935,10 +2859,8 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         mediaObserverJob?.cancel()
         audioPlayer.release()
         runCatching { wifiServer?.stop() }
-        val vaultCache = File(getApplication<Application>().cacheDir, "vault_preview")
-        if (vaultCache.exists()) {
-            Thread { runCatching { vaultCache.deleteRecursively() } }.start()
-        }
+        val app = getApplication<Application>()
+        Thread { runCatching { VaultCryptoDelegate.wipePreviewCache(app) } }.start()
         super.onCleared()
     }
 }

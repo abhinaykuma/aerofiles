@@ -18,11 +18,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Article
+import androidx.compose.material.icons.automirrored.rounded.CallMerge
+import androidx.compose.material.icons.automirrored.rounded.CallSplit
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
-import androidx.compose.material.icons.rounded.Article
 import androidx.compose.material.icons.rounded.AspectRatio
-import androidx.compose.material.icons.rounded.CallMerge
-import androidx.compose.material.icons.rounded.CallSplit
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Compress
 import androidx.compose.material.icons.rounded.Description
@@ -77,7 +77,7 @@ enum class DocsToolEntry(
     WORD_TO_PDF("Word to PDF", DocsToolCategory.CONVERT_TO_PDF, Icons.Rounded.Description),
     EXCEL_TO_PDF("Excel to PDF", DocsToolCategory.CONVERT_TO_PDF, Icons.Rounded.TableChart),
     PPT_TO_PDF("PPT to PDF", DocsToolCategory.CONVERT_TO_PDF, Icons.Rounded.Slideshow),
-    TXT_TO_PDF("TXT to PDF", DocsToolCategory.CONVERT_TO_PDF, Icons.Rounded.Article),
+    TXT_TO_PDF("TXT to PDF", DocsToolCategory.CONVERT_TO_PDF, Icons.AutoMirrored.Rounded.Article),
     HTML_TO_PDF("HTML to PDF", DocsToolCategory.CONVERT_TO_PDF, Icons.Rounded.Code),
 
     PDF_TO_WORD("PDF to Word", DocsToolCategory.CONVERT_FROM_PDF, Icons.Rounded.Description),
@@ -87,8 +87,8 @@ enum class DocsToolEntry(
     LOCK_PDF("Lock PDF", DocsToolCategory.SECURITY_AND_ORGANIZE, Icons.Rounded.Lock),
     UNLOCK_PDF("Unlock PDF", DocsToolCategory.SECURITY_AND_ORGANIZE, Icons.Rounded.LockOpen),
     EDIT_PDF("Edit PDF", DocsToolCategory.SECURITY_AND_ORGANIZE, Icons.Rounded.EditNote),
-    SPLIT_PDF("Split PDF", DocsToolCategory.SECURITY_AND_ORGANIZE, Icons.Rounded.CallSplit),
-    MERGE_PDF("Merge PDF", DocsToolCategory.SECURITY_AND_ORGANIZE, Icons.Rounded.CallMerge),
+    SPLIT_PDF("Split PDF", DocsToolCategory.SECURITY_AND_ORGANIZE, Icons.AutoMirrored.Rounded.CallSplit),
+    MERGE_PDF("Merge PDF", DocsToolCategory.SECURITY_AND_ORGANIZE, Icons.AutoMirrored.Rounded.CallMerge),
     PRINT_PDF("Print PDF", DocsToolCategory.SECURITY_AND_ORGANIZE, Icons.Rounded.Print)
 }
 

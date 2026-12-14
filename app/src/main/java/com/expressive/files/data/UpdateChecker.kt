@@ -1,6 +1,7 @@
 package com.expressive.files.data
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -284,8 +285,7 @@ object UpdateChecker {
     }
 
     fun canRequestPackageInstalls(context: Context): Boolean {
-        return Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
-            context.packageManager.canRequestPackageInstalls()
+        return context.packageManager.canRequestPackageInstalls()
     }
 
     fun buildInstallPermissionIntent(context: Context): Intent {
@@ -312,6 +312,7 @@ object UpdateChecker {
     private const val UPDATE_WORK_NAME = "aerofiles_periodic_update_check"
     const val EXTRA_OPEN_APP_UPDATE = "open_app_update"
 
+    @SuppressLint("MissingPermission", "NotificationPermission")
     fun showUpdateAvailableNotification(context: Context, update: AppUpdateInfo) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -319,16 +320,14 @@ object UpdateChecker {
             return
         }
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                UPDATE_CHANNEL_ID,
-                "App Updates",
-                NotificationManager.IMPORTANCE_HIGH
-            ).apply {
-                description = "Notifies when a new AeroFiles release is available on GitHub."
-            }
-            nm.createNotificationChannel(channel)
+        val channel = NotificationChannel(
+            UPDATE_CHANNEL_ID,
+            "App Updates",
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = "Notifies when a new AeroFiles release is available on GitHub."
         }
+        nm.createNotificationChannel(channel)
 
         val tapIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP

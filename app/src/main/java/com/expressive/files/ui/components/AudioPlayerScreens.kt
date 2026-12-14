@@ -694,7 +694,11 @@ fun AudioNowPlayingScreen(
                         .heightIn(max = 360.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    itemsIndexed(audioState.queue, key = { idx, item -> "q_${idx}_${item.path}" }) { idx, item ->
+                    itemsIndexed(
+                        items = audioState.queue,
+                        key = { idx, item -> "q_${idx}_${item.path}" },
+                        contentType = { _, _ -> "queue_track" }
+                    ) { idx, item ->
                         val active = idx == audioState.currentIndex
                         Row(
                             modifier = Modifier
@@ -847,7 +851,11 @@ private fun SyncedLyricsStage(
                 contentPadding = PaddingValues(vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                itemsIndexed(syncedLyrics, key = { idx, item -> "lyr_${idx}_${item.timeMs}" }) { idx, line ->
+                itemsIndexed(
+                    items = syncedLyrics,
+                    key = { idx, item -> "lyr_${idx}_${item.timeMs}" },
+                    contentType = { _, _ -> "lyric_line" }
+                ) { idx, line ->
                     val isActive = idx == activeIdx
                     val bg by animateColorAsState(
                         targetValue = if (isActive) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,

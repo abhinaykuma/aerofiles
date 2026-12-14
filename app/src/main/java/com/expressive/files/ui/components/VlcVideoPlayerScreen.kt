@@ -117,17 +117,17 @@ import com.expressive.files.ui.motion.MotionSpecs
 import com.expressive.files.ui.motion.bouncyClick
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
+import com.expressive.files.data.DateFormatUtils
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+@OptIn(UnstableApi::class)
 private enum class VlcAspectMode(val label: String, val resizeMode: Int, val fixedRatio: Float?) {
     BEST_FIT("Best Fit", AspectRatioFrameLayout.RESIZE_MODE_FIT, null),
     FILL("Fill", AspectRatioFrameLayout.RESIZE_MODE_ZOOM, null),
@@ -251,17 +251,18 @@ fun VlcVideoPlayerScreen(
     var containerSize by remember { mutableStateOf(IntSize(1080, 1920)) }
     var batteryPct by remember { mutableIntStateOf(100) }
     var clockText by remember { mutableStateOf("12:00") }
-    val clockFmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
 
     DisposableEffect(file.path) {
         val window = activity?.window
-        val prevCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && window != null) {
+        val prevCutoutMode: Int? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && window != null) {
             val prev = window.attributes.layoutInDisplayCutoutMode
             window.attributes = window.attributes.apply {
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
             prev
-        } else 0
+        } else {
+            null
+        }
 
         onDispose {
             runCatching { exoPlayer.release() }
@@ -270,7 +271,7 @@ fun VlcVideoPlayerScreen(
                 runCatching {
                     WindowCompat.getInsetsController(window, window.decorView)
                         .show(WindowInsetsCompat.Type.systemBars())
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && prevCutoutMode != null) {
                         window.attributes = window.attributes.apply {
                             layoutInDisplayCutoutMode = prevCutoutMode
                         }
@@ -321,7 +322,7 @@ fun VlcVideoPlayerScreen(
             batteryPct = runCatching {
                 batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
             }.getOrDefault(100).coerceIn(0, 100)
-            clockText = clockFmt.format(Date())
+            clockText = DateFormatUtils.formatClockTime(System.currentTimeMillis())
             delay(15_000L)
         }
     }
@@ -716,23 +717,21 @@ fun VlcVideoPlayerScreen(
                         size = 40.dp
                     )
 
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        BouncyIconButton(
-                            onClick = {
-                                val params = PictureInPictureParams.Builder()
-                                    .setAspectRatio(Rational(16, 9))
-                                    .build()
-                                val ok = runCatching { activity?.enterPictureInPictureMode(params) == true }
-                                    .getOrDefault(false)
-                                if (!ok) onStatusMessage("Picture-in-Picture unavailable")
-                            },
-                            icon = Icons.Rounded.PictureInPictureAlt,
-                            contentDescription = "Picture in Picture",
-                            containerColor = Color.White.copy(alpha = 0.16f),
-                            contentColor = Color.White,
-                            size = 40.dp
-                        )
-                    }
+                    BouncyIconButton(
+                        onClick = {
+                            val params = PictureInPictureParams.Builder()
+                                .setAspectRatio(Rational(16, 9))
+                                .build()
+                            val ok = runCatching { activity?.enterPictureInPictureMode(params) == true }
+                                .getOrDefault(false)
+                            if (!ok) onStatusMessage("Picture-in-Picture unavailable")
+                        },
+                        icon = Icons.Rounded.PictureInPictureAlt,
+                        contentDescription = "Picture in Picture",
+                        containerColor = Color.White.copy(alpha = 0.16f),
+                        contentColor = Color.White,
+                        size = 40.dp
+                    )
                 }
             }
 
@@ -1150,28 +1149,36 @@ private fun TrackSelectionDialog(
                 modifier = Modifier.heightIn(max = 360.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                item {
+                item(key = "hdr_audio", contentType = "section_hdr") {
                     Text("Audio Tracks", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
                 }
                 if (audioTracks.isEmpty()) {
-                    item {
+                    item(key = "empty_audio", contentType = "empty_opt") {
                         Text("Default audio track", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 } else {
-                    items(audioTracks) { opt ->
+                    items(
+                        items = audioTracks,
+                        key = { "aud_${it.groupIndex}_${it.trackIndex}" },
+                        contentType = { "track_opt" }
+                    ) { opt ->
                         TrackChoiceRow(opt.label, opt.selected) { onSelectTrack(C.TRACK_TYPE_AUDIO, opt) }
                     }
                 }
 
-                item {
+                item(key = "hdr_subs", contentType = "section_hdr") {
                     Spacer(modifier = Modifier.height(6.dp))
                     Text("Subtitles (.srt / .vtt / embedded)", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
                 }
-                item {
+                item(key = "sub_off", contentType = "track_opt") {
                     val noneSelected = subtitleTracks.none { it.selected }
                     TrackChoiceRow("Off (No Subtitles)", noneSelected) { onSelectTrack(C.TRACK_TYPE_TEXT, null) }
                 }
-                items(subtitleTracks) { opt ->
+                items(
+                    items = subtitleTracks,
+                    key = { "sub_${it.groupIndex}_${it.trackIndex}" },
+                    contentType = { "track_opt" }
+                ) { opt ->
                     TrackChoiceRow(opt.label, opt.selected) { onSelectTrack(C.TRACK_TYPE_TEXT, opt) }
                 }
             }
@@ -1184,6 +1191,11 @@ private fun TrackSelectionDialog(
 
 @Composable
 private fun TrackChoiceRow(label: String, selected: Boolean, onClick: () -> Unit) {
+    val contentColor = if (selected) {
+        MaterialTheme.colorScheme.onPrimaryContainer
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1194,8 +1206,18 @@ private fun TrackChoiceRow(label: String, selected: Boolean, onClick: () -> Unit
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(label, style = MaterialTheme.typography.bodyMedium, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
-        if (selected) Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = contentColor,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f).padding(end = 8.dp)
+        )
+        if (selected) {
+            Icon(Icons.Rounded.Check, contentDescription = null, tint = contentColor, modifier = Modifier.size(18.dp))
+        }
     }
 }
 

@@ -79,13 +79,13 @@ fun OfficeViewerScreen(
     val textColorArgb = MaterialTheme.colorScheme.onBackground.toArgb()
     val primaryColorArgb = MaterialTheme.colorScheme.primary.toArgb()
 
-    var wordHtml by remember(file.path) { mutableStateOf<String?>(null) }
-    var loadError by remember(file.path) { mutableStateOf<String?>(null) }
+    var wordHtml by remember(file.path, file.contentUri, file.modifiedMillis, file.sizeBytes) { mutableStateOf<String?>(null) }
+    var loadError by remember(file.path, file.contentUri, file.modifiedMillis, file.sizeBytes) { mutableStateOf<String?>(null) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var showFindBar by remember { mutableStateOf(false) }
     var findQuery by remember { mutableStateOf("") }
 
-    LaunchedEffect(file.path, file.contentUri, isDark) {
+    LaunchedEffect(file.path, file.contentUri, file.modifiedMillis, file.sizeBytes, isDark) {
         loadError = null
         withContext(Dispatchers.IO) {
             runCatching {

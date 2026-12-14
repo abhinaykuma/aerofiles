@@ -97,14 +97,14 @@ fun PptViewerScreen(
     val corner = LocalExpressiveCornerRadius.current
     val scope = rememberCoroutineScope()
 
-    var deck by remember(file.path) { mutableStateOf<PresentationDeck?>(null) }
-    var parseError by remember(file.path) { mutableStateOf<String?>(null) }
-    var zoomScale by remember(file.path) { mutableFloatStateOf(1f) }
-    var panOffset by remember(file.path) { mutableStateOf(Offset.Zero) }
+    var deck by remember(file.path, file.contentUri, file.modifiedMillis, file.sizeBytes) { mutableStateOf<PresentationDeck?>(null) }
+    var parseError by remember(file.path, file.contentUri, file.modifiedMillis, file.sizeBytes) { mutableStateOf<String?>(null) }
+    var zoomScale by remember(file.path, file.contentUri, file.modifiedMillis, file.sizeBytes) { mutableFloatStateOf(1f) }
+    var panOffset by remember(file.path, file.contentUri, file.modifiedMillis, file.sizeBytes) { mutableStateOf(Offset.Zero) }
     var landscapeMode by remember { mutableStateOf(false) }
     var showNotesSheet by remember { mutableStateOf(false) }
     var showSearchBar by remember { mutableStateOf(false) }
-    var searchText by remember(file.path) { mutableStateOf("") }
+    var searchText by remember(file.path, file.contentUri, file.modifiedMillis, file.sizeBytes) { mutableStateOf("") }
 
     val pagerState = rememberPagerState(pageCount = { deck?.slides?.size ?: 0 })
 
@@ -118,7 +118,7 @@ fun PptViewerScreen(
         }
     }
 
-    LaunchedEffect(file.path) {
+    LaunchedEffect(file.path, file.contentUri, file.modifiedMillis, file.sizeBytes) {
         parseError = null
         withContext(Dispatchers.IO) {
             runCatching { PowerPointParser.parsePresentation(file.path) }
@@ -422,7 +422,11 @@ fun PptViewerScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 contentPadding = PaddingValues(horizontal = 4.dp)
             ) {
-                itemsIndexed(slides, key = { idx, _ -> "slide_thumb_$idx" }) { idx, slide ->
+                itemsIndexed(
+                    items = slides,
+                    key = { idx, _ -> "slide_thumb_$idx" },
+                    contentType = { _, _ -> "slide_thumb" }
+                ) { idx, slide ->
                     val selected = idx == pagerState.currentPage
                     val highlighted = idx in matchingSlides
                     val thumbBg = slide.bgColorHex?.let {

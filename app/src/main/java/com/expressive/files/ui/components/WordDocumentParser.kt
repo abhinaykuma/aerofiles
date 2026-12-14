@@ -236,12 +236,24 @@ object WordDocumentParser {
         var pAlign = "left"
         var isListItem = false
         var listLevel = 0
+        var delDepth = 0
+        var moveFromDepth = 0
+        var fallbackDepth = 0
         val pBuffer = StringBuilder()
 
         while (ev != XmlPullParser.END_DOCUMENT) {
             when (ev) {
                 XmlPullParser.START_TAG -> {
                     val tag = parser.name.substringAfter(':')
+                    when (tag) {
+                        "del" -> delDepth++
+                        "moveFrom" -> moveFromDepth++
+                        "Fallback" -> fallbackDepth++
+                    }
+                    if (delDepth > 0 || moveFromDepth > 0 || fallbackDepth > 0) {
+                        ev = parser.next()
+                        continue
+                    }
                     when (tag) {
                         "tbl" -> {
                             inTable = true
@@ -334,6 +346,27 @@ object WordDocumentParser {
                 }
                 XmlPullParser.END_TAG -> {
                     val tag = parser.name.substringAfter(':')
+                    when (tag) {
+                        "del" -> if (delDepth > 0) {
+                            delDepth--
+                            ev = parser.next()
+                            continue
+                        }
+                        "moveFrom" -> if (moveFromDepth > 0) {
+                            moveFromDepth--
+                            ev = parser.next()
+                            continue
+                        }
+                        "Fallback" -> if (fallbackDepth > 0) {
+                            fallbackDepth--
+                            ev = parser.next()
+                            continue
+                        }
+                    }
+                    if (delDepth > 0 || moveFromDepth > 0 || fallbackDepth > 0) {
+                        ev = parser.next()
+                        continue
+                    }
                     when (tag) {
                         "r" -> inRun = false
                         "p" -> if (inParagraph) {

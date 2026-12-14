@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
 import android.util.LruCache
 import androidx.compose.runtime.Immutable
@@ -429,7 +430,11 @@ class AudioPlaybackManager(
                 }
                 val br = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toLongOrNull()
                 if (br != null && br > 0L) bitrateKbps = "${br / 1000L} kbps"
-                val sr = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_SAMPLERATE)?.toLongOrNull()
+                val sr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_SAMPLERATE)?.toLongOrNull()
+                } else {
+                    null
+                }
                 if (sr != null && sr > 0L) sampleRateHz = "${sr / 1000.0} kHz"
 
                 mmr.embeddedPicture?.let { bytes ->

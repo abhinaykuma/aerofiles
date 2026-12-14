@@ -677,21 +677,6 @@ fun VaultUnlockFullScreen(
 }
 
 @Composable
-fun VaultUnlockSheetContent(
-    settings: VaultSecuritySettings,
-    onVerifyCredential: (String) -> Boolean,
-    onTriggerBiometric: () -> Unit,
-    onCancel: () -> Unit
-) {
-    VaultUnlockFullScreen(
-        settings = settings,
-        onVerifyCredential = onVerifyCredential,
-        onTriggerBiometric = onTriggerBiometric,
-        onCancel = onCancel
-    )
-}
-
-@Composable
 private fun VaultPinDotsRow(length: Int, darkCanvas: Boolean = false) {
     Row(
         horizontalArrangement = Arrangement.spacedBy(12.dp),

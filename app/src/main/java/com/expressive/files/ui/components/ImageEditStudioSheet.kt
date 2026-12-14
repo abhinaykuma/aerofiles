@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -124,6 +126,8 @@ fun ImageStudioToolSheetContent(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .navigationBarsPadding()
+            .imePadding()
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -136,7 +140,7 @@ fun ImageStudioToolSheetContent(
 
         // Mode Switcher
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(ImageEditMode.entries, key = { it.name }) { mode ->
+            items(ImageEditMode.entries, key = { it.name }, contentType = { "studio_mode" }) { mode ->
                 BouncyFilterChip(
                     selected = activeMode == mode,
                     onClick = {
@@ -569,6 +573,8 @@ fun PrivacyPolicySheetContent(onClose: () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .navigationBarsPadding()
+            .imePadding()
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {

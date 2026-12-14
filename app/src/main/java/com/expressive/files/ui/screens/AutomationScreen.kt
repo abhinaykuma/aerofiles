@@ -255,7 +255,7 @@ private fun AutomationAssistantChatView(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            items(session.messages, key = { it.id }) { msg ->
+            items(session.messages, key = { it.id }, contentType = { "chat_msg" }) { msg ->
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()

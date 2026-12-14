@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -33,15 +32,12 @@ import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -61,6 +57,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.expressive.files.data.DateFormatUtils
 import com.expressive.files.data.DocFormat
 import com.expressive.files.data.DocProcessResult
 import com.expressive.files.data.DocSourceInfo
@@ -170,52 +167,6 @@ private fun resolveConverterPreset(preset: DocsToolEntry?): ConverterPresetConfi
         defaultTarget = DocFormat.DOCX,
         availableTargets = DocFormat.entries
     )
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun DocsConverterSheet(
-    onDismiss: () -> Unit,
-    onDone: (String) -> Unit,
-    onStatusMessage: (String) -> Unit,
-    initialPreset: DocsToolEntry? = null
-) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        shape = RoundedCornerShape(
-            topStart = ExpressiveRadius.Sheet,
-            topEnd = ExpressiveRadius.Sheet
-        ),
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        tonalElevation = 0.dp,
-        dragHandle = {
-            Box(
-                modifier = Modifier
-                    .padding(vertical = 12.dp)
-                    .width(42.dp)
-                    .height(5.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.outlineVariant)
-            )
-        }
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 24.dp)
-                .bouncyContentSize()
-        ) {
-            DocsConverterSheetContent(
-                onDone = onDone,
-                onStatusMessage = onStatusMessage,
-                initialPreset = initialPreset
-            )
-        }
-    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -351,54 +302,6 @@ fun DocsConverterSheetContent(
                 res = res,
                 onShare = { shareDocResult(context, res, onStatusMessage) },
                 onDone = { onDone("Saved ${res.outputFile.name}") }
-            )
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun DocsCompressorSheet(
-    initialMode: DocsCompressorMode = DocsCompressorMode.COMPRESS_SIZE,
-    onDismiss: () -> Unit,
-    onDone: (String) -> Unit,
-    onStatusMessage: (String) -> Unit,
-    initialLockUnlock: Boolean? = null
-) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        shape = RoundedCornerShape(
-            topStart = ExpressiveRadius.Sheet,
-            topEnd = ExpressiveRadius.Sheet
-        ),
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        tonalElevation = 0.dp,
-        dragHandle = {
-            Box(
-                modifier = Modifier
-                    .padding(vertical = 12.dp)
-                    .width(42.dp)
-                    .height(5.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.outlineVariant)
-            )
-        }
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 24.dp)
-                .bouncyContentSize()
-        ) {
-            DocsCompressorSheetContent(
-                initialMode = initialMode,
-                onDone = onDone,
-                onStatusMessage = onStatusMessage,
-                initialLockUnlock = initialLockUnlock
             )
         }
     }
@@ -562,7 +465,7 @@ fun DocsCompressorSheetContent(
                                 BouncyFilterChip(
                                     selected = targetKbText == preset.toString(),
                                     onClick = { targetKbText = preset.toString() },
-                                    label = if (preset >= 1024) "${preset / 1024} MB" else "$preset KB"
+                                    label = DateFormatUtils.formatCompactKbLabel(preset)
                                 )
                             }
                         }

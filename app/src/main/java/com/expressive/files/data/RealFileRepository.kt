@@ -1,9 +1,7 @@
 package com.expressive.files.data
 
-import android.Manifest
 import android.content.ContentUris
 import android.content.Context
-import android.content.pm.PackageManager
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
@@ -12,9 +10,6 @@ import android.os.StatFs
 import android.os.storage.StorageManager
 import android.provider.MediaStore
 import android.provider.OpenableColumns
-import androidx.core.content.ContextCompat
-import androidx.security.crypto.EncryptedFile
-import androidx.security.crypto.MasterKey
 import com.expressive.files.ui.components.PowerPointParser
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
@@ -28,15 +23,9 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
-import org.apache.commons.compress.archivers.sevenz.SevenZArchiveEntry
-import org.apache.commons.compress.archivers.sevenz.SevenZFile
-import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.apache.commons.compress.archivers.zip.ZipArchiveEntry
 import org.apache.commons.compress.archivers.zip.ZipArchiveInputStream
-import org.apache.commons.compress.archivers.zip.ZipArchiveOutputStream
-import org.apache.commons.compress.compressors.gzip.GzipCompressorInputStream
 import java.io.BufferedInputStream
-import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -50,11 +39,8 @@ import java.nio.file.Path
 import java.nio.file.SimpleFileVisitor
 import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.BasicFileAttributes
-import java.security.GeneralSecurityException
 import java.security.MessageDigest
 import java.security.SecureRandom
-import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
@@ -80,6 +66,22 @@ class RealFileRepository(
             mkdirs()
         }
 
+    private val vaultDelegate = VaultCryptoDelegate(
+        context = context,
+        vaultDir = { vaultDir },
+        vaultMetaDir = { vaultMetaDir },
+        resolveRestoreTarget = ::resolveRestoreTarget,
+        scanMedia = ::scanMedia,
+        sortItems = ::sortItems
+    )
+
+    private val archiveDelegate = ArchiveRepositoryDelegate(
+        openStreamForPathOrUri = ::openStreamForPathOrUri,
+        resolveContentDisplayName = ::resolveContentDisplayName,
+        withResolvedReadablePath = { path, ext, block -> withResolvedReadablePath(path, ext, block) },
+        scanMedia = ::scanMedia
+    )
+
     // Incremental in-memory PDF/text index: path -> (lastModifiedMillis, extractedLowerText)
     private val contentIndexCache = ConcurrentHashMap<String, Pair<Long, String>>()
 
@@ -104,34 +106,11 @@ class RealFileRepository(
         }
     }
 
-    fun hasAllFilesAccess(): Boolean {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            Environment.isExternalStorageManager()
-        } else {
-            ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.READ_EXTERNAL_STORAGE
-            ) == PackageManager.PERMISSION_GRANTED
-        }
-    }
+    fun hasAllFilesAccess(): Boolean = StoragePermissionHelper.hasAllFilesAccess(context)
 
-    fun hasMediaAccess(): Boolean {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val img = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES)
-            val vid = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO)
-            val aud = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_AUDIO)
-            img == PackageManager.PERMISSION_GRANTED ||
-                vid == PackageManager.PERMISSION_GRANTED ||
-                aud == PackageManager.PERMISSION_GRANTED
-        } else {
-            ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.READ_EXTERNAL_STORAGE
-            ) == PackageManager.PERMISSION_GRANTED
-        }
-    }
+    fun hasMediaAccess(): Boolean = StoragePermissionHelper.hasMediaAccess(context)
 
-    fun hasAnyReadableAccess(): Boolean = hasAllFilesAccess() || hasMediaAccess()
+    fun hasAnyReadableAccess(): Boolean = StoragePermissionHelper.hasAnyReadableAccess(context)
 
     fun getTrashDirectory(): File = trashDir
     fun getVaultDirectory(): File = vaultDir
@@ -883,7 +862,7 @@ class RealFileRepository(
         val sb = StringBuilder()
         runCatching {
             ZipArchiveInputStream(BufferedInputStream(stream)).use { zis ->
-                var entry: ZipArchiveEntry? = zis.nextZipEntry
+                var entry: ZipArchiveEntry? = zis.nextEntry
                 while (entry != null && sb.length < 180_000) {
                     val name = entry.name.lowercase()
                     if (!entry.isDirectory && (name.endsWith(".xhtml") || name.endsWith(".html") || name.endsWith(".htm") || name.endsWith(".txt"))) {
@@ -891,7 +870,7 @@ class RealFileRepository(
                             .replace(Regex("<[^>]+>"), " ")
                         sb.append(chunk).append('\n')
                     }
-                    entry = zis.nextZipEntry
+                    entry = zis.nextEntry
                 }
             }
         }
@@ -899,31 +878,14 @@ class RealFileRepository(
     }
 
     companion object {
-        private const val VAULT_KEY_ALIAS = "aerofiles_vault_master_key"
         private val SEARCHABLE_CONTENT_EXTS = setOf(
             "pdf", "doc", "docx", "ppt", "pptx", "xls", "xlsx", "epub",
             "txt", "md", "csv", "tsv", "log", "json", "xml", "html", "htm",
             "lrc", "srt", "kt", "java", "py", "js", "ts", "css", "yaml", "yml", "ini", "conf"
         )
 
-        fun classifyFileName(fileName: String): FileCategory {
-            val ext = fileName.substringAfterLast('.', "").lowercase()
-            return when (ext) {
-                "png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "heif", "dng", "svg", "ico" -> FileCategory.IMAGES
-                "mp4", "m4v", "mkv", "mov", "webm", "avi", "3gp" -> FileCategory.VIDEOS
-                "mp3", "flac", "wav", "ogg", "aac", "m4a", "opus" -> FileCategory.AUDIO
-                "pdf" -> FileCategory.PDFS
-                "doc", "docx", "odt", "rtf" -> FileCategory.WORD
-                "ppt", "pptx", "odp" -> FileCategory.PPT
-                "xls", "xlsx", "ods", "csv" -> FileCategory.EXCEL
-                "epub", "mobi", "azw3", "fb2" -> FileCategory.EBOOKS
-                "apk", "xapk", "apks" -> FileCategory.APKS
-                "zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz", "iso" -> FileCategory.ARCHIVES
-                "txt", "md", "log", "json", "xml", "html", "htm", "kt", "java", "py", "js", "ts", "yml", "yaml", "ttf", "otf" ->
-                    FileCategory.DOCUMENTS
-                else -> FileCategory.ALL
-            }
-        }
+        fun classifyFileName(fileName: String): FileCategory =
+            FileOpener.resolveCategory(fileName)
 
         internal fun computePartialFingerprint(file: File, size: Long): String {
             return runCatching {
@@ -1225,15 +1187,9 @@ class RealFileRepository(
                 }
                 val destDir = File(dir, targetFolderName).apply { mkdirs() }
                 val target = uniqueChild(destDir, file.name)
-                if (file.renameTo(target)) {
+                if (com.expressive.files.domain.fileops.AtomicFileOperations.atomicMove(file, target)) {
                     moved++
                     changedPaths += target.absolutePath
-                } else {
-                    file.copyTo(target, overwrite = true)
-                    if (file.delete()) {
-                        moved++
-                        changedPaths += target.absolutePath
-                    }
                 }
             }
             if (changedPaths.isNotEmpty()) scanMedia(changedPaths)
@@ -1423,8 +1379,9 @@ class RealFileRepository(
 
     suspend fun createFolder(parentPath: String, name: String): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
-            val target = File(parentPath, name.trim())
-            if (target.exists()) throw IllegalStateException("\"$name\" already exists")
+            val safeName = com.expressive.files.domain.fileops.AtomicFileOperations.validateSingleSegmentName(name)
+            val target = File(parentPath, safeName)
+            if (target.exists()) throw IllegalStateException("\"$safeName\" already exists")
             if (!target.mkdirs()) throw IllegalStateException("Cannot create folder here")
             scanMedia(listOf(target.absolutePath))
             target
@@ -1436,8 +1393,14 @@ class RealFileRepository(
             val src = File(path)
             if (!src.exists()) throw IllegalStateException("File not found")
             val parent = src.parentFile ?: throw IllegalStateException("Cannot resolve parent directory")
-            val dest = File(parent, newName.trim())
-            if (dest.exists()) throw IllegalStateException("\"$newName\" already exists")
+            val safeName = com.expressive.files.domain.fileops.AtomicFileOperations.validateSingleSegmentName(newName)
+            val dest = File(parent, safeName)
+            if (com.expressive.files.domain.fileops.AtomicFileOperations.canonicalPathSafe(src) ==
+                com.expressive.files.domain.fileops.AtomicFileOperations.canonicalPathSafe(dest)
+            ) {
+                return@runCatching dest
+            }
+            if (dest.exists()) throw IllegalStateException("\"$safeName\" already exists")
             if (!src.renameTo(dest)) throw IllegalStateException("Rename failed")
             scanMedia(listOf(path, dest.absolutePath))
             dest
@@ -1458,7 +1421,10 @@ class RealFileRepository(
                 if (srcPath.startsWith("content://")) {
                     if (move) continue
                     val uri = Uri.parse(srcPath)
-                    val displayName = resolveContentDisplayName(uri) ?: "file_${System.currentTimeMillis()}"
+                    val displayName = com.expressive.files.domain.fileops.AtomicFileOperations.sanitizeExternalFileName(
+                        resolveContentDisplayName(uri),
+                        fallback = "file_${System.currentTimeMillis()}"
+                    )
                     val target = uniqueChild(destDir, displayName)
                     val copied = context.contentResolver.openInputStream(uri)?.use { input ->
                         com.expressive.files.domain.fileops.AtomicFileOperations.atomicWrite(target) { out ->
@@ -1474,8 +1440,13 @@ class RealFileRepository(
                 }
                 val src = File(srcPath)
                 if (!src.exists()) continue
+                if (src.isDirectory && com.expressive.files.domain.fileops.AtomicFileOperations.isSameOrDescendant(src, destDir)) {
+                    continue
+                }
                 var target = File(destDir, src.name)
-                if (target.absolutePath == src.absolutePath) continue
+                if (com.expressive.files.domain.fileops.AtomicFileOperations.canonicalPathSafe(target) ==
+                    com.expressive.files.domain.fileops.AtomicFileOperations.canonicalPathSafe(src)
+                ) continue
                 if (target.exists() && !move) target = uniqueChild(destDir, src.name)
                 val ok = if (move) {
                     com.expressive.files.domain.fileops.AtomicFileOperations.atomicMove(src, target)
@@ -1496,18 +1467,23 @@ class RealFileRepository(
         }
     }
 
-    private fun resolveContentDisplayName(uri: Uri): String? = runCatching {
-        context.contentResolver.query(
-            uri,
-            arrayOf(OpenableColumns.DISPLAY_NAME),
-            null,
-            null,
-            null
-        )?.use { cursor ->
-            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-            if (idx >= 0 && cursor.moveToFirst()) cursor.getString(idx) else null
+    private fun resolveContentDisplayName(uri: Uri): String? {
+        val raw = runCatching {
+            context.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0 && cursor.moveToFirst()) cursor.getString(idx) else null
+            }
+        }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/')
+        return raw?.let {
+            com.expressive.files.domain.fileops.AtomicFileOperations.sanitizeExternalFileName(it)
         }
-    }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/')
+    }
 
     // Managed Recycle Bin
     suspend fun moveToTrash(paths: List<String>): Result<Int> = withContext(Dispatchers.IO) {
@@ -1520,7 +1496,9 @@ class RealFileRepository(
                 if (!src.exists()) continue
                 val origSize = directorySize(src)
                 val dest = uniqueChild(trashDir, src.name)
-                val moved = src.renameTo(dest) || (src.copyRecursively(dest, overwrite = true) && src.deleteRecursively())
+                val moved = runCatching {
+                    com.expressive.files.domain.fileops.AtomicFileOperations.atomicMove(src, dest)
+                }.getOrDefault(false)
                 if (moved) {
                     meta[dest.absolutePath] = TrashMetadata(
                         trashPath = dest.absolutePath,
@@ -1559,10 +1537,8 @@ class RealFileRepository(
             val metaMap = dataStore.getTrashMetadata().toMutableMap()
             val meta = metaMap[trashPath]
             val target = resolveRestoreTarget(meta?.originalPath, src.name)
-            if (!src.renameTo(target)) {
-                src.copyRecursively(target, overwrite = true)
-                src.deleteRecursively()
-            }
+            val moved = com.expressive.files.domain.fileops.AtomicFileOperations.atomicMove(src, target)
+            if (!moved) throw IllegalStateException("Could not restore \"${src.name}\"")
             metaMap.remove(trashPath)
             dataStore.saveTrashMetadata(metaMap)
             scanMedia(listOf(target.absolutePath))
@@ -1580,7 +1556,10 @@ class RealFileRepository(
                 if (!src.exists()) continue
                 val meta = metaMap[trashPath]
                 val target = resolveRestoreTarget(meta?.originalPath, src.name)
-                if (src.renameTo(target) || (src.copyRecursively(target, overwrite = true) && src.deleteRecursively())) {
+                val moved = runCatching {
+                    com.expressive.files.domain.fileops.AtomicFileOperations.atomicMove(src, target)
+                }.getOrDefault(false)
+                if (moved) {
                     metaMap.remove(trashPath)
                     scanned += target.absolutePath
                     restored++
@@ -1633,397 +1612,37 @@ class RealFileRepository(
         file.delete()
     }
 
-    // Encrypted Biometric Private Vault (EncryptedFile AES256-GCM)
-    private fun vaultMasterKey(): MasterKey = MasterKey.Builder(context, VAULT_KEY_ALIAS)
-        .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-        .build()
+    // Encrypted Biometric Private Vault (Tink StreamingAead AERO_V2 + legacy EncryptedFile via VaultCryptoDelegate)
+    suspend fun encryptIntoVault(sourcePath: String): Result<File> =
+        vaultDelegate.encryptIntoVault(sourcePath)
 
-    private fun legacyVaultMasterKey(): MasterKey = MasterKey.Builder(context)
-        .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-        .build()
+    suspend fun readVaultTextPreview(vaultPath: String, maxBytes: Int = 256_000): Result<Pair<String, Boolean>> =
+        vaultDelegate.readVaultTextPreview(vaultPath, maxBytes)
 
-    private fun openVaultInputWithFallback(encFile: File): InputStream {
-        return try {
-            val primary = EncryptedFile.Builder(
-                context,
-                encFile,
-                vaultMasterKey(),
-                EncryptedFile.FileEncryptionScheme.AES256_GCM_HKDF_4KB
-            ).build()
-            primary.openFileInput()
-        } catch (primaryErr: Exception) {
-            if (primaryErr is GeneralSecurityException || primaryErr is IOException || primaryErr is SecurityException) {
-                // Fallback for vault files encrypted prior to dedicated VAULT_KEY_ALIAS
-                val legacy = EncryptedFile.Builder(
-                    context,
-                    encFile,
-                    legacyVaultMasterKey(),
-                    EncryptedFile.FileEncryptionScheme.AES256_GCM_HKDF_4KB
-                ).build()
-                legacy.openFileInput()
-            } else {
-                throw primaryErr
-            }
-        }
-    }
+    suspend fun decryptVaultFileToCache(vaultPath: String): Result<File> =
+        vaultDelegate.decryptVaultFileToCache(vaultPath)
 
-    suspend fun encryptIntoVault(sourcePath: String): Result<File> = withContext(Dispatchers.IO) {
-        runCatching {
-            val src = File(sourcePath)
-            if (!src.exists() || src.isDirectory) throw IllegalStateException("Select a valid file for Vault")
-            val idName = "${System.currentTimeMillis()}_${src.name}.aes"
-            val encTarget = File(vaultDir, idName)
-            val metaFile = File(vaultMetaDir, "$idName.meta")
-            var succeeded = false
-            try {
-                val encryptedFile = EncryptedFile.Builder(
-                    context,
-                    encTarget,
-                    vaultMasterKey(),
-                    EncryptedFile.FileEncryptionScheme.AES256_GCM_HKDF_4KB
-                ).build()
-
-                FileInputStream(src).use { input ->
-                    encryptedFile.openFileOutput().use { output ->
-                        input.copyTo(output, bufferSize = 8192)
-                    }
-                }
-                metaFile.writeText("${src.name}\n${src.absolutePath}")
-                succeeded = true
-            } catch (e: GeneralSecurityException) {
-                throw IllegalStateException("Vault encryption key unavailable on this device", e)
-            } finally {
-                if (!succeeded) {
-                    runCatching { encTarget.delete() }
-                    runCatching { metaFile.delete() }
-                }
-            }
-            src.delete()
-            scanMedia(listOf(src.absolutePath))
-            encTarget
-        }
-    }
-
-    suspend fun decryptVaultFileToCache(vaultPath: String): Result<File> = withContext(Dispatchers.IO) {
-        runCatching {
-            val encFile = File(vaultPath)
-            if (!encFile.exists()) throw IllegalStateException("Vault file not found")
-            val metaLines = File(vaultMetaDir, "${encFile.name}.meta").takeIf { it.exists() }?.readLines()
-            val displayName = metaLines?.firstOrNull()?.let { File(it).name }
-                ?: encFile.name.removeSuffix(".aes")
-            val previewDir = File(context.cacheDir, "vault_preview").apply { mkdirs() }
-            val uniquePrefix = encFile.name.hashCode().toUInt().toString(16)
-            val outFile = File(previewDir, "${uniquePrefix}_$displayName")
-            var succeeded = false
-            try {
-                openVaultInputWithFallback(encFile).use { input ->
-                    FileOutputStream(outFile).use { output ->
-                        input.copyTo(output, bufferSize = 8192)
-                    }
-                }
-                succeeded = true
-            } catch (e: GeneralSecurityException) {
-                throw IllegalStateException("Unable to decrypt Vault file (keystore key changed)", e)
-            } finally {
-                if (!succeeded) {
-                    runCatching { outFile.delete() }
-                }
-            }
-            outFile
-        }
-    }
-
-    suspend fun restoreFromVault(vaultPath: String): Result<String> = withContext(Dispatchers.IO) {
-        runCatching {
-            val encFile = File(vaultPath)
-            if (!encFile.exists()) throw IllegalStateException("Vault file not found")
-            val metaFile = File(vaultMetaDir, "${encFile.name}.meta")
-            val metaLines = if (metaFile.exists()) metaFile.readLines() else emptyList()
-            val origName = metaLines.getOrNull(0) ?: encFile.name.removeSuffix(".aes")
-            val origPath = metaLines.getOrNull(1)
-            val dest = resolveRestoreTarget(origPath, origName)
-            var succeeded = false
-            try {
-                openVaultInputWithFallback(encFile).use { input ->
-                    FileOutputStream(dest).use { output ->
-                        input.copyTo(output, bufferSize = 8192)
-                    }
-                }
-                succeeded = true
-            } catch (e: GeneralSecurityException) {
-                throw IllegalStateException("Unable to restore Vault file (keystore key changed)", e)
-            } finally {
-                if (!succeeded) {
-                    runCatching { dest.delete() }
-                }
-            }
-            encFile.delete()
-            metaFile.delete()
-            scanMedia(listOf(dest.absolutePath))
-            dest.absolutePath
-        }
-    }
+    suspend fun restoreFromVault(vaultPath: String): Result<String> =
+        vaultDelegate.restoreFromVault(vaultPath)
 
     private fun listVaultItems(
         bookmarks: Set<String>,
         colorTags: Map<String, ColorTag>,
         sortOrder: SortOrder
-    ): List<FileItem> {
-        val items = vaultDir.listFiles().orEmpty()
-            .filter { it.isFile }
-            .map { encFile ->
-                val metaFile = File(vaultMetaDir, "${encFile.name}.meta")
-                val origName = if (metaFile.exists()) {
-                    metaFile.readLines().firstOrNull() ?: encFile.name
-                } else {
-                    encFile.name.removeSuffix(".aes")
-                }
-                val cat = inferCategory(origName)
-                val ext = origName.substringAfterLast('.', "").lowercase()
-                val mime = FileOpener.resolveMimeType(origName)
-                FileItem(
-                    id = encFile.absolutePath,
-                    name = origName,
-                    path = encFile.absolutePath,
-                    parentPath = vaultDir.absolutePath,
-                    volumeKind = StorageVolumeKind.VAULT,
-                    isDirectory = false,
-                    category = cat,
-                    extension = ext,
-                    mimeCategory = mimeCategoryFor(cat, mime),
-                    sizeBytes = encFile.length(),
-                    formattedSize = formatFileSize(encFile.length()),
-                    modifiedMillis = encFile.lastModified(),
-                    formattedDate = formatRelativeDate(encFile.lastModified()),
-                    mimeType = mime,
-                    isBookmarked = encFile.absolutePath in bookmarks,
-                    isEncrypted = true,
-                    colorTag = colorTags[encFile.absolutePath]
-                )
-            }
-        return sortItems(items.distinctBy { it.path }, sortOrder)
-    }
+    ): List<FileItem> = vaultDelegate.listVaultItems(bookmarks, colorTags, sortOrder)
 
-    // Archive Engine (.zip creation + .zip, .tar, .gz, .7z browsing & extraction via commons-compress)
+    // Archive Engine (.zip creation + .zip, .tar, .gz, .7z browsing & extraction via ArchiveRepositoryDelegate)
     suspend fun compressToZip(
         sourcePaths: List<String>,
         destDirPath: String,
         archiveName: String
-    ): Result<File> = withContext(Dispatchers.IO) {
-        runCatching {
-            val destDir = File(destDirPath)
-            val finalName = if (archiveName.endsWith(".zip", ignoreCase = true)) archiveName else "$archiveName.zip"
-            val zipFile = uniqueChild(destDir, finalName)
-            ZipArchiveOutputStream(BufferedOutputStream(FileOutputStream(zipFile))).use { zos ->
-                for (path in sourcePaths) {
-                    val src = File(path)
-                    if (src.exists()) addZipEntryRecursive(zos, src, src.name)
-                }
-            }
-            scanMedia(listOf(zipFile.absolutePath))
-            zipFile
-        }
-    }
+    ): Result<File> = archiveDelegate.compressToZip(sourcePaths, destDirPath, archiveName)
 
-    private fun addZipEntryRecursive(zos: ZipArchiveOutputStream, file: File, entryName: String) {
-        if (file.isDirectory) {
-            val entry = ZipArchiveEntry("$entryName/")
-            zos.putArchiveEntry(entry)
-            zos.closeArchiveEntry()
-            file.listFiles().orEmpty().forEach { child ->
-                addZipEntryRecursive(zos, child, "$entryName/${child.name}")
-            }
-        } else {
-            val entry = ZipArchiveEntry(file, entryName)
-            zos.putArchiveEntry(entry)
-            FileInputStream(file).use { it.copyTo(zos, bufferSize = 8192) }
-            zos.closeArchiveEntry()
-        }
-    }
+    suspend fun listArchiveEntries(archivePath: String): List<ArchiveEntryInfo> =
+        archiveDelegate.listArchiveEntries(archivePath)
 
-    suspend fun listArchiveEntries(archivePath: String): List<ArchiveEntryInfo> = withContext(Dispatchers.IO) {
-        val isContentUri = archivePath.startsWith("content://")
-        val displayName = if (isContentUri) {
-            resolveContentDisplayName(Uri.parse(archivePath)) ?: ""
-        } else {
-            File(archivePath).name
-        }
-        val lower = displayName.lowercase()
-        val entries = mutableListOf<ArchiveEntryInfo>()
-        runCatching {
-            when {
-                lower.endsWith(".zip") -> {
-                    openStreamForPathOrUri(archivePath)?.use { raw ->
-                        ZipArchiveInputStream(BufferedInputStream(raw)).use { zis ->
-                            var e = zis.nextEntry
-                            while (e != null && entries.size < 300) {
-                                entries += ArchiveEntryInfo(e.name, e.isDirectory, e.size, formatFileSize(e.size.coerceAtLeast(0L)))
-                                e = zis.nextEntry
-                            }
-                        }
-                    }
-                }
-                lower.endsWith(".tar.gz") || lower.endsWith(".tgz") -> {
-                    openStreamForPathOrUri(archivePath)?.use { raw ->
-                        TarArchiveInputStream(GzipCompressorInputStream(BufferedInputStream(raw))).use { tis ->
-                            var e = tis.nextEntry
-                            while (e != null && entries.size < 300) {
-                                entries += ArchiveEntryInfo(e.name, e.isDirectory, e.size, formatFileSize(e.size.coerceAtLeast(0L)))
-                                e = tis.nextEntry
-                            }
-                        }
-                    }
-                }
-                lower.endsWith(".tar") -> {
-                    openStreamForPathOrUri(archivePath)?.use { raw ->
-                        TarArchiveInputStream(BufferedInputStream(raw)).use { tis ->
-                            var e = tis.nextEntry
-                            while (e != null && entries.size < 300) {
-                                entries += ArchiveEntryInfo(e.name, e.isDirectory, e.size, formatFileSize(e.size.coerceAtLeast(0L)))
-                                e = tis.nextEntry
-                            }
-                        }
-                    }
-                }
-                lower.endsWith(".gz") -> {
-                    val file = if (!isContentUri) File(archivePath) else null
-                    val size = file?.length() ?: 0L
-                    val innerName = displayName.substringBeforeLast('.', displayName)
-                    entries += ArchiveEntryInfo(innerName, false, size, formatFileSize(size))
-                }
-                lower.endsWith(".7z") -> {
-                    withResolvedReadablePath(archivePath, "7z") { localPath ->
-                        SevenZFile.Builder().setFile(File(localPath)).get().use { sz ->
-                            var e: SevenZArchiveEntry? = sz.nextEntry
-                            while (e != null && entries.size < 300) {
-                                entries += ArchiveEntryInfo(e.name, e.isDirectory, e.size, formatFileSize(e.size.coerceAtLeast(0L)))
-                                e = sz.nextEntry
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        entries
-    }
-
-    suspend fun extractArchive(archivePath: String, destParentPath: String): Result<File> = withContext(Dispatchers.IO) {
-        runCatching {
-            val isContentUri = archivePath.startsWith("content://")
-            val displayName = if (isContentUri) {
-                resolveContentDisplayName(Uri.parse(archivePath)) ?: "Archive"
-            } else {
-                File(archivePath).name
-            }
-            val lower = displayName.lowercase()
-            val folderName = displayName.substringBeforeLast('.').substringBeforeLast(".tar").ifBlank { "Extracted" }
-            val destDir = uniqueChild(File(destParentPath), folderName).apply { mkdirs() }
-            val canonicalDest = destDir.canonicalPath
-            val canonicalPrefix = if (canonicalDest.endsWith(File.separator)) {
-                canonicalDest
-            } else {
-                "$canonicalDest${File.separator}"
-            }
-
-            fun safeOut(name: String): File {
-                val out = File(destDir, name)
-                val canonicalOut = out.canonicalPath
-                if (canonicalOut != canonicalDest && !canonicalOut.startsWith(canonicalPrefix)) {
-                    throw SecurityException("Blocked unsafe archive entry: $name")
-                }
-                return out
-            }
-
-            when {
-                lower.endsWith(".zip") -> {
-                    val raw = openStreamForPathOrUri(archivePath)
-                        ?: throw IllegalStateException("Cannot open archive")
-                    raw.use { ins ->
-                        ZipArchiveInputStream(BufferedInputStream(ins)).use { zis ->
-                            var e = zis.nextEntry
-                            while (e != null) {
-                                val out = safeOut(e.name)
-                                if (e.isDirectory) out.mkdirs() else {
-                                    out.parentFile?.mkdirs()
-                                    FileOutputStream(out).use { zis.copyTo(it, bufferSize = 8192) }
-                                }
-                                e = zis.nextEntry
-                            }
-                        }
-                    }
-                }
-                lower.endsWith(".tar.gz") || lower.endsWith(".tgz") -> {
-                    val raw = openStreamForPathOrUri(archivePath)
-                        ?: throw IllegalStateException("Cannot open archive")
-                    raw.use { ins ->
-                        TarArchiveInputStream(GzipCompressorInputStream(BufferedInputStream(ins))).use { tis ->
-                            var e = tis.nextEntry
-                            while (e != null) {
-                                val out = safeOut(e.name)
-                                if (e.isDirectory) out.mkdirs() else {
-                                    out.parentFile?.mkdirs()
-                                    FileOutputStream(out).use { tis.copyTo(it, bufferSize = 8192) }
-                                }
-                                e = tis.nextEntry
-                            }
-                        }
-                    }
-                }
-                lower.endsWith(".tar") -> {
-                    val raw = openStreamForPathOrUri(archivePath)
-                        ?: throw IllegalStateException("Cannot open archive")
-                    raw.use { ins ->
-                        TarArchiveInputStream(BufferedInputStream(ins)).use { tis ->
-                            var e = tis.nextEntry
-                            while (e != null) {
-                                val out = safeOut(e.name)
-                                if (e.isDirectory) out.mkdirs() else {
-                                    out.parentFile?.mkdirs()
-                                    FileOutputStream(out).use { tis.copyTo(it, bufferSize = 8192) }
-                                }
-                                e = tis.nextEntry
-                            }
-                        }
-                    }
-                }
-                lower.endsWith(".gz") -> {
-                    val out = safeOut(displayName.substringBeforeLast('.', "decompressed").ifBlank { "decompressed" })
-                    val raw = openStreamForPathOrUri(archivePath)
-                        ?: throw IllegalStateException("Cannot open archive")
-                    raw.use { ins ->
-                        GzipCompressorInputStream(BufferedInputStream(ins)).use { gis ->
-                            FileOutputStream(out).use { gis.copyTo(it, bufferSize = 8192) }
-                        }
-                    }
-                }
-                lower.endsWith(".7z") -> {
-                    withResolvedReadablePath(archivePath, "7z") { localPath ->
-                        SevenZFile.Builder().setFile(File(localPath)).get().use { sz ->
-                            var e = sz.nextEntry
-                            val buf = ByteArray(8192)
-                            while (e != null) {
-                                val out = safeOut(e.name)
-                                if (e.isDirectory) out.mkdirs() else {
-                                    out.parentFile?.mkdirs()
-                                    FileOutputStream(out).use { fos ->
-                                        var read = sz.read(buf)
-                                        while (read > 0) {
-                                            fos.write(buf, 0, read)
-                                            read = sz.read(buf)
-                                        }
-                                    }
-                                }
-                                e = sz.nextEntry
-                            }
-                        }
-                    }
-                }
-                else -> throw IllegalStateException("Extraction supported for .zip, .tar, .tar.gz, .gz, .7z")
-            }
-            scanMedia(listOf(destDir.absolutePath))
-            destDir
-        }
-    }
+    suspend fun extractArchive(archivePath: String, destParentPath: String): Result<File> =
+        archiveDelegate.extractArchive(archivePath, destParentPath)
 
     suspend fun readTextPreview(filePath: String, maxBytes: Int = 256_000): Pair<String, Boolean> =
         withContext(Dispatchers.IO) {
@@ -2088,18 +1707,8 @@ class RealFileRepository(
         )
     }
 
-    private fun mimeCategoryFor(cat: FileCategory, mime: String): String = when (cat) {
-        FileCategory.IMAGES -> "image"
-        FileCategory.VIDEOS -> "video"
-        FileCategory.AUDIO -> "audio"
-        FileCategory.PDFS -> "pdf"
-        FileCategory.WORD -> "word"
-        FileCategory.PPT -> "ppt"
-        FileCategory.EXCEL -> "excel"
-        FileCategory.APKS -> "apk"
-        FileCategory.ARCHIVES -> "archive"
-        else -> mime.substringBefore('/').ifBlank { "file" }
-    }
+    private fun mimeCategoryFor(cat: FileCategory, mime: String): String =
+        FileOpener.resolveMimeCategory(cat, mime)
 
     private fun formatDurationBadge(ms: Long): String {
         val sec = (ms / 1000L).coerceAtLeast(0L)
@@ -2133,32 +1742,8 @@ class RealFileRepository(
         return file.listFiles()?.sumOf { directorySize(it) } ?: 0L
     }
 
-    fun uniqueChild(parent: File, baseName: String): File {
-        var candidate = File(parent, baseName)
-        if (!candidate.exists()) return candidate
-        val stem = baseName.substringBeforeLast('.', baseName)
-        val ext = if (baseName.contains('.')) ".${baseName.substringAfterLast('.')}" else ""
-        var i = 1
-        while (candidate.exists()) {
-            candidate = File(parent, "$stem ($i)$ext")
-            i++
-        }
-        return candidate
-    }
+    fun uniqueChild(parent: File, baseName: String): File =
+        com.expressive.files.domain.fileops.AtomicFileOperations.uniqueChild(parent, baseName)
 
-    private fun formatRelativeDate(millis: Long): String {
-        if (millis <= 0L) return "Unknown"
-        val diff = (System.currentTimeMillis() - millis).coerceAtLeast(0L)
-        val minutes = diff / 60_000L
-        val hours = minutes / 60L
-        val days = hours / 24L
-        return when {
-            minutes < 2 -> "Just now"
-            minutes < 60 -> "${minutes}m ago"
-            hours < 24 -> "${hours}h ago"
-            days == 1L -> "Yesterday"
-            days < 7 -> "${days}d ago"
-            else -> SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(Date(millis))
-        }
-    }
+    private fun formatRelativeDate(millis: Long): String = DateFormatUtils.formatRelativeDate(millis)
 }

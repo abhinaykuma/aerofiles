@@ -4,9 +4,9 @@
 
 **A modern, offline-first Material You 3 Expressive file manager for Android — built with Jetpack Compose, spring physics, AES-256 Vault security, built-in OCR scanner, Photo Editor, and native Office & Media viewers.**
 
-[![Latest Release](https://img.shields.io/badge/Release-v2.8-6750A4?style=for-the-badge&logo=github)](https://github.com/abhinaykuma/aerofiles/releases/latest)
-[![Download APK](https://img.shields.io/badge/Download-aerofiles.v2.8.apk_(Full)-2E7D32?style=for-the-badge&logo=android)](https://github.com/abhinaykuma/aerofiles/releases/download/v2.8/aerofiles.v2.8.apk)
-[![Download FOSS APK](https://img.shields.io/badge/Download-FOSS_APK_(Zero_GMS)-00897B?style=for-the-badge&logo=fdroid)](https://github.com/abhinaykuma/aerofiles/releases/download/v2.8/foss-aerofiles.v2.8.apk)
+[![Latest Release](https://img.shields.io/badge/Release-v2.9-6750A4?style=for-the-badge&logo=github)](https://github.com/abhinaykuma/aerofiles/releases/latest)
+[![Download APK](https://img.shields.io/badge/Download-aerofiles.v2.9.apk_(Full)-2E7D32?style=for-the-badge&logo=android)](https://github.com/abhinaykuma/aerofiles/releases/download/v2.9/aerofiles.v2.9.apk)
+[![Download FOSS APK](https://img.shields.io/badge/Download-FOSS_APK_(Zero_GMS)-00897B?style=for-the-badge&logo=fdroid)](https://github.com/abhinaykuma/aerofiles/releases/download/v2.9/foss-aerofiles.v2.9.apk)
 [![Obtainium](https://img.shields.io/badge/Auto--Update-Obtainium-1E88E5?style=for-the-badge&logo=android)](https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/abhinaykuma/aerofiles)
 [![License: MIT](https://img.shields.io/badge/License-MIT-orange?style=for-the-badge)](LICENSE)
 
@@ -46,10 +46,10 @@
 - **Unified PDF & Docs Suite:** Convert to/from PDF (`Image / Word / Excel / PPT / TXT / HTML → PDF` and `PDF → Word / PPT / Excel / TXT`), compress documents toward target sizes, and access the **Security & Organize** suite (Lock, Unlock, Edit/Annotate, Split, Merge, and Print PDF) locally.
 - **Document Scanner with Built-in OCR:** Capture multi-page scans with on-device ML Kit OCR, embed an invisible searchable text layer directly into the saved PDF, and export `.txt` text.
 - **Image Edit Studio (Categorized Grid):** Separate quick-launch cards in Tools for **Target KB Pictures**, **Dimension Resizer**, **Format Converter** (`JPG`, `JPEG`, `PNG`, `WEBP`, `BMP`, `ICO`), and **Pixel Compressor**, plus full photo editing (`-90°/+90°` rotation, flip, crops, Brightness/Contrast/Saturation sliders, filters, watermarks).
-- **Native Viewers:** Built-in PDF viewer & ink annotator, Word (`.docx`, `.doc`), PowerPoint (`.pptx`, `.ppt` with speaker notes & filmstrip), Excel/CSV spreadsheets, EPUB, syntax-highlighted code/text, fonts (`.ttf`, `.otf`), and archive browser (`.zip`, `.tar`, `.7z`).
+- **Native Viewers:** Built-in PDF viewer & ink annotator, Word (`.docx`, `.doc` with tracked-change handling), PowerPoint (`.pptx`, `.ppt` with speaker notes & filmstrip), Excel/CSV spreadsheets (live formula evaluation & multi-sheet switching), EPUB, syntax-highlighted code/text, fonts (`.ttf`, `.otf`), and archive browser (`.zip`, `.tar`, `.7z`).
 
 ### Private Vault & Security
-- **AES-256-GCM Encrypted Vault:** Protect sensitive files with custom **Password, PIN, Pattern, Fingerprint, or Face Lock**.
+- **Google Tink `StreamingAead` (`AES256_GCM_HKDF_1MB`) Vault:** Stream-encrypts arbitrarily large Vault files and AEAD-encrypted metadata with Android Keystore key wrapping, zero-disk in-memory image/text previews, and PBKDF2-HMAC-SHA256 (`100,000` iterations) lock verification (see [SECURITY.md](SECURITY.md)).
 - **Auto-Lock Protection:** Automatically locks when you navigate out of the Vault, with lock type editable anytime from Vault or Tools.
 - **Managed Recycle Bin:** Safely delete files to the local Bin with 1-tap restore/recovery or permanent shredding.
 
@@ -71,7 +71,7 @@
 
 ## Installation
 
-1. Download the latest signed APK: [**aerofiles.v2.8.apk (Full)**](https://github.com/abhinaykuma/aerofiles/releases/download/v2.8/aerofiles.v2.8.apk) or [**foss-aerofiles.v2.8.apk (Zero-GMS FOSS)**](https://github.com/abhinaykuma/aerofiles/releases/download/v2.8/foss-aerofiles.v2.8.apk) *(or browse all [**Releases**](https://github.com/abhinaykuma/aerofiles/releases))*.
+1. Download the latest signed APK: [**aerofiles.v2.9.apk (Full)**](https://github.com/abhinaykuma/aerofiles/releases/download/v2.9/aerofiles.v2.9.apk) or [**foss-aerofiles.v2.9.apk (Zero-GMS FOSS)**](https://github.com/abhinaykuma/aerofiles/releases/download/v2.9/foss-aerofiles.v2.9.apk) *(or browse all [**Releases**](https://github.com/abhinaykuma/aerofiles/releases))*.
 2. Install the APK on your Android device (Android 8.0+ / optimized for Android 10–17).
 3. **In-App Updates & Obtainium:** AeroFiles automatically checks GitHub Releases for newer versions and lets you update directly inside the app—or track releases via [**Obtainium**](https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/abhinaykuma/aerofiles).
 
@@ -83,7 +83,7 @@
 - **Architecture:** MVVM, `StateFlow`, Kotlin Coroutines, Preferences DataStore, WorkManager
 - **Media:** AndroidX Media3 (`ExoPlayer` & `MediaSessionService`)
 - **Documents & OCR:** PDFBox Android, Apache POI, ML Kit Document Scanner & Text Recognition (`play-services-mlkit-text-recognition`), Android `PdfRenderer`
-- **Networking & System:** NanoHTTPD (Wi-Fi PC Transfer), SMBJ, Apache Commons Net (FTP), Sardine (WebDAV), AndroidX Security Crypto (`AES256-GCM`) & Biometric
+- **Networking & Security:** NanoHTTPD (Wi-Fi PC Transfer), SMBJ, Apache Commons Net (FTP), Sardine (WebDAV), Google Tink (`tink-android` AEAD & `StreamingAead`) anchored to Android Keystore, DataStore, & Biometric (`SECURITY.md`)
 
 ---
 

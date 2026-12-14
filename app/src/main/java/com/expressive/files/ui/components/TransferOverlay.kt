@@ -180,7 +180,7 @@ fun TransferProgressAndConflictOverlay(
                         .heightIn(max = 380.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    items(queueTasks, key = { it.id }) { task ->
+                    items(queueTasks, key = { it.id }, contentType = { "transfer_task" }) { task ->
                         Surface(
                             shape = RoundedCornerShape(18.dp),
                             color = MaterialTheme.colorScheme.surfaceContainer,

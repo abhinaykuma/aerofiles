@@ -1,5 +1,6 @@
 package com.expressive.files.service
 
+import android.annotation.SuppressLint
 import android.app.ActivityManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -15,10 +16,12 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.expressive.files.MainActivity
+import com.expressive.files.data.StoragePermissionHelper
 import com.expressive.files.data.TransferConflictAction
 import com.expressive.files.data.TransferConflictPrompt
 import com.expressive.files.data.TransferTaskState
 import com.expressive.files.data.formatFileSize
+import com.expressive.files.domain.fileops.AtomicFileOperations
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -134,6 +137,7 @@ class FileTransferService : Service() {
         for (srcPath in job.sourcePaths) {
             val src = File(srcPath)
             if (!src.exists()) continue
+            if (src.isDirectory && AtomicFileOperations.isSameOrDescendant(src, destRoot)) continue
             collectCopyPairs(src, File(destRoot, src.name), filePairs)
         }
 
@@ -147,7 +151,7 @@ class FileTransferService : Service() {
             val (srcFile, initialTarget) = filePairs[index]
             var targetFile = initialTarget
 
-            if (targetFile.absolutePath == srcFile.absolutePath) {
+            if (AtomicFileOperations.canonicalPathSafe(targetFile) == AtomicFileOperations.canonicalPathSafe(srcFile)) {
                 completed++
                 continue
             }
@@ -177,64 +181,64 @@ class FileTransferService : Service() {
 
             targetFile.parentFile?.mkdirs()
 
-            // Fast rename path for Move on same volume when target didn't exist
-            if (job.isMove && !targetFile.exists() && srcFile.renameTo(targetFile)) {
-                totalCopied += targetFile.length()
-                completed++
-                scannedPaths += targetFile.absolutePath
-                scannedPaths += srcFile.absolutePath
-                publishState(srcFile.name, totalCopied, totalBytes, 0L, filePairs.size - completed, completed, job.isMove)
-                continue
-            }
-
-            // Streaming 8192-byte copy loop with Pause/Resume gate
-            val buffer = ByteArray(8192)
             var lastTickTime = System.currentTimeMillis()
             var bytesInWindow = 0L
             var currentSpeed = 0L
-
-            FileInputStream(srcFile).use { input ->
-                FileOutputStream(targetFile).use { output ->
-                    while (true) {
-                        if (cancelRequested) break
-                        if (isPausedFlag) {
-                            publishState(srcFile.name, totalCopied, totalBytes, 0L, filePairs.size - completed, completed, job.isMove)
-                            pauseGate?.await()
-                            if (cancelRequested) break
-                        }
-                        val read = input.read(buffer)
-                        if (read <= 0) break
-                        output.write(buffer, 0, read)
-                        totalCopied += read
-                        bytesInWindow += read
-
-                        val now = System.currentTimeMillis()
-                        val elapsed = now - lastTickTime
-                        if (elapsed >= 300L) {
-                            currentSpeed = (bytesInWindow * 1000L) / elapsed.coerceAtLeast(1L)
-                            bytesInWindow = 0L
-                            lastTickTime = now
-                            publishState(
-                                fileName = srcFile.name,
-                                copied = totalCopied,
-                                total = totalBytes,
-                                speed = currentSpeed,
-                                remaining = filePairs.size - completed,
-                                completed = completed,
-                                isMove = job.isMove
-                            )
-                        }
-                    }
+            val onDelta: (Long) -> Unit = { delta ->
+                totalCopied += delta
+                bytesInWindow += delta
+                val now = System.currentTimeMillis()
+                val elapsed = now - lastTickTime
+                if (elapsed >= 300L) {
+                    currentSpeed = (bytesInWindow * 1000L) / elapsed.coerceAtLeast(1L)
+                    bytesInWindow = 0L
+                    lastTickTime = now
+                    publishState(
+                        fileName = srcFile.name,
+                        copied = totalCopied,
+                        total = totalBytes,
+                        speed = currentSpeed,
+                        remaining = filePairs.size - completed,
+                        completed = completed,
+                        isMove = job.isMove
+                    )
                 }
             }
 
-            if (cancelRequested) {
-                runCatching { targetFile.delete() }
-                break
+            // Crash-safe write-verify-swap transfer via AtomicFileOperations (with cooperative Pause/Cancel)
+            val pausedCheck: () -> Boolean = {
+                if (isPausedFlag && !cancelRequested) {
+                    publishState(srcFile.name, totalCopied, totalBytes, 0L, filePairs.size - completed, completed, job.isMove)
+                    true
+                } else {
+                    false
+                }
+            }
+            val ok = if (job.isMove) {
+                AtomicFileOperations.atomicMove(
+                    source = srcFile,
+                    destination = targetFile,
+                    shouldPause = pausedCheck,
+                    shouldCancel = { cancelRequested },
+                    onChunkCopied = onDelta
+                )
+            } else {
+                AtomicFileOperations.atomicCopy(
+                    source = srcFile,
+                    destination = targetFile,
+                    shouldPause = pausedCheck,
+                    shouldCancel = { cancelRequested },
+                    onChunkCopied = onDelta
+                )
+                true
+            }
+
+            if (cancelRequested || !ok) {
+                if (cancelRequested) break
+                continue
             }
 
             if (job.isMove) {
-                runCatching { srcFile.delete() }
                 scannedPaths += srcFile.absolutePath
             }
             scannedPaths += targetFile.absolutePath
@@ -306,18 +310,8 @@ class FileTransferService : Service() {
         }
     }
 
-    private fun uniqueTarget(parent: File, baseName: String): File {
-        var candidate = File(parent, baseName)
-        if (!candidate.exists()) return candidate
-        val stem = baseName.substringBeforeLast('.', baseName)
-        val ext = if (baseName.contains('.')) ".${baseName.substringAfterLast('.')}" else ""
-        var i = 1
-        while (candidate.exists()) {
-            candidate = File(parent, "$stem ($i)$ext")
-            i++
-        }
-        return candidate
-    }
+    private fun uniqueTarget(parent: File, baseName: String): File =
+        AtomicFileOperations.uniqueChild(parent, baseName)
 
     private fun publishState(
         fileName: String,
@@ -363,7 +357,9 @@ class FileTransferService : Service() {
         }
     }
 
+    @SuppressLint("MissingPermission", "NotificationPermission")
     private fun updateNotification(fileName: String, percent: Int, paused: Boolean) {
+        if (!StoragePermissionHelper.hasNotificationPermission(this)) return
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         runCatching { nm.notify(NOTIFICATION_ID, buildNotification(fileName, percent, paused)) }
     }
@@ -399,11 +395,9 @@ class FileTransferService : Service() {
     }
 
     private fun ensureNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-            val channel = NotificationChannel(CHANNEL_ID, "File Transfers", NotificationManager.IMPORTANCE_LOW)
-            nm.createNotificationChannel(channel)
-        }
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val channel = NotificationChannel(CHANNEL_ID, "File Transfers", NotificationManager.IMPORTANCE_LOW)
+        nm.createNotificationChannel(channel)
     }
 
     override fun onDestroy() {

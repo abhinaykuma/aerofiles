@@ -65,6 +65,7 @@ import com.expressive.files.data.ClipboardMode
 import com.expressive.files.data.DocsCompressorMode
 import com.expressive.files.data.FileCategory
 import com.expressive.files.data.FileOpener
+import com.expressive.files.data.StoragePermissionHelper
 import com.expressive.files.data.StorageVolumeKind
 import com.expressive.files.ui.components.AudioMiniPlayerBar
 import com.expressive.files.ui.components.AudioNowPlayingScreen
@@ -99,6 +100,7 @@ fun FyloExpressiveApp(
     openUpdateFromNotification: Boolean = false,
     onConsumedUpdateNotification: () -> Unit = {},
     externalOpenUri: Uri? = null,
+    externalOpenToken: Long = 0L,
     onConsumedExternalUri: () -> Unit = {}
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -190,10 +192,10 @@ fun FyloExpressiveApp(
             runCatching { settingsLauncher.launch(appIntent) }
                 .onFailure { settingsLauncher.launch(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) }
         } else {
-            val perms = buildList {
-                add(Manifest.permission.READ_EXTERNAL_STORAGE)
-                if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.Q) add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-            }.toTypedArray()
+            val perms = arrayOf(
+                Manifest.permission.READ_EXTERNAL_STORAGE,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE
+            )
             mediaPermissionLauncher.launch(perms)
         }
     }
@@ -263,7 +265,7 @@ fun FyloExpressiveApp(
         }
     }
 
-    LaunchedEffect(externalOpenUri) {
+    LaunchedEffect(externalOpenUri, externalOpenToken) {
         if (externalOpenUri != null) {
             viewModel.openExternalContentUri(externalOpenUri)
             onConsumedExternalUri()
@@ -278,7 +280,7 @@ fun FyloExpressiveApp(
                     add(Manifest.permission.READ_MEDIA_VIDEO)
                     add(Manifest.permission.READ_MEDIA_AUDIO)
                 }
-                if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                if (!StoragePermissionHelper.hasNotificationPermission(context)) {
                     add(Manifest.permission.POST_NOTIFICATIONS)
                 }
             }

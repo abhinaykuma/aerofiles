@@ -1,12 +1,9 @@
 package com.expressive.files.data
 
 import android.os.Environment
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 /**
  * Smart WhatsApp & Telegram Clutter Cleaner scanning real scoped directories on Dispatchers.IO.
@@ -70,7 +67,6 @@ class MessagingCleanerRepository {
             )
         )
 
-        val formatter = SimpleDateFormat("dd MMM", Locale.getDefault())
         val groups = mutableListOf<MessagingClutterGroup>()
 
         for ((id, appAndTitle, candidateDirs) in targets) {
@@ -96,7 +92,7 @@ class MessagingCleanerRepository {
                             path = f.absolutePath,
                             sizeBytes = f.length(),
                             sizeLabel = formatFileSize(f.length()),
-                            modifiedLabel = formatter.format(Date(f.lastModified()))
+                            modifiedLabel = DateFormatUtils.formatDayMonth(f.lastModified())
                         )
                     }
                 groups += MessagingClutterGroup(

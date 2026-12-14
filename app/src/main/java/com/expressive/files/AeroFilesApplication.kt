@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
+import com.expressive.files.data.VaultCryptoDelegate
 import com.expressive.files.ui.components.ThumbnailLoader
 import java.io.File
 import java.io.PrintWriter
@@ -21,6 +22,8 @@ class AeroFilesApplication : Application(), SingletonImageLoader.Factory {
     override fun onCreate() {
         super.onCreate()
         installCrashRecorder()
+        // Clear any leftover decrypted Vault preview files from abnormal exit or process kill.
+        runCatching { VaultCryptoDelegate.wipePreviewCache(this) }
     }
 
     private fun installCrashRecorder() {

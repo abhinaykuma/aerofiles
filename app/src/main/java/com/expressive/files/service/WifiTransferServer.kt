@@ -64,7 +64,7 @@ class WifiTransferServer(
     }
 
     private fun handleBrowse(session: IHTTPSession): Response {
-        val rel = session.parms["path"] ?: ""
+        val rel = session.parameters["path"]?.firstOrNull() ?: ""
         val dir = safeResolve(rel)
         if (!dir.exists() || !dir.isDirectory) {
             return newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "Directory not found")
@@ -126,7 +126,7 @@ class WifiTransferServer(
     }
 
     private fun handleDownload(session: IHTTPSession): Response {
-        val rel = session.parms["path"] ?: ""
+        val rel = session.parameters["path"]?.firstOrNull() ?: ""
         val file = safeResolve(rel)
         if (!file.exists() || !file.isFile) {
             return newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "File not found")
@@ -143,7 +143,7 @@ class WifiTransferServer(
     }
 
     private fun handleUpload(session: IHTTPSession): Response {
-        val rel = session.parms["path"] ?: ""
+        val rel = session.parameters["path"]?.firstOrNull() ?: ""
         val targetDir = safeResolve(rel)
         if (!targetDir.exists() || !targetDir.isDirectory) {
             return newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "Target directory not found")
@@ -152,7 +152,7 @@ class WifiTransferServer(
         return try {
             session.parseBody(files)
             val tmpPath = files["file"]
-            val rawName = session.parms["file"] ?: "uploaded_file"
+            val rawName = session.parameters["file"]?.firstOrNull() ?: "uploaded_file"
             val safeName = File(rawName).name.takeIf { it.isNotBlank() && it != "." && it != ".." } ?: "uploaded_file"
             if (tmpPath != null) {
                 val dest = File(targetDir, safeName)

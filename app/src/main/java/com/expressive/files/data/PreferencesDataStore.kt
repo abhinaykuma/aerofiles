@@ -8,14 +8,15 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.expressive.files.data.security.LegacyVaultAuthBridge
+import com.expressive.files.data.security.VaultSecretsState
+import com.expressive.files.data.security.VaultSecretsStore
 import com.expressive.files.ui.theme.ThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
-import java.security.MessageDigest
-import java.security.SecureRandom
 
 private val Context.aeroDataStore by preferencesDataStore(name = "aerofiles_datastore")
 
@@ -128,18 +129,38 @@ class PreferencesDataStore(private val context: Context) {
         else (parsed + HomeSection.entries.filter { it !in parsed }).distinct()
     }
 
-    val vaultSecurityFlow: Flow<VaultSecuritySettings> = context.aeroDataStore.data.map { prefs ->
-        val type = prefs[Keys.VAULT_LOCK_TYPE]?.let {
-            runCatching { VaultAuthType.valueOf(it) }.getOrNull()
-        } ?: VaultAuthType.NONE
-        VaultSecuritySettings(
-            lockType = type,
-            credentialHash = prefs[Keys.VAULT_CREDENTIAL_HASH].orEmpty(),
-            salt = prefs[Keys.VAULT_CREDENTIAL_SALT].orEmpty(),
-            useFingerprint = prefs[Keys.VAULT_USE_FINGERPRINT] ?: false,
-            useFaceLock = prefs[Keys.VAULT_USE_FACELOCK] ?: false
+    private val vaultSecretsStore by lazy {
+        VaultSecretsStore.create(
+            context = context,
+            legacyBridge = object : LegacyVaultAuthBridge {
+                override suspend fun readLegacy(): VaultSecretsState? {
+                    val prefs = context.aeroDataStore.data.first()
+                    val hash = prefs[Keys.VAULT_CREDENTIAL_HASH].orEmpty()
+                    val lockName = prefs[Keys.VAULT_LOCK_TYPE] ?: VaultAuthType.NONE.name
+                    if (hash.isEmpty() && lockName == VaultAuthType.NONE.name) return null
+                    return VaultSecretsState(
+                        lockTypeName = lockName,
+                        credentialHash = hash,
+                        salt = prefs[Keys.VAULT_CREDENTIAL_SALT].orEmpty(),
+                        useFingerprint = prefs[Keys.VAULT_USE_FINGERPRINT] ?: false,
+                        useFaceLock = prefs[Keys.VAULT_USE_FACELOCK] ?: false
+                    )
+                }
+
+                override suspend fun clearLegacy() {
+                    context.aeroDataStore.edit { prefs ->
+                        prefs.remove(Keys.VAULT_LOCK_TYPE)
+                        prefs.remove(Keys.VAULT_CREDENTIAL_HASH)
+                        prefs.remove(Keys.VAULT_CREDENTIAL_SALT)
+                        prefs.remove(Keys.VAULT_USE_FINGERPRINT)
+                        prefs.remove(Keys.VAULT_USE_FACELOCK)
+                    }
+                }
+            }
         )
     }
+
+    val vaultSecurityFlow: Flow<VaultSecuritySettings> get() = vaultSecretsStore.vaultSecurityFlow
 
     suspend fun saveVaultSecurity(
         lockType: VaultAuthType,
@@ -147,27 +168,11 @@ class PreferencesDataStore(private val context: Context) {
         useFingerprint: Boolean,
         useFaceLock: Boolean
     ) {
-        context.aeroDataStore.edit { prefs ->
-            prefs[Keys.VAULT_LOCK_TYPE] = lockType.name
-            if (rawSecret != null) {
-                val saltBytes = ByteArray(16).also { SecureRandom().nextBytes(it) }
-                val saltHex = saltBytes.joinToString("") { "%02x".format(it) }
-                prefs[Keys.VAULT_CREDENTIAL_SALT] = saltHex
-                prefs[Keys.VAULT_CREDENTIAL_HASH] = sha256Hex("$saltHex:$rawSecret")
-            }
-            prefs[Keys.VAULT_USE_FINGERPRINT] = useFingerprint
-            prefs[Keys.VAULT_USE_FACELOCK] = useFaceLock
-        }
+        vaultSecretsStore.saveVaultSecurity(lockType, rawSecret, useFingerprint, useFaceLock)
     }
 
     fun verifyVaultSecret(settings: VaultSecuritySettings, candidate: String): Boolean {
-        if (!settings.isConfigured) return false
-        return sha256Hex("${settings.salt}:$candidate") == settings.credentialHash
-    }
-
-    private fun sha256Hex(input: String): String {
-        val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
-        return digest.joinToString("") { "%02x".format(it) }
+        return vaultSecretsStore.verifyVaultSecret(settings, candidate)
     }
 
     private fun decodeRulesSafely(raw: String): List<JanitorRule> {

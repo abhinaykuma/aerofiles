@@ -1,5 +1,6 @@
 package com.expressive.files.service
 
+import android.annotation.SuppressLint
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
@@ -20,20 +21,19 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.expressive.files.data.AutomationActionRecord
+import com.expressive.files.data.DateFormatUtils
 import com.expressive.files.data.JanitorActionType
 import com.expressive.files.data.JanitorLogEntry
 import com.expressive.files.data.JanitorRule
 import com.expressive.files.data.JanitorTriggerType
 import com.expressive.files.data.PreferencesDataStore
 import com.expressive.files.data.RealFileRepository
+import com.expressive.files.data.StoragePermissionHelper
 import com.expressive.files.domain.fileops.AtomicFileOperations
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.zip.ZipFile
 
@@ -50,12 +50,7 @@ class DownloadJanitorWorker(
         val dataStore = PreferencesDataStore(applicationContext)
         val repo = RealFileRepository(applicationContext, dataStore)
 
-        val hasAccess = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            Environment.isExternalStorageManager()
-        } else {
-            repo.hasAllFilesAccess()
-        }
-        if (!hasAccess) return@withContext Result.retry()
+        if (!StoragePermissionHelper.hasAllFilesAccess(applicationContext)) return@withContext Result.retry()
 
         val singleRuleId = inputData.getString(KEY_SINGLE_RULE_ID)
         val filterTrigger = inputData.getString(KEY_TRIGGER_FILTER)?.let {
@@ -72,7 +67,6 @@ class DownloadJanitorWorker(
 
         val now = System.currentTimeMillis()
         var lastLogTimestamp = 0L
-        val timeFmt = SimpleDateFormat("dd MMM, HH:mm", Locale.getDefault())
         var totalAffected = 0
         val updatedRules = allRules.toMutableList()
         val scanTargets = mutableListOf<String>()
@@ -116,7 +110,7 @@ class DownloadJanitorWorker(
                     if (group.size < 2) continue
                     val seenHashes = HashSet<String>(group.size)
                     for (f in group) {
-                        val hash = quickFileSha256(f) ?: continue
+                        val hash = repo.sha256Of(f).takeIf { it.isNotEmpty() } ?: continue
                         if (!seenHashes.add(hash)) duplicates += f
                     }
                 }
@@ -256,7 +250,7 @@ class DownloadJanitorWorker(
                 dataStore.appendJanitorLog(
                     JanitorLogEntry(
                         timestampMillis = logTimestamp,
-                        timestampLabel = timeFmt.format(Date(logTimestamp)),
+                        timestampLabel = DateFormatUtils.formatDayTime(logTimestamp),
                         ruleName = rule.name,
                         movedCount = records.size,
                         summary = "${rule.actionType.label}: ${records.size} file(s)",
@@ -280,27 +274,14 @@ class DownloadJanitorWorker(
         Result.success()
     }
 
-    private fun quickFileSha256(file: File): String? = runCatching {
-        val digest = java.security.MessageDigest.getInstance("SHA-256")
-        val buf = ByteArray(16 * 1024)
-        file.inputStream().use { ins ->
-            while (true) {
-                val n = ins.read(buf)
-                if (n <= 0) break
-                digest.update(buf, 0, n)
-            }
-        }
-        digest.digest().joinToString("") { "%02x".format(it) }
-    }.getOrNull()
-
+    @SuppressLint("MissingPermission", "NotificationPermission")
     private fun postSummaryNotification(totalMoved: Int) {
+        if (!StoragePermissionHelper.hasNotificationPermission(applicationContext)) return
         val nm = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         val channelId = "aerofiles_janitor"
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            nm.createNotificationChannel(
-                NotificationChannel(channelId, "Automation Rules", NotificationManager.IMPORTANCE_LOW)
-            )
-        }
+        nm.createNotificationChannel(
+            NotificationChannel(channelId, "Automation Rules", NotificationManager.IMPORTANCE_LOW)
+        )
         val notif = NotificationCompat.Builder(applicationContext, channelId)
             .setSmallIcon(android.R.drawable.ic_menu_sort_by_size)
             .setContentTitle("Automation finished")

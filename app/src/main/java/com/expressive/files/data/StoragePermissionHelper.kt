@@ -1,0 +1,50 @@
+package com.expressive.files.data
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Environment
+import androidx.core.content.ContextCompat
+
+/**
+ * Single source of truth for scoped storage, all-files access, media permissions,
+ * and notification permission checks across UI, ViewModel, Repository, and Workers.
+ */
+object StoragePermissionHelper {
+
+    fun hasAllFilesAccess(context: Context): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Environment.isExternalStorageManager()
+        } else {
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.READ_EXTERNAL_STORAGE
+            ) == PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    fun hasMediaAccess(context: Context): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            hasPermission(context, Manifest.permission.READ_MEDIA_IMAGES) ||
+                hasPermission(context, Manifest.permission.READ_MEDIA_VIDEO) ||
+                hasPermission(context, Manifest.permission.READ_MEDIA_AUDIO)
+        } else {
+            hasPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+    }
+
+    fun hasAnyReadableAccess(context: Context): Boolean =
+        hasAllFilesAccess(context) || hasMediaAccess(context)
+
+    fun hasNotificationPermission(context: Context): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            hasPermission(context, Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            true
+        }
+    }
+
+    private fun hasPermission(context: Context, permission: String): Boolean =
+        ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+}

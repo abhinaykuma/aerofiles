@@ -2,7 +2,7 @@ package com.expressive.files.ui.components
 
 import android.content.ComponentName
 import android.net.Uri
-import androidx.annotation.OptIn
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -46,15 +46,11 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
-import androidx.media3.common.util.UnstableApi
-import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
-import androidx.media3.ui.PlayerView
 import com.expressive.files.data.FileItem
 import com.expressive.files.data.FileOpener
 import com.expressive.files.service.PlaybackService
@@ -66,52 +62,6 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 import kotlin.math.sin
-
-/**
- * Media3 (ExoPlayer) Video Player supporting MP4, MKV, WEBM, MOV, 3GP.
- */
-@OptIn(UnstableApi::class)
-@Composable
-fun Media3VideoPlayer(file: FileItem) {
-    val context = LocalContext.current
-    val corner = LocalExpressiveCornerRadius.current
-
-    val exoPlayer = remember(file.path, file.contentUri) {
-        ExoPlayer.Builder(context).build()
-    }
-
-    LaunchedEffect(exoPlayer, file.path, file.contentUri) {
-        val uri = withContext(Dispatchers.IO) {
-            FileOpener.resolveContentUri(context, file)
-                ?: if (file.path.startsWith("content://")) Uri.parse(file.path) else Uri.fromFile(File(file.path))
-        }
-        exoPlayer.setMediaItem(MediaItem.fromUri(uri))
-        exoPlayer.prepare()
-        exoPlayer.playWhenReady = true
-    }
-
-    DisposableEffect(exoPlayer) {
-        onDispose { exoPlayer.release() }
-    }
-
-    Surface(
-        shape = RoundedCornerShape(corner),
-        color = MaterialTheme.colorScheme.surfaceContainerLowest,
-        modifier = Modifier.fillMaxSize()
-    ) {
-        AndroidView(
-            factory = { ctx ->
-                PlayerView(ctx).apply {
-                    player = exoPlayer
-                    useController = true
-                }
-            },
-            modifier = Modifier
-                .fillMaxSize()
-                .clip(RoundedCornerShape(corner))
-        )
-    }
-}
 
 /**
  * PixelPlayer-inspired Media3 Audio Player connected to PlaybackService (MediaSessionService)
@@ -147,7 +97,7 @@ fun Media3AudioPlayer(file: FileItem) {
                 durationMs = mc.duration.coerceAtLeast(1L)
                 positionMs = mc.currentPosition.coerceAtLeast(0L)
             }
-        }, context.mainExecutor)
+        }, ContextCompat.getMainExecutor(context))
 
         onDispose {
             controller = null

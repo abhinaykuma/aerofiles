@@ -13,13 +13,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -29,11 +27,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.CallMerge
+import androidx.compose.material.icons.automirrored.rounded.CallSplit
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
-import androidx.compose.material.icons.rounded.CallMerge
-import androidx.compose.material.icons.rounded.CallSplit
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
@@ -43,14 +41,11 @@ import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -82,58 +77,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun PdfUtilityModalHost(
-    onDismiss: () -> Unit,
-    content: @Composable ColumnScope.() -> Unit
-) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        shape = RoundedCornerShape(
-            topStart = ExpressiveRadius.Sheet,
-            topEnd = ExpressiveRadius.Sheet
-        ),
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        tonalElevation = 0.dp,
-        dragHandle = {
-            Box(
-                modifier = Modifier
-                    .padding(vertical = 12.dp)
-                    .width(42.dp)
-                    .height(5.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.outlineVariant)
-            )
-        }
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 24.dp)
-                .bouncyContentSize(),
-            content = content
-        )
-    }
-}
-
-/**
- * Standalone Material 3 Expressive modal bottom sheet for converting multiple ordered images into a PDF.
- */
-@Composable
-fun ImagesToPdfSheet(
-    onDismiss: () -> Unit,
-    onCreated: (File) -> Unit
-) {
-    PdfUtilityModalHost(onDismiss = onDismiss) {
-        ImagesToPdfSheetContent(onDismiss = onDismiss, onCreated = onCreated)
-    }
-}
 
 /**
  * Sheet body for converting multiple ordered images into a PDF via [PdfToolsProcessor.imagesToPdf].
@@ -363,19 +306,6 @@ private enum class HtmlInputMode(val label: String) {
 }
 
 /**
- * Standalone Material 3 Expressive modal bottom sheet for converting an `.html`/`.htm` file or HTML snippet into PDF.
- */
-@Composable
-fun HtmlToPdfSheet(
-    onDismiss: () -> Unit,
-    onCreated: (File) -> Unit
-) {
-    PdfUtilityModalHost(onDismiss = onDismiss) {
-        HtmlToPdfSheetContent(onDismiss = onDismiss, onCreated = onCreated)
-    }
-}
-
-/**
  * Sheet body for converting `.html`/`.htm` or raw HTML into PDF via [PdfToolsProcessor.htmlToPdf].
  */
 @Composable
@@ -582,19 +512,6 @@ private enum class SplitModeOption(val label: String) {
     EVERY_N("Every N pages"),
     RANGE("Page range"),
     ALL_SINGLE("All single pages")
-}
-
-/**
- * Standalone Material 3 Expressive modal bottom sheet for splitting a PDF into chunks, a page range, or single pages.
- */
-@Composable
-fun SplitPdfSheet(
-    onDismiss: () -> Unit,
-    onCompleted: (List<File>) -> Unit
-) {
-    PdfUtilityModalHost(onDismiss = onDismiss) {
-        SplitPdfSheetContent(onDismiss = onDismiss, onCompleted = onCompleted)
-    }
 }
 
 /**
@@ -847,7 +764,7 @@ fun SplitPdfSheetContent(
                     }
                 },
                 enabled = selectedPdfUri != null && (pageCount ?: 0) > 0 && !isCounting && !isProcessing,
-                leadingIcon = Icons.Rounded.CallSplit,
+                leadingIcon = Icons.AutoMirrored.Rounded.CallSplit,
                 text = if (isProcessing) "Splitting…" else "Split PDF",
                 modifier = Modifier.weight(1.4f)
             )
@@ -863,19 +780,6 @@ fun SplitPdfSheetContent(
                 onDone = { onCompleted(splitFiles) }
             )
         }
-    }
-}
-
-/**
- * Standalone Material 3 Expressive modal bottom sheet for merging 2+ ordered PDFs into one PDF.
- */
-@Composable
-fun MergePdfSheet(
-    onDismiss: () -> Unit,
-    onCreated: (File) -> Unit
-) {
-    PdfUtilityModalHost(onDismiss = onDismiss) {
-        MergePdfSheetContent(onDismiss = onDismiss, onCreated = onCreated)
     }
 }
 
@@ -1048,7 +952,7 @@ fun MergePdfSheetContent(
                     }
                 },
                 enabled = selectedPdfs.size >= 2 && !isProcessing,
-                leadingIcon = Icons.Rounded.CallMerge,
+                leadingIcon = Icons.AutoMirrored.Rounded.CallMerge,
                 text = if (isProcessing) "Merging…" else "Merge (${selectedPdfs.size} PDFs)",
                 modifier = Modifier.weight(1.4f)
             )

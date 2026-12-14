@@ -1,9 +1,7 @@
 package com.expressive.files.data
 
 import android.content.Context
-import android.content.SharedPreferences
-import androidx.security.crypto.EncryptedSharedPreferences
-import androidx.security.crypto.MasterKey
+import com.expressive.files.data.security.NetworkSecretsStore
 import com.hierynomus.msdtyp.AccessMask
 import com.hierynomus.mssmb2.SMB2CreateDisposition
 import com.hierynomus.mssmb2.SMB2ShareAccess
@@ -13,151 +11,36 @@ import com.hierynomus.smbj.share.DiskShare
 import com.thegrizzlylabs.sardineandroid.impl.OkHttpSardine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
 import org.apache.commons.net.ftp.FTP
 import org.apache.commons.net.ftp.FTPClient
 import java.io.File
 import java.io.FileOutputStream
-import java.io.IOException
-import java.security.GeneralSecurityException
-import java.security.KeyStore
 import java.util.EnumSet
 
 /**
  * SMB (smbj), FTP (commons-net), and WebDAV (sardine-android) client repository.
- * All credentials are stored strictly inside EncryptedSharedPreferences (allowBackup="false").
+ * Server configs and passwords are stored inside a Tink AEAD-encrypted DataStore
+ * (`network_secrets_v2.tink`) anchored to Android Keystore, with lazy migration from
+ * legacy `EncryptedSharedPreferences`.
  */
 class NetworkRepository(private val context: Context) {
 
-    private companion object {
-        const val NETWORK_KEY_ALIAS = "aerofiles_network_master_key"
-        const val NETWORK_PREFS_NAME = "aerofiles_network_secrets"
+    private val secretsStore by lazy { NetworkSecretsStore.create(context) }
+
+    suspend fun loadSavedConnections(): List<NetworkConnectionConfig> = withContext(Dispatchers.IO) {
+        secretsStore.loadConnections()
     }
 
-    private val json = Json { ignoreUnknownKeys = true }
-    private val prefsLock = Any()
-
-    @Volatile
-    private var cachedSecurePrefs: SharedPreferences? = null
-
-    private fun buildEncryptedPrefs(): SharedPreferences {
-        val masterKey = MasterKey.Builder(context, NETWORK_KEY_ALIAS)
-            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-            .build()
-        return EncryptedSharedPreferences.create(
-            context,
-            NETWORK_PREFS_NAME,
-            masterKey,
-            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-        )
+    suspend fun saveConnection(config: NetworkConnectionConfig, password: String) = withContext(Dispatchers.IO) {
+        secretsStore.saveConnection(config, password)
     }
 
-    private fun clearCorruptedKeystoreAndPrefs() {
-        runCatching { context.deleteSharedPreferences(NETWORK_PREFS_NAME) }
-        runCatching {
-            val keyStore = KeyStore.getInstance("AndroidKeyStore")
-            keyStore.load(null)
-            if (keyStore.containsAlias(NETWORK_KEY_ALIAS)) {
-                keyStore.deleteEntry(NETWORK_KEY_ALIAS)
-            }
-        }
+    suspend fun getPassword(connectionId: String): String = withContext(Dispatchers.IO) {
+        secretsStore.getPassword(connectionId)
     }
 
-    private fun getSecurePrefs(): SharedPreferences? {
-        cachedSecurePrefs?.let { return it }
-        return synchronized(prefsLock) {
-            cachedSecurePrefs?.let { return it }
-            val created = try {
-                buildEncryptedPrefs()
-            } catch (e: GeneralSecurityException) {
-                clearCorruptedKeystoreAndPrefs()
-                runCatching { buildEncryptedPrefs() }.getOrNull()
-            } catch (e: IOException) {
-                clearCorruptedKeystoreAndPrefs()
-                runCatching { buildEncryptedPrefs() }.getOrNull()
-            } catch (e: RuntimeException) {
-                // Some OEM Keystore providers wrap crypto failures in ProviderException/RuntimeException
-                clearCorruptedKeystoreAndPrefs()
-                runCatching { buildEncryptedPrefs() }.getOrNull()
-            }
-            cachedSecurePrefs = created
-            created
-        }
-    }
-
-    private fun resetAndRecreatePrefs(): SharedPreferences? = synchronized(prefsLock) {
-        cachedSecurePrefs = null
-        clearCorruptedKeystoreAndPrefs()
-        runCatching { buildEncryptedPrefs() }.getOrNull().also { cachedSecurePrefs = it }
-    }
-
-    fun loadSavedConnections(): List<NetworkConnectionConfig> {
-        val prefs = getSecurePrefs() ?: return emptyList()
-        val raw = try {
-            prefs.getString("saved_connections", null)
-        } catch (_: SecurityException) {
-            resetAndRecreatePrefs()
-            return emptyList()
-        } catch (_: GeneralSecurityException) {
-            resetAndRecreatePrefs()
-            return emptyList()
-        } catch (_: IOException) {
-            resetAndRecreatePrefs()
-            return emptyList()
-        } ?: return emptyList()
-        return runCatching { json.decodeFromString<List<NetworkConnectionConfig>>(raw) }
-            .getOrDefault(emptyList())
-    }
-
-    fun saveConnection(config: NetworkConnectionConfig, password: String) {
-        val prefs = getSecurePrefs() ?: return
-        val current = loadSavedConnections().filterNot { it.id == config.id } + config
-        runCatching {
-            prefs.edit()
-                .putString("saved_connections", json.encodeToString(current))
-                .putString("pwd_${config.id}", password)
-                .apply()
-        }.onFailure { err ->
-            if (err is SecurityException || err is GeneralSecurityException || err is IOException) {
-                resetAndRecreatePrefs()?.edit()
-                    ?.putString("saved_connections", json.encodeToString(listOf(config)))
-                    ?.putString("pwd_${config.id}", password)
-                    ?.apply()
-            }
-        }
-    }
-
-    fun getPassword(connectionId: String): String {
-        val prefs = getSecurePrefs() ?: return ""
-        return try {
-            prefs.getString("pwd_$connectionId", "") ?: ""
-        } catch (_: SecurityException) {
-            resetAndRecreatePrefs()
-            ""
-        } catch (_: GeneralSecurityException) {
-            resetAndRecreatePrefs()
-            ""
-        } catch (_: IOException) {
-            resetAndRecreatePrefs()
-            ""
-        }
-    }
-
-    fun deleteConnection(connectionId: String) {
-        val prefs = getSecurePrefs() ?: return
-        val current = loadSavedConnections().filterNot { it.id == connectionId }
-        runCatching {
-            prefs.edit()
-                .putString("saved_connections", json.encodeToString(current))
-                .remove("pwd_$connectionId")
-                .apply()
-        }.onFailure { err ->
-            if (err is SecurityException || err is GeneralSecurityException || err is IOException) {
-                resetAndRecreatePrefs()
-            }
-        }
+    suspend fun deleteConnection(connectionId: String) = withContext(Dispatchers.IO) {
+        secretsStore.deleteConnection(connectionId)
     }
 
     suspend fun listRemoteDirectory(

@@ -852,7 +852,11 @@ fun PdfViewerAndAnnotator(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 contentPadding = PaddingValues(horizontal = 4.dp)
             ) {
-                itemsIndexed(thumbnails) { idx, thumb ->
+                itemsIndexed(
+                    items = thumbnails,
+                    key = { idx, _ -> "pdf_thumb_$idx" },
+                    contentType = { _, _ -> "pdf_thumb" }
+                ) { idx, thumb ->
                     val selected = idx == currentPageIdx
                     val highlighted = idx in matchingPages
                     Surface(
@@ -1334,19 +1338,16 @@ private suspend fun savePdfAnnotations(
                 PDPageContentStream(doc, page, PDPageContentStream.AppendMode.APPEND, true, true).use { cs ->
                     strokesByPage[pageIdx].orEmpty().forEach { stroke ->
                         if (stroke.points.size > 1) {
-                            val r = (stroke.color.red * 255f).roundToInt().coerceIn(0, 255)
-                            val g = (stroke.color.green * 255f).roundToInt().coerceIn(0, 255)
-                            val b = (stroke.color.blue * 255f).roundToInt().coerceIn(0, 255)
                             if (stroke.isHighlight) {
                                 cs.saveGraphicsState()
                                 val gs = PDExtendedGraphicsState().apply {
                                     strokingAlphaConstant = 0.38f
                                 }
                                 cs.setGraphicsStateParameters(gs)
-                                cs.setStrokingColor(255, 235, 59)
+                                cs.setStrokingColor(1f, 235f / 255f, 59f / 255f)
                                 cs.setLineWidth(14f)
                             } else {
-                                cs.setStrokingColor(r, g, b)
+                                cs.setStrokingColor(stroke.color.red, stroke.color.green, stroke.color.blue)
                                 cs.setLineWidth(2.5f)
                             }
                             val (fx, fy) = toPdfPoint(stroke.points.first().x, stroke.points.first().y, box, rotation)
@@ -1386,15 +1387,15 @@ private suspend fun savePdfAnnotations(
                         page.annotations.add(annot)
 
                         // Also draw visible sticky-note card + text so Android PdfRenderer shows it
-                        cs.setNonStrokingColor(255, 245, 157)
+                        cs.setNonStrokingColor(1f, 245f / 255f, 157f / 255f)
                         cs.addRect(x, yBottom, boxW, boxH)
                         cs.fill()
-                        cs.setStrokingColor(251, 192, 45)
+                        cs.setStrokingColor(251f / 255f, 192f / 255f, 45f / 255f)
                         cs.setLineWidth(1f)
                         cs.addRect(x, yBottom, boxW, boxH)
                         cs.stroke()
 
-                        cs.setNonStrokingColor(33, 33, 33)
+                        cs.setNonStrokingColor(33f / 255f, 33f / 255f, 33f / 255f)
                         wrapped.forEachIndexed { lineIdx, lineText ->
                             runCatching {
                                 cs.beginText()
@@ -1407,9 +1408,6 @@ private suspend fun savePdfAnnotations(
                     }
 
                     textsByPage[pageIdx].orEmpty().forEach { textAnn ->
-                        val r = (textAnn.color.red * 255f).roundToInt().coerceIn(0, 255)
-                        val g = (textAnn.color.green * 255f).roundToInt().coerceIn(0, 255)
-                        val b = (textAnn.color.blue * 255f).roundToInt().coerceIn(0, 255)
                         val lines = textAnn.text.split('\n')
                             .map { sanitizeWinAnsi(it) }
                             .filter { it.isNotEmpty() }
@@ -1419,7 +1417,7 @@ private suspend fun savePdfAnnotations(
                             .coerceIn(box.lowerLeftY + 8f, (box.upperRightY - 8f).coerceAtLeast(box.lowerLeftY + 8f))
                         val lineStep = textAnn.fontSizePt * 1.25f
 
-                        cs.setNonStrokingColor(r, g, b)
+                        cs.setNonStrokingColor(textAnn.color.red, textAnn.color.green, textAnn.color.blue)
                         lines.forEachIndexed { idx, lineText ->
                             val y = (baseY - idx * lineStep).coerceAtLeast(box.lowerLeftY + 4f)
                             runCatching {

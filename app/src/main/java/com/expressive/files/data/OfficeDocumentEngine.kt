@@ -4,16 +4,13 @@ import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.apache.poi.hssf.usermodel.HSSFWorkbook
+import org.apache.poi.ss.usermodel.Cell
 import org.apache.poi.ss.usermodel.DataFormatter
+import org.apache.poi.ss.usermodel.FormulaEvaluator
 import org.apache.poi.ss.usermodel.WorkbookFactory
-import org.apache.poi.xslf.usermodel.XMLSlideShow
-import org.apache.poi.xslf.usermodel.XSLFTextShape
-import org.apache.poi.xssf.usermodel.XSSFWorkbook
-import org.apache.poi.xwpf.usermodel.ParagraphAlignment
 import org.apache.poi.xwpf.usermodel.XWPFDocument
 import java.io.File
 import java.io.FileInputStream
-import java.io.FileOutputStream
 
 @Immutable
 data class WordParagraphBlock(
@@ -27,16 +24,11 @@ data class WordParagraphBlock(
 )
 
 @Immutable
-data class PptSlideData(
-    val slideNumber: Int,
-    val title: String,
-    val bodyLines: List<String>
-)
-
-@Immutable
 data class SpreadsheetData(
     val headers: List<String>,
-    val rows: List<List<String>>
+    val rows: List<List<String>>,
+    val sheetNames: List<String> = emptyList(),
+    val activeSheetIndex: Int = 0
 )
 
 /**
@@ -82,105 +74,19 @@ object OfficeDocumentEngine {
             }
         }
 
-    suspend fun saveWordParagraphs(
+    suspend fun loadSpreadsheet(
         filePath: String,
-        blocks: List<WordParagraphBlock>
-    ): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
-            configureStaxForAndroid()
-            val file = File(filePath)
-            val doc = if (file.exists() && file.name.endsWith(".docx", ignoreCase = true)) {
-                FileInputStream(file).use { XWPFDocument(it) }
-            } else {
-                XWPFDocument()
-            }
-            doc.use { document ->
-                while (document.paragraphs.isNotEmpty()) {
-                    document.removeBodyElement(0)
-                }
-                blocks.forEach { block ->
-                    val p = document.createParagraph()
-                    p.alignment = runCatching { ParagraphAlignment.valueOf(block.alignment) }
-                        .getOrDefault(ParagraphAlignment.LEFT)
-                    val run = p.createRun()
-                    val prefix = if (block.isBullet && !block.text.startsWith("• ")) "• " else ""
-                    run.setText(prefix + block.text)
-                    run.fontSize = if (block.isHeading) block.fontSizeSp.coerceAtLeast(20) else block.fontSizeSp
-                    run.isBold = block.isHeading
-                    run.color = block.colorHex
-                }
-                FileOutputStream(file).use { fos -> document.write(fos) }
-            }
-        }
-    }
-
-    suspend fun loadPptSlides(filePath: String): Result<List<PptSlideData>> =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                configureStaxForAndroid()
-                val file = File(filePath)
-                if (!file.name.endsWith(".pptx", ignoreCase = true)) {
-                    throw IllegalStateException("Inline Slide editor supports .pptx (tap Open With for .ppt)")
-                }
-                FileInputStream(file).use { fis ->
-                    XMLSlideShow(fis).use { ppt ->
-                        ppt.slides.mapIndexed { idx, slide ->
-                            val texts = slide.shapes
-                                .filterIsInstance<XSLFTextShape>()
-                                .mapNotNull { shape -> shape.text?.trim()?.takeIf { it.isNotEmpty() } }
-                            PptSlideData(
-                                slideNumber = idx + 1,
-                                title = texts.firstOrNull() ?: "Slide ${idx + 1}",
-                                bodyLines = if (texts.size > 1) texts.drop(1) else emptyList()
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-    suspend fun updatePptSlideText(
-        filePath: String,
-        slideIndex: Int,
-        newTitle: String,
-        newBodyText: String
-    ): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
-            configureStaxForAndroid()
-            val file = File(filePath)
-            FileInputStream(file).use { fis ->
-                XMLSlideShow(fis).use { ppt ->
-                    val slide = ppt.slides.getOrNull(slideIndex)
-                        ?: throw IllegalStateException("Slide not found")
-                    val textShapes = slide.shapes.filterIsInstance<XSLFTextShape>()
-                    if (textShapes.isNotEmpty()) {
-                        textShapes[0].text = newTitle
-                        if (textShapes.size > 1) {
-                            textShapes[1].text = newBodyText
-                        } else if (newBodyText.isNotBlank()) {
-                            val box = slide.createTextBox()
-                            box.text = newBodyText
-                        }
-                    } else {
-                        val box = slide.createTextBox()
-                        box.text = "$newTitle\n$newBodyText".trim()
-                    }
-                    FileOutputStream(file).use { fos -> ppt.write(fos) }
-                }
-            }
-        }
-    }
-
-    suspend fun loadSpreadsheet(filePath: String): Result<SpreadsheetData> =
+        sheetIndex: Int? = null
+    ): Result<SpreadsheetData> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val file = File(filePath)
                 if (file.name.endsWith(".csv", ignoreCase = true)) {
-                    val lines = file.readLines().take(200)
+                    val lines = file.readLines().take(1500)
                     val parsed = lines.map { line -> parseCsvRow(line) }
                     val headers = parsed.firstOrNull() ?: emptyList()
                     val rows = if (parsed.size > 1) parsed.drop(1) else emptyList()
-                    return@runCatching SpreadsheetData(headers, rows)
+                    return@runCatching SpreadsheetData(headers, rows, listOf("CSV"), 0)
                 }
                 configureStaxForAndroid()
                 val formatter = DataFormatter()
@@ -193,17 +99,25 @@ object OfficeDocumentEngine {
                         WorkbookFactory.create(fis)
                     }
                     workbook.use { wb ->
-                        val sheet = wb.getSheetAt(0)
+                        val sheetCount = wb.numberOfSheets.coerceAtLeast(1)
+                        val sheetNames = (0 until wb.numberOfSheets).map { idx ->
+                            wb.getSheetName(idx).ifBlank { "Sheet ${idx + 1}" }
+                        }
+                        val targetIdx = (sheetIndex ?: wb.activeSheetIndex).coerceIn(0, sheetCount - 1)
+                        val sheet = wb.getSheetAt(targetIdx)
+                        // Evaluate formulas so newly edited cells recalculate totals/marks even when
+                        // the sender's editor didn't rewrite cached <v> XML values.
+                        val evaluator = runCatching { wb.creationHelper.createFormulaEvaluator() }.getOrNull()
                         val allRows = mutableListOf<List<String>>()
-                        val maxRow = sheet.lastRowNum.coerceAtMost(200)
+                        val maxRow = sheet.lastRowNum.coerceAtMost(1500)
                         var maxCols = 0
                         for (r in 0..maxRow) {
                             val row = sheet.getRow(r) ?: continue
-                            val lastCell = row.lastCellNum.toInt().coerceAtMost(24).coerceAtLeast(0)
+                            val lastCell = row.lastCellNum.toInt().coerceAtMost(64).coerceAtLeast(0)
                             maxCols = maxOf(maxCols, lastCell)
                             val values = (0 until lastCell).map { c ->
                                 val cell = row.getCell(c)
-                                if (cell == null) "" else formatter.formatCellValue(cell)
+                                formatCellSafe(cell, formatter, evaluator)
                             }
                             allRows += values
                         }
@@ -212,11 +126,29 @@ object OfficeDocumentEngine {
                         }
                         val headers = normalized.firstOrNull() ?: emptyList()
                         val rows = if (normalized.size > 1) normalized.drop(1) else emptyList()
-                        SpreadsheetData(headers, rows)
+                        SpreadsheetData(
+                            headers = headers,
+                            rows = rows,
+                            sheetNames = sheetNames,
+                            activeSheetIndex = targetIdx
+                        )
                     }
                 }
             }
         }
+
+    private fun formatCellSafe(
+        cell: Cell?,
+        formatter: DataFormatter,
+        evaluator: FormulaEvaluator?
+    ): String {
+        if (cell == null) return ""
+        if (evaluator != null) {
+            val evaluated = runCatching { formatter.formatCellValue(cell, evaluator) }.getOrNull()
+            if (evaluated != null) return evaluated
+        }
+        return runCatching { formatter.formatCellValue(cell) }.getOrDefault("")
+    }
 
     private fun parseCsvRow(line: String): List<String> {
         val result = mutableListOf<String>()

@@ -9,8 +9,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -21,10 +23,8 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Share
+import com.expressive.files.data.DateFormatUtils
 import com.expressive.files.data.formatFileSize
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -48,6 +48,10 @@ import androidx.compose.ui.zIndex
 import com.expressive.files.data.ActiveViewer
 import com.expressive.files.data.FileItem
 import com.expressive.files.data.FileOpener
+import com.expressive.files.data.StorageVolumeKind
+import com.expressive.files.data.security.LegacyCredentialReader
+import com.expressive.files.data.security.TinkKeyManager
+import com.expressive.files.data.security.VaultStreamingEngine
 import com.expressive.files.ui.motion.predictiveBackGesture
 import com.expressive.files.ui.theme.LocalExpressiveCornerRadius
 import kotlinx.coroutines.Dispatchers
@@ -79,8 +83,13 @@ fun UniversalFileViewerDialog(
         is ActiveViewer.ArchiveViewer -> viewer.file
         ActiveViewer.None -> return
     }
-    var file by remember(initialFile.path) { mutableStateOf(initialFile) }
-    var imageVersion by remember(initialFile.path) { mutableStateOf(0) }
+    var file by remember(
+        initialFile.path,
+        initialFile.contentUri,
+        initialFile.modifiedMillis,
+        initialFile.sizeBytes
+    ) { mutableStateOf(initialFile) }
+    var imageVersion by remember(initialFile.path, initialFile.modifiedMillis) { mutableStateOf(0) }
     var showPhotoEditor by remember(initialFile.path) { mutableStateOf(false) }
 
     if (viewer is ActiveViewer.ImageViewer && showPhotoEditor) {
@@ -99,7 +108,7 @@ fun UniversalFileViewerDialog(
                     sizeBytes = size,
                     formattedSize = formatFileSize(size),
                     modifiedMillis = mod,
-                    formattedDate = SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(Date(mod)),
+                    formattedDate = DateFormatUtils.formatShortDate(mod),
                     mimeType = FileOpener.resolveMimeType(savedFile.name)
                 )
                 imageVersion++
@@ -137,6 +146,8 @@ fun UniversalFileViewerDialog(
                         .fillMaxSize()
                         .statusBarsPadding()
                         .navigationBarsPadding()
+                        .displayCutoutPadding()
+                        .imePadding()
                 ) {
                     Row(
                         modifier = Modifier
@@ -177,25 +188,27 @@ fun UniversalFileViewerDialog(
                             icon = Icons.Rounded.Info,
                             contentDescription = "File details"
                         )
-                        BouncyIconButton(
-                            onClick = {
-                                FileOpener.shareFile(context, file).onFailure {
-                                    onStatusMessage(it.message ?: "Unable to share file")
-                                }
-                            },
-                            icon = Icons.Rounded.Share,
-                            contentDescription = "Share file"
-                        )
-                        BouncyIconButton(
-                            onClick = {
-                                FileOpener.openExternally(context, file).onFailure {
-                                    onStatusMessage(it.message ?: "No external app found")
-                                }
-                            },
-                            icon = Icons.AutoMirrored.Rounded.OpenInNew,
-                            contentDescription = "Open in external app",
-                            active = true
-                        )
+                        if (!file.isEncrypted) {
+                            BouncyIconButton(
+                                onClick = {
+                                    FileOpener.shareFile(context, file).onFailure {
+                                        onStatusMessage(it.message ?: "Unable to share file")
+                                    }
+                                },
+                                icon = Icons.Rounded.Share,
+                                contentDescription = "Share file"
+                            )
+                            BouncyIconButton(
+                                onClick = {
+                                    FileOpener.openExternally(context, file).onFailure {
+                                        onStatusMessage(it.message ?: "No external app found")
+                                    }
+                                },
+                                icon = Icons.AutoMirrored.Rounded.OpenInNew,
+                                contentDescription = "Open in external app",
+                                active = true
+                            )
+                        }
                     }
 
                     Box(
@@ -305,6 +318,30 @@ private fun decodeSampledBitmap(
     reqHeight: Int
 ): Bitmap? {
     return runCatching {
+        if (file.isEncrypted && file.volumeKind == StorageVolumeKind.VAULT) {
+            val engine = VaultStreamingEngine(
+                streamingAeadProvider = { TinkKeyManager.getVaultStreamingAead(context) },
+                metadataAeadProvider = { TinkKeyManager.getVaultSecretsAead(context) },
+                legacyInputOpener = { enc -> LegacyCredentialReader.openLegacyVaultFileInput(context, enc) }
+            )
+            val encFile = File(file.path)
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            engine.openDecryptingStream(encFile).use { BitmapFactory.decodeStream(it, null, bounds) }
+            var sample = 1
+            val (h, w) = bounds.outHeight to bounds.outWidth
+            if (h > reqHeight || w > reqWidth) {
+                val halfH = h / 2
+                val halfW = w / 2
+                while (halfH / sample >= reqHeight && halfW / sample >= reqWidth) {
+                    sample *= 2
+                }
+            }
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+            return@runCatching engine.openDecryptingStream(encFile).use {
+                BitmapFactory.decodeStream(it, null, decodeOpts)
+            }
+        }
+
         val physical = File(file.path)
         val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         if (physical.exists()) {
