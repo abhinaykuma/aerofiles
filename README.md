@@ -23,10 +23,16 @@
 
 <table>
   <tr>
-    <td align="center"><img src="https://github.com/user-attachments/assets/fda0624b-007c-4658-a128-962f648f3164" alt="AeroFiles Overview" width="200" /></td>
-    <td align="center"><img src="https://github.com/user-attachments/assets/9221b90e-1532-445f-b993-f43d49fc624f" alt="AeroFiles File Browser" width="200" /></td>
-    <td align="center"><img src="https://github.com/user-attachments/assets/ef7390fc-1488-4385-985d-ce1987c090b0" alt="AeroFiles Tools" width="200" /></td>
-    <td align="center"><img src="https://github.com/user-attachments/assets/1cbc5ba1-f59e-416c-8ac2-2fa16ec7daab" alt="AeroFiles Media Player" width="200" /></td>
+    <td align="center"><img src="docs/screenshots/01_overview.png" alt="AeroFiles Overview" width="200" /><br /><sub><b>Overview</b></sub></td>
+    <td align="center"><img src="docs/screenshots/02_files_browser.png" alt="AeroFiles Files Browser" width="200" /><br /><sub><b>Files &amp; Multi-Tab</b></sub></td>
+    <td align="center"><img src="docs/screenshots/03_tools_pdf_docs.png" alt="AeroFiles PDF &amp; Docs Tools" width="200" /><br /><sub><b>PDF &amp; Docs Suite</b></sub></td>
+    <td align="center"><img src="docs/screenshots/04_tools_image_studio.png" alt="AeroFiles Image Edit Studio" width="200" /><br /><sub><b>Image Edit Studio</b></sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/screenshots/05_settings_automation_appearance.jpg" alt="AeroFiles Automation &amp; Appearance Studio" width="200" /><br /><sub><b>Automation &amp; Theme</b></sub></td>
+    <td align="center"><img src="docs/screenshots/06_settings_customization.jpg" alt="AeroFiles Appearance Customization" width="200" /><br /><sub><b>Appearance Studio</b></sub></td>
+    <td align="center"><img src="docs/screenshots/07_settings_cleaners.png" alt="AeroFiles Storage Cleaners" width="200" /><br /><sub><b>Storage Cleaners</b></sub></td>
+    <td align="center"><img src="docs/screenshots/08_settings_network_security.jpg" alt="AeroFiles Network Sharing &amp; Vault Security" width="200" /><br /><sub><b>Sharing &amp; Vault Security</b></sub></td>
   </tr>
 </table>
 
