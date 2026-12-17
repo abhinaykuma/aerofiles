@@ -46,6 +46,30 @@ data class PresentationDeck(
  * and OLE2 legacy binary (.ppt HSLFSlideShow) cleanly without java.awt desktop graphics calls.
  */
 object PowerPointParser {
+    private const val MAX_DECK_BYTES = 48 * 1024 * 1024
+    private const val MAX_IMAGE = 8 * 1024 * 1024
+
+    private fun readImage(input: InputStream): ByteArray? {
+        val out = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(16384)
+        while (true) {
+            val size = input.read(buffer)
+            if (size < 0) return out.toByteArray()
+            if (out.size() + size > MAX_IMAGE) return null
+            out.write(buffer, 0, size)
+        }
+    }
+
+    private fun parseLocal(file: File, decodeImages: Boolean): PresentationDeck {
+        val owned = mutableListOf<Bitmap>()
+        try {
+            return if (WordDocumentParser.isZipHeader(file)) parsePptxZip(file, decodeImages, owned)
+                else parseLegacyPptBinary(file, decodeImages, owned)
+        } catch (error: Throwable) {
+            owned.forEach { it.recycle() }
+            throw error
+        }
+    }
 
     fun parsePresentation(
         filePath: String,
@@ -61,11 +85,7 @@ object PowerPointParser {
                 ctx.contentResolver.openInputStream(uri)?.use { input ->
                     FileOutputStream(tempFile).use { output -> input.copyTo(output) }
                 } ?: throw IllegalStateException("Cannot open presentation URI")
-                if (WordDocumentParser.isZipHeader(tempFile)) {
-                    parsePptxZip(tempFile, decodeImages)
-                } else {
-                    parseLegacyPptBinary(tempFile, decodeImages)
-                }
+                parseLocal(tempFile, decodeImages)
             } finally {
                 tempFile.delete()
             }
@@ -80,14 +100,10 @@ object PowerPointParser {
         if (!file.exists() || !file.canRead()) {
             throw IllegalStateException("Presentation file cannot be read")
         }
-        return if (WordDocumentParser.isZipHeader(file)) {
-            parsePptxZip(file, decodeImages)
-        } else {
-            parseLegacyPptBinary(file, decodeImages)
-        }
+        return parseLocal(file, decodeImages)
     }
 
-    private fun parsePptxZip(file: File, decodeImages: Boolean): PresentationDeck {
+    private fun parsePptxZip(file: File, decodeImages: Boolean, owned: MutableList<Bitmap>): PresentationDeck {
         ZipFile(file).use { zip ->
             var aspect = 16f / 9f
             val presRels = mutableMapOf<String, String>()
@@ -155,10 +171,10 @@ object PowerPointParser {
                     }
                     when {
                         clean.contains("ppt/media/") -> {
-                            if (decodeImages) {
+                            if (decodeImages && owned.sumOf { it.allocationByteCount } < MAX_DECK_BYTES) {
                                 zip.getEntry(clean)?.let { mEntry ->
-                                    val bytes = zip.getInputStream(mEntry).use { it.readBytes() }
-                                    decodeSampledBitmap(bytes)?.let { bitmaps += it }
+                                    val bytes = zip.getInputStream(mEntry).use(::readImage) ?: return@let
+                                    decodeSampledBitmap(bytes)?.let { bitmaps += it; owned += it }
                                 }
                             }
                         }
@@ -179,7 +195,7 @@ object PowerPointParser {
         }
     }
 
-    private fun parseLegacyPptBinary(file: File, decodeImages: Boolean): PresentationDeck {
+    private fun parseLegacyPptBinary(file: File, decodeImages: Boolean, owned: MutableList<Bitmap>): PresentationDeck {
         return FileInputStream(file).use { fis ->
             HSLFSlideShow(fis).use { ppt ->
                 val aspect = 16f / 9f
@@ -194,10 +210,10 @@ object PowerPointParser {
                         for (shape in slide.shapes) {
                             when (shape) {
                                 is HSLFPictureShape -> {
-                                    if (decodeImages) {
+                                    if (decodeImages && owned.sumOf { it.allocationByteCount } < MAX_DECK_BYTES) {
                                         val bytes = runCatching { shape.pictureData?.data }.getOrNull()
-                                        if (bytes != null) {
-                                            decodeSampledBitmap(bytes)?.let { images += it }
+                                        if (bytes != null && bytes.size <= MAX_IMAGE) {
+                                            decodeSampledBitmap(bytes)?.let { images += it; owned += it }
                                         }
                                     }
                                 }

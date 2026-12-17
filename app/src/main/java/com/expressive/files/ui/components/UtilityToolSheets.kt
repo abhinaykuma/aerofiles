@@ -529,7 +529,9 @@ internal fun NetworkBrowserSheetContent(onDownloaded: (String) -> Unit) {
 }
 
 @Composable
-internal fun WifiTransferSheetContent(running: Boolean, url: String, onToggle: () -> Unit) {
+internal fun WifiTransferSheetContent(running: Boolean, url: String, onToggle: (String?) -> Unit) {
+    var protect by remember { mutableStateOf(false) }
+    var password by remember { mutableStateOf("") }
     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
         Box(
             modifier = Modifier.size(58.dp).clip(CircleShape).background(if (running) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh),
@@ -546,8 +548,21 @@ internal fun WifiTransferSheetContent(running: Boolean, url: String, onToggle: (
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         Spacer(modifier = Modifier.height(16.dp))
+        if (!running) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Require password", Modifier.weight(1f))
+                BouncySwitch(checked = protect, onCheckedChange = { protect = it })
+            }
+            if (protect) OutlinedTextField(
+                value = password, onValueChange = { password = it }, singleLine = true,
+                label = { Text("Session password (username aero)") },
+                visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation()
+            )
+            Text("Use trusted Wi-Fi only. HTTP sends files and credentials without encryption.")
+        }
         BouncyButton(
-            onClick = onToggle,
+            enabled = running || !protect || password.isNotBlank(),
+            onClick = { onToggle(password.takeIf { protect && !running }) },
             leadingIcon = Icons.Rounded.Wifi,
             text = if (running) "Stop Server" else "Start Wi-Fi Transfer Server",
             containerColor = if (running) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.primary,

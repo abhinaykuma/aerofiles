@@ -152,6 +152,7 @@ object FileOpener {
     }
 
     fun resolveContentUri(context: Context, file: FileItem): Uri? {
+        if (file.isEncrypted || file.volumeKind == StorageVolumeKind.VAULT) return null
         val physical = File(file.path)
         if (physical.exists()) {
             return runCatching {

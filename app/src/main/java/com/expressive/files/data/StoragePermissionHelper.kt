@@ -20,13 +20,14 @@ object StoragePermissionHelper {
             ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.READ_EXTERNAL_STORAGE
-            ) == PackageManager.PERMISSION_GRANTED
+            ) == PackageManager.PERMISSION_GRANTED && hasPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE)
         }
     }
 
     fun hasMediaAccess(context: Context): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            hasPermission(context, Manifest.permission.READ_MEDIA_IMAGES) ||
+            (Build.VERSION.SDK_INT >= 34 && hasPermission(context, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)) ||
+                hasPermission(context, Manifest.permission.READ_MEDIA_IMAGES) ||
                 hasPermission(context, Manifest.permission.READ_MEDIA_VIDEO) ||
                 hasPermission(context, Manifest.permission.READ_MEDIA_AUDIO)
         } else {

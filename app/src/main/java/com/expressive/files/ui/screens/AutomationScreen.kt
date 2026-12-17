@@ -1,5 +1,6 @@
 package com.expressive.files.ui.screens
 
+import com.expressive.files.ui.motion.predictiveBackGesture
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.togetherWith
@@ -97,7 +98,9 @@ fun AutomationScreen(
     }
 
     Surface(
-        modifier = modifier.fillMaxSize(),
+        modifier = modifier.fillMaxSize().predictiveBackGesture {
+            if (showChatAssistant && state.janitorRules.isNotEmpty()) showChatAssistant = false else onBack()
+        },
         color = MaterialTheme.colorScheme.background
     ) {
         AnimatedContent(

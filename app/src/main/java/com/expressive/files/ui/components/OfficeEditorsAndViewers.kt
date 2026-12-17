@@ -61,6 +61,7 @@ import com.expressive.files.data.SpreadsheetData
 import com.expressive.files.domain.fileops.AtomicFileOperations
 import com.expressive.files.ui.motion.bouncyClick
 import com.expressive.files.ui.theme.LocalExpressiveCornerRadius
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -88,6 +89,8 @@ fun SpreadsheetGridViewer(
             OfficeDocumentEngine.loadSpreadsheet(staged.workingFile.absolutePath, selectedSheetIdx)
                 .onSuccess { data = it; errorText = null }
                 .onFailure { errorText = it.message }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (t: Throwable) {
             errorText = t.message ?: "Cannot open spreadsheet"
         } finally {
@@ -108,7 +111,7 @@ fun SpreadsheetGridViewer(
             ) {
                 Text(text = errorText.orEmpty(), style = MaterialTheme.typography.bodyLarge)
                 Spacer(modifier = Modifier.height(16.dp))
-                BouncyButton(
+                if (!file.isEncrypted) BouncyButton(
                     onClick = onOpenExternal,
                     leadingIcon = Icons.AutoMirrored.Rounded.OpenInNew,
                     text = "Open in External Sheets App"
@@ -132,6 +135,22 @@ fun SpreadsheetGridViewer(
             }
             val hScroll = rememberScrollState()
             Column(modifier = Modifier.fillMaxSize()) {
+                if (sheet.usedCachedFormulaFallback) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 8.dp)
+                    ) {
+                        Text(
+                            text = "Large spreadsheet: showing cached formula values",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    }
+                }
                 if (sheet.sheetNames.size > 1) {
                     LazyRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -241,21 +260,26 @@ fun SyntaxCodeViewer(
     val strColor = Color(0xFF43A047)
     val cmtColor = MaterialTheme.colorScheme.onSurfaceVariant
 
-    val highlighted = remember(text, kwColor, cmtColor) {
-        buildAnnotatedString {
-            append(text)
-            val keywords = Regex("\\b(fun|val|var|class|object|interface|if|else|when|for|while|return|import|package|suspend|data|sealed|enum|true|false|null|def|const|let|function)\\b")
-            keywords.findAll(text).forEach { m ->
-                addStyle(SpanStyle(color = kwColor, fontWeight = FontWeight.SemiBold), m.range.first, m.range.last + 1)
-            }
-            Regex("\"[^\"\\n]*\"").findAll(text).forEach { m ->
-                addStyle(SpanStyle(color = strColor), m.range.first, m.range.last + 1)
-            }
-            Regex("(//|#).*").findAll(text).forEach { m ->
-                addStyle(SpanStyle(color = cmtColor), m.range.first, m.range.last + 1)
+    val highlighted by androidx.compose.runtime.produceState(AnnotatedString(text), text, kwColor, cmtColor) {
+        value = AnnotatedString(text)
+        if (text.length > 256 * 1024) return@produceState
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            buildAnnotatedString {
+                append(text)
+                val keywords = Regex("\\b(fun|val|var|class|object|interface|if|else|when|for|while|return|import|package|suspend|data|sealed|enum|true|false|null|def|const|let|function)\\b")
+                keywords.findAll(text).forEach { m ->
+                    addStyle(SpanStyle(color = kwColor, fontWeight = FontWeight.SemiBold), m.range.first, m.range.last + 1)
+                }
+                Regex("\"[^\"\\n]*\"").findAll(text).forEach { m ->
+                    addStyle(SpanStyle(color = strColor), m.range.first, m.range.last + 1)
+                }
+                Regex("(//|#).*").findAll(text).forEach { m ->
+                    addStyle(SpanStyle(color = cmtColor), m.range.first, m.range.last + 1)
+                }
             }
         }
     }
+
 
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
@@ -264,7 +288,7 @@ fun SyntaxCodeViewer(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = if (isTruncated) "$fileName • First 256 KB" else "${text.lines().size} lines",
+                text = if (isTruncated) "$fileName • Truncated preview (15 MB RAM cap)" else "${text.lines().size} lines",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

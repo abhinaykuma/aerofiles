@@ -3,6 +3,7 @@ package com.expressive.files.data
 import kotlinx.coroutines.test.runTest
 import org.apache.poi.hssf.usermodel.HSSFWorkbook
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -61,5 +62,46 @@ class OfficeAndUtilsTest {
         assertEquals(FileCategory.IMAGES, FileOpener.resolveCategory("photo_no_ext", "image/jpeg"))
         assertEquals(FileCategory.PDFS, FileOpener.resolveCategory("scan.PDF"))
         assertEquals(FileCategory.EXCEL, FileOpener.resolveCategory("marks.XLSX"))
+    }
+
+    @Test
+    fun shouldEvaluateFormulas_enforces5MbAnd10kCellThresholds() {
+        assertTrue(OfficeDocumentEngine.shouldEvaluateFormulas(5L * 1024L * 1024L, 10_000))
+        assertFalse(OfficeDocumentEngine.shouldEvaluateFormulas(5L * 1024L * 1024L + 1L, 100))
+        assertFalse(OfficeDocumentEngine.shouldEvaluateFormulas(128L * 1024L, 10_001))
+    }
+
+    @Test
+    fun loadSpreadsheet_skipsFormulaEvaluationAbove10kCellsAndShowsCachedValues() = runTest {
+        val file = tempFolder.newFile("large_sheet.xls")
+        HSSFWorkbook().use { wb ->
+            val sheet = wb.createSheet("Data")
+            val row0 = sheet.createRow(0)
+            row0.createCell(0).setCellValue("A")
+            row0.createCell(1).setCellValue("B")
+            row0.createCell(2).setCellValue("CachedSum")
+
+            val row1 = sheet.createRow(1)
+            row1.createCell(0).setCellValue(40.0)
+            row1.createCell(1).setCellValue(55.0)
+            val formulaCell = row1.createCell(2)
+            formulaCell.cellFormula = "SUM(A2:B2)"
+            formulaCell.setCellValue(95.0)
+
+            // Populate > 10,000 cells across rows 2..1005 (10 cols each -> ~10,050 cells)
+            for (r in 2..1006) {
+                val row = sheet.createRow(r)
+                for (c in 0 until 10) {
+                    row.createCell(c).setCellValue((r + c).toDouble())
+                }
+            }
+            FileOutputStream(file).use { wb.write(it) }
+        }
+
+        val res = OfficeDocumentEngine.loadSpreadsheet(file.absolutePath)
+        assertTrue(res.isSuccess)
+        val data = res.getOrThrow()
+        assertTrue("Expected cached formula fallback flag above 10,000 cells", data.usedCachedFormulaFallback)
+        assertEquals("95", data.rows.first()[2])
     }
 }

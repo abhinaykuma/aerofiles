@@ -1,0 +1,5 @@
+- Vault now saves PDF edits encrypted, enforces unlock cooldowns and asks before resetting lost credentials.
+- Wi-Fi PC Transfer supports a session password and keeps both files on duplicate uploads.
+- Improved image decoding, Office previews, file transfers and Android storage access.
+- Refined navigation, touch feedback and drag selection across display refresh rates.
+- FOSS keeps Image to PDF and hides the Google scanner shortcut.

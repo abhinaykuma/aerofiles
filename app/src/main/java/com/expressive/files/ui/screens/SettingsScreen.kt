@@ -1,5 +1,6 @@
 package com.expressive.files.ui.screens
 
+import com.expressive.files.ui.motion.predictiveBackGesture
 import android.os.Build
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
@@ -131,7 +132,7 @@ fun SettingsScreen(
     Surface(
         modifier = modifier
             .fillMaxSize()
-            .zIndex(44f),
+            .zIndex(44f).predictiveBackGesture(onBack = onBack),
         color = MaterialTheme.colorScheme.background
     ) {
         LazyColumn(

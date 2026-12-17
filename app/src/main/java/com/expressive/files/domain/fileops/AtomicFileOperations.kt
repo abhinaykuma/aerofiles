@@ -6,7 +6,6 @@ import java.io.FileOutputStream
 import java.io.FilterOutputStream
 import java.io.IOException
 import java.io.OutputStream
-import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.concurrent.atomic.AtomicLong
@@ -41,6 +40,7 @@ object AtomicFileOperations {
     fun atomicWrite(
         targetFile: File,
         expectedBytes: Long = -1L,
+        allowEmpty: Boolean = false,
         writer: (OutputStream) -> Unit
     ): File {
         val parent = targetFile.parentFile ?: throw IOException("Target file has no parent directory: ${targetFile.path}")
@@ -75,7 +75,7 @@ object AtomicFileOperations {
             if (expectedBytes >= 0L && actualLen != expectedBytes) {
                 throw IOException("Byte count mismatch for ${targetFile.name}: expected $expectedBytes, got $actualLen")
             }
-            if (expectedBytes < 0L && actualLen <= 0L) {
+            if (!allowEmpty && expectedBytes < 0L && actualLen <= 0L) {
                 throw IOException("Temporary output was unexpectedly empty for ${targetFile.name}")
             }
 
@@ -113,6 +113,7 @@ object AtomicFileOperations {
         if (!source.exists()) throw IOException("Source does not exist: ${source.path}")
         if (canonicalPathSafe(source) == canonicalPathSafe(destination)) return destination
         if (source.isDirectory) {
+            if (destination.exists() && !destination.isDirectory) throw IOException("Destination is a file")
             if (isSameOrDescendant(source, destination)) {
                 throw IOException("Cannot copy folder inside itself: ${destination.path}")
             }
@@ -134,13 +135,17 @@ object AtomicFileOperations {
         }
 
         val srcSize = source.length()
-        return atomicWrite(destination, expectedBytes = srcSize) { out ->
+        return atomicWrite(destination, expectedBytes = srcSize, allowEmpty = srcSize == 0L) { out ->
             FileInputStream(source).use { ins ->
                 val buf = ByteArray(bufferSize)
                 while (true) {
-                    if (shouldCancel()) throw IOException("Transfer cancelled")
+                    if (shouldCancel() || Thread.currentThread().isInterrupted) {
+                        throw IOException("Transfer cancelled")
+                    }
                     while (shouldPause()) {
-                        if (shouldCancel()) throw IOException("Transfer cancelled")
+                        if (shouldCancel() || Thread.currentThread().isInterrupted) {
+                            throw IOException("Transfer cancelled")
+                        }
                         Thread.sleep(90L)
                     }
                     val read = ins.read(buf)
@@ -165,6 +170,7 @@ object AtomicFileOperations {
         onChunkCopied: ((Long) -> Unit)? = null
     ): Boolean {
         if (!source.exists()) return false
+        if (destination.exists() && source.isDirectory != destination.isDirectory) return false
         if (canonicalPathSafe(source) == canonicalPathSafe(destination)) return true
         if (source.isDirectory && isSameOrDescendant(source, destination)) {
             throw IOException("Cannot move folder inside itself: ${destination.path}")
@@ -189,7 +195,7 @@ object AtomicFileOperations {
 
         if (source.isDirectory) {
             if (!destination.exists() && !destination.mkdirs()) return false
-            val children = source.listFiles().orEmpty()
+            val children = source.listFiles() ?: return false
             for (child in children) {
                 if (shouldCancel()) return false
                 if (!atomicMove(child, File(destination, child.name), shouldPause, shouldCancel, onChunkCopied)) {
@@ -209,31 +215,16 @@ object AtomicFileOperations {
 
     @Throws(IOException::class)
     private fun swapIntoPlace(tmpFile: File, targetFile: File) {
+        if (targetFile.isDirectory) throw IOException("Cannot replace a directory")
         try {
-            Files.move(
-                tmpFile.toPath(),
-                targetFile.toPath(),
-                StandardCopyOption.ATOMIC_MOVE,
-                StandardCopyOption.REPLACE_EXISTING
-            )
-        } catch (_: AtomicMoveNotSupportedException) {
-            try {
-                Files.move(
-                    tmpFile.toPath(),
-                    targetFile.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING
-                )
-            } catch (_: Throwable) {
-                if (targetFile.exists() && !targetFile.delete()) {
-                    throw IOException("Could not replace existing target: ${targetFile.path}")
-                }
-                if (!tmpFile.renameTo(targetFile)) {
-                    throw IOException("Failed to rename ${tmpFile.name} to ${targetFile.name}")
-                }
+            Files.move(tmpFile.toPath(), targetFile.toPath(),
+                StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } catch (failure: IOException) {
+            // Same-directory rename can replace an existing file without unlinking it first.
+            if (!tmpFile.renameTo(targetFile)) {
+                if (targetFile.exists()) throw failure
+                Files.move(tmpFile.toPath(), targetFile.toPath())
             }
-        } catch (err: IOException) {
-            if (targetFile.exists() && !targetFile.delete()) throw err
-            if (!tmpFile.renameTo(targetFile)) throw err
         }
     }
 

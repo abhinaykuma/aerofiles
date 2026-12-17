@@ -25,7 +25,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
-import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
@@ -34,11 +33,8 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridItemScope
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -66,20 +62,25 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.expressive.files.data.MotionFeel
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.foundation.gestures.ScrollableState
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * Standardized Material 3 Expressive Motion Scheme (Spatial vs Effects spring physics).
- * Zero tween() or linear animations are used anywhere in the app.
+ * Motion uses physics-based springs.
  */
 object MotionSpecs {
-    const val STANDARD_DAMPING: Float = 0.62f
+    const val STANDARD_DAMPING: Float = 0.76f
     const val STANDARD_STIFFNESS: Float = 520f
-    const val PRESS_DAMPING: Float = 0.46f
+    const val PRESS_DAMPING: Float = 0.66f
     const val CLICK_STIFFNESS: Float = 1850f
-    const val PRESSED_SCALE: Float = 0.92f
+    const val PRESSED_SCALE: Float = 0.96f
 
     @Volatile
     var currentFeel: MotionFeel = MotionFeel.EXPRESSIVE
@@ -321,7 +322,7 @@ private class BouncyScaleNode(
     private fun startCollecting() {
         observerJob?.cancel()
         observerJob = coroutineScope.launch {
-            interactionSource.interactions.collect { interaction ->
+            interactionSource.interactions.filter { it is PressInteraction }.collectLatest { interaction ->
                 when (interaction) {
                     is PressInteraction.Press -> {
                         if (enabled) {
@@ -352,13 +353,12 @@ private class BouncyScaleNode(
     ): MeasureResult {
         val placeable = measurable.measure(constraints)
         return layout(placeable.width, placeable.height) {
-            val s = scaleAnim.value
-            if (s == 1f) {
+            if (!scaleAnim.isRunning && scaleAnim.value == 1f) {
                 placeable.place(0, 0)
             } else {
                 placeable.placeWithLayer(0, 0) {
-                    scaleX = s
-                    scaleY = s
+                    scaleX = scaleAnim.value
+                    scaleY = scaleAnim.value
                 }
             }
         }
@@ -385,6 +385,47 @@ fun Modifier.bouncyGridItemPlacement(scope: LazyGridItemScope): Modifier = with(
     )
 }
 
+// Integrate pixels per second on Compose's frame clock. Bound jumps after a stalled frame.
+internal fun edgeScrollDistance(speedPxPerSecond: Float, elapsedNanos: Long): Float =
+    speedPxPerSecond * (elapsedNanos.coerceIn(0L, 40_000_000L) / 1_000_000_000f)
+
+private class EdgeScroll(
+    private val scope: CoroutineScope,
+    private val state: ScrollableState,
+    private val threshold: Float,
+    private val afterScroll: () -> Unit
+) {
+    private var job: Job? = null
+    private var speed = 0f
+
+    fun stop() {
+        job?.cancel()
+        job = null
+    }
+
+    fun update(y: Float, height: Float) {
+        val depth = when {
+            y < threshold -> (y - threshold) / threshold
+            y > height - threshold -> (y - height + threshold) / threshold
+            else -> return stop()
+        }.coerceIn(-1f, 1f)
+        speed = depth * threshold * 9f
+        if (job?.isActive == true) return
+        job = scope.launch {
+            var previous = withFrameNanos { it }
+            state.scroll {
+                while (true) {
+                    val frame = withFrameNanos { it }
+                    val delta = edgeScrollDistance(speed, frame - previous)
+                    previous = frame
+                    if (scrollBy(delta) == 0f) break
+                    afterScroll()
+                }
+            }
+        }
+    }
+}
+
 /**
  * Google Photos-style continuous drag-to-select for LazyColumn.
  * Long-pressing starts selection, dragging sweeps across items, and holding within
@@ -403,84 +444,74 @@ fun Modifier.photoListDragSelect(
     val currentSelection by rememberUpdatedState(selectedPaths)
     val selectionCallback by rememberUpdatedState(onSelectionChange)
 
-    var autoScrollSpeed by remember { mutableFloatStateOf(0f) }
-    var isDragging by remember { mutableStateOf(false) }
+    pointerInput(lazyListState, edgeThresholdPx) {
+        coroutineScope {
+            var anchorIndex: Int? = null
+            var initialSelection: Set<String> = emptySet()
+            var addingMode = true
+            var lastToggledIndex = -1
 
-    LaunchedEffect(isDragging, autoScrollSpeed) {
-        while (isDragging && autoScrollSpeed != 0f) {
-            lazyListState.scrollBy(autoScrollSpeed)
-            delay(16L)
-        }
-    }
-
-    pointerInput(lazyListState) {
-        var anchorIndex: Int? = null
-        var initialSelection: Set<String> = emptySet()
-        var addingMode = true
-        var lastToggledIndex = -1
-
-        fun findListIndexAt(y: Float): Int? {
-            return lazyListState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
-                y >= info.offset && y <= (info.offset + info.size)
-            }?.index
-        }
-
-        fun applyRange(targetIdx: Int) {
-            val anchor = anchorIndex ?: return
-            val keys = currentKeys
-            if (anchor !in keys.indices || targetIdx !in keys.indices) return
-            val start = minOf(anchor, targetIdx)
-            val end = maxOf(anchor, targetIdx)
-            val rangeSet = keys.subList(start, end + 1).toSet()
-            val updated = if (addingMode) {
-                initialSelection + rangeSet
-            } else {
-                initialSelection - rangeSet
+            fun findListIndexAt(y: Float): Int? {
+                return lazyListState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
+                    y >= info.offset && y <= (info.offset + info.size)
+                }?.index
             }
-            if (targetIdx != lastToggledIndex) {
-                lastToggledIndex = targetIdx
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            }
-            selectionCallback(updated)
-        }
 
-        detectDragGesturesAfterLongPress(
-            onDragStart = { offset ->
-                val idx = findListIndexAt(offset.y) ?: return@detectDragGesturesAfterLongPress
+            fun applyRange(targetIdx: Int) {
+                val anchor = anchorIndex ?: return
+                if (targetIdx == lastToggledIndex) return
                 val keys = currentKeys
-                if (idx !in keys.indices) return@detectDragGesturesAfterLongPress
-                isDragging = true
-                anchorIndex = idx
-                lastToggledIndex = idx
-                initialSelection = currentSelection
-                val hitKey = keys[idx]
-                addingMode = hitKey !in initialSelection
-                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                applyRange(idx)
-            },
-            onDragCancel = {
-                isDragging = false
-                autoScrollSpeed = 0f
-                anchorIndex = null
-            },
-            onDragEnd = {
-                isDragging = false
-                autoScrollSpeed = 0f
-                anchorIndex = null
-            },
-            onDrag = { change, _ ->
-                change.consume()
-                val viewportHeight = lazyListState.layoutInfo.viewportSize.height.toFloat()
-                val y = change.position.y
-                autoScrollSpeed = when {
-                    y < edgeThresholdPx -> -((edgeThresholdPx - y) / edgeThresholdPx * 28f).coerceIn(6f, 28f)
-                    y > viewportHeight - edgeThresholdPx ->
-                        ((y - (viewportHeight - edgeThresholdPx)) / edgeThresholdPx * 28f).coerceIn(6f, 28f)
-                    else -> 0f
+                if (anchor !in keys.indices || targetIdx !in keys.indices) return
+                val start = minOf(anchor, targetIdx)
+                val end = maxOf(anchor, targetIdx)
+                val rangeSet = keys.subList(start, end + 1).toSet()
+                val updated = if (addingMode) {
+                    initialSelection + rangeSet
+                } else {
+                    initialSelection - rangeSet
                 }
-                findListIndexAt(y)?.let { applyRange(it) }
+                if (lastToggledIndex >= 0) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                }
+                lastToggledIndex = targetIdx
+                selectionCallback(updated)
             }
-        )
+
+            var pointer = androidx.compose.ui.geometry.Offset.Zero
+            fun selectUnderPointer() {
+                findListIndexAt(pointer.y)?.let { applyRange(it) }
+            }
+            val edgeScroll = EdgeScroll(this, lazyListState, edgeThresholdPx, ::selectUnderPointer)
+            this@pointerInput.detectDragGesturesAfterLongPress(
+                onDragStart = { offset ->
+                    val idx = findListIndexAt(offset.y) ?: return@detectDragGesturesAfterLongPress
+                    val keys = currentKeys
+                    if (idx !in keys.indices) return@detectDragGesturesAfterLongPress
+                    anchorIndex = idx
+                    lastToggledIndex = -1
+                    initialSelection = currentSelection
+                    val hitKey = keys[idx]
+                    addingMode = hitKey !in initialSelection
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    applyRange(idx)
+                },
+                onDragCancel = {
+                    edgeScroll.stop()
+                    anchorIndex = null
+                },
+                onDragEnd = {
+                    edgeScroll.stop()
+                    anchorIndex = null
+                },
+                onDrag = { change, _ ->
+                    if (anchorIndex == null) return@detectDragGesturesAfterLongPress
+                    change.consume()
+                    pointer = change.position
+                    edgeScroll.update(pointer.y, lazyListState.layoutInfo.viewportSize.height.toFloat())
+                    selectUnderPointer()
+                }
+            )
+        }
     }
 }
 
@@ -561,86 +592,76 @@ fun Modifier.photoGridDragSelect(
     val currentSelection by rememberUpdatedState(selectedPaths)
     val selectionCallback by rememberUpdatedState(onSelectionChange)
 
-    var autoScrollSpeed by remember { mutableFloatStateOf(0f) }
-    var isDragging by remember { mutableStateOf(false) }
+    pointerInput(lazyGridState, edgeThresholdPx) {
+        coroutineScope {
+            var anchorIndex: Int? = null
+            var initialSelection: Set<String> = emptySet()
+            var addingMode = true
+            var lastToggledIndex = -1
 
-    LaunchedEffect(isDragging, autoScrollSpeed) {
-        while (isDragging && autoScrollSpeed != 0f) {
-            lazyGridState.scrollBy(autoScrollSpeed)
-            delay(16L)
-        }
-    }
-
-    pointerInput(lazyGridState) {
-        var anchorIndex: Int? = null
-        var initialSelection: Set<String> = emptySet()
-        var addingMode = true
-        var lastToggledIndex = -1
-
-        fun findGridIndexAt(x: Float, y: Float): Int? {
-            return lazyGridState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
-                x >= info.offset.x &&
-                    x <= (info.offset.x + info.size.width) &&
-                    y >= info.offset.y &&
-                    y <= (info.offset.y + info.size.height)
-            }?.index
-        }
-
-        fun applyRange(targetIdx: Int) {
-            val anchor = anchorIndex ?: return
-            val keys = currentKeys
-            if (anchor !in keys.indices || targetIdx !in keys.indices) return
-            val start = minOf(anchor, targetIdx)
-            val end = maxOf(anchor, targetIdx)
-            val rangeSet = keys.subList(start, end + 1).toSet()
-            val updated = if (addingMode) {
-                initialSelection + rangeSet
-            } else {
-                initialSelection - rangeSet
+            fun findGridIndexAt(x: Float, y: Float): Int? {
+                return lazyGridState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
+                    x >= info.offset.x &&
+                        x <= (info.offset.x + info.size.width) &&
+                        y >= info.offset.y &&
+                        y <= (info.offset.y + info.size.height)
+                }?.index
             }
-            if (targetIdx != lastToggledIndex) {
-                lastToggledIndex = targetIdx
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            }
-            selectionCallback(updated)
-        }
 
-        detectDragGesturesAfterLongPress(
-            onDragStart = { offset ->
-                val idx = findGridIndexAt(offset.x, offset.y) ?: return@detectDragGesturesAfterLongPress
+            fun applyRange(targetIdx: Int) {
+                val anchor = anchorIndex ?: return
+                if (targetIdx == lastToggledIndex) return
                 val keys = currentKeys
-                if (idx !in keys.indices) return@detectDragGesturesAfterLongPress
-                isDragging = true
-                anchorIndex = idx
-                lastToggledIndex = idx
-                initialSelection = currentSelection
-                addingMode = keys[idx] !in initialSelection
-                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                applyRange(idx)
-            },
-            onDragCancel = {
-                isDragging = false
-                autoScrollSpeed = 0f
-                anchorIndex = null
-            },
-            onDragEnd = {
-                isDragging = false
-                autoScrollSpeed = 0f
-                anchorIndex = null
-            },
-            onDrag = { change, _ ->
-                change.consume()
-                val viewportHeight = lazyGridState.layoutInfo.viewportSize.height.toFloat()
-                val y = change.position.y
-                autoScrollSpeed = when {
-                    y < edgeThresholdPx -> -((edgeThresholdPx - y) / edgeThresholdPx * 28f).coerceIn(6f, 28f)
-                    y > viewportHeight - edgeThresholdPx ->
-                        ((y - (viewportHeight - edgeThresholdPx)) / edgeThresholdPx * 28f).coerceIn(6f, 28f)
-                    else -> 0f
+                if (anchor !in keys.indices || targetIdx !in keys.indices) return
+                val start = minOf(anchor, targetIdx)
+                val end = maxOf(anchor, targetIdx)
+                val rangeSet = keys.subList(start, end + 1).toSet()
+                val updated = if (addingMode) {
+                    initialSelection + rangeSet
+                } else {
+                    initialSelection - rangeSet
                 }
-                findGridIndexAt(change.position.x, y)?.let { applyRange(it) }
+                if (lastToggledIndex >= 0) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                }
+                lastToggledIndex = targetIdx
+                selectionCallback(updated)
             }
-        )
+
+            var pointer = androidx.compose.ui.geometry.Offset.Zero
+            fun selectUnderPointer() {
+                findGridIndexAt(pointer.x, pointer.y)?.let { applyRange(it) }
+            }
+            val edgeScroll = EdgeScroll(this, lazyGridState, edgeThresholdPx, ::selectUnderPointer)
+            this@pointerInput.detectDragGesturesAfterLongPress(
+                onDragStart = { offset ->
+                    val idx = findGridIndexAt(offset.x, offset.y) ?: return@detectDragGesturesAfterLongPress
+                    val keys = currentKeys
+                    if (idx !in keys.indices) return@detectDragGesturesAfterLongPress
+                    anchorIndex = idx
+                    lastToggledIndex = -1
+                    initialSelection = currentSelection
+                    addingMode = keys[idx] !in initialSelection
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    applyRange(idx)
+                },
+                onDragCancel = {
+                    edgeScroll.stop()
+                    anchorIndex = null
+                },
+                onDragEnd = {
+                    edgeScroll.stop()
+                    anchorIndex = null
+                },
+                onDrag = { change, _ ->
+                    if (anchorIndex == null) return@detectDragGesturesAfterLongPress
+                    change.consume()
+                    pointer = change.position
+                    edgeScroll.update(pointer.y, lazyGridState.layoutInfo.viewportSize.height.toFloat())
+                    selectUnderPointer()
+                }
+            )
+        }
     }
 }
 
@@ -663,8 +684,8 @@ fun Modifier.predictiveBackGesture(
                 swipeEdge = backEvent.swipeEdge
                 progressAnim.snapTo(backEvent.progress.coerceIn(0f, 1f))
             }
-            progressAnim.animateTo(0f, animationSpec = MotionSpecs.snappyBouncySpring(0.001f))
             currentOnBack()
+            progressAnim.snapTo(0f)
         } catch (_: CancellationException) {
             progressAnim.animateTo(0f, animationSpec = MotionSpecs.snappyBouncySpring(0.001f))
         }

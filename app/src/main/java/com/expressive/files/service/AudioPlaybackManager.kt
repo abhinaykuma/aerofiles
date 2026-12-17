@@ -553,7 +553,7 @@ class AudioPlaybackManager(
             for (cand in candidateNames) {
                 val direct = File(dir, cand)
                 if (direct.exists() && direct.canRead()) {
-                    lrcRaw = runCatching { direct.readText() }.getOrNull()
+                    lrcRaw = runCatching { readLyrics(direct.inputStream()) }.getOrNull()
                     if (!lrcRaw.isNullOrBlank()) break
                 }
             }
@@ -563,7 +563,7 @@ class AudioPlaybackManager(
                     candidateNames.any { it.equals(f.name, ignoreCase = true) }
             }
             if (matchedInDir != null && matchedInDir.canRead()) {
-                lrcRaw = runCatching { matchedInDir.readText() }.getOrNull()
+                lrcRaw = runCatching { readLyrics(matchedInDir.inputStream()) }.getOrNull()
                 if (!lrcRaw.isNullOrBlank()) break
             }
         }
@@ -613,10 +613,22 @@ class AudioPlaybackManager(
         return plain to sortedSynced
     }
 
+    private fun readLyrics(input: java.io.InputStream): String = input.use {
+        val bytes = ByteArray(512 * 1024 + 1)
+        var count = 0
+        while (count < bytes.size) {
+            val n = it.read(bytes, count, bytes.size - count)
+            if (n < 0) break
+            count += n
+        }
+        require(count < bytes.size) { "Lyrics exceed 512 KB" }
+        String(bytes, 0, count, Charsets.UTF_8)
+    }
+
     suspend fun importLyricsFromUri(uri: Uri): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
             val track = _state.value.currentTrack ?: throw IllegalStateException("No track playing")
-            val rawText = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+            val rawText = context.contentResolver.openInputStream(uri)?.let(::readLyrics)
                 ?.takeIf { it.isNotBlank() }
                 ?: throw IllegalStateException("Selected lyrics file is empty")
             applyRawLyricsToCurrentTrack(track, rawText)
@@ -661,7 +673,7 @@ class AudioPlaybackManager(
                             val hit = lname == cleanTitle ||
                                 (tokens.isNotEmpty() && tokens.all { t -> lname.contains(t) })
                             if (hit && f.canRead() && f.length() <= 512_000L) {
-                                val raw = runCatching { f.readText() }.getOrNull()
+                                val raw = runCatching { readLyrics(f.inputStream()) }.getOrNull()
                                 if (!raw.isNullOrBlank()) foundText = raw
                             }
                         }

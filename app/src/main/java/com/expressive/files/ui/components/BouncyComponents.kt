@@ -1,10 +1,10 @@
 package com.expressive.files.ui.components
 
-import androidx.compose.animation.AnimatedContent
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -44,9 +44,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -139,7 +137,6 @@ fun BouncyFilterChip(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
-    val haptic = LocalHapticFeedback.current
 
     val targetCorner = when {
         isPressed -> 12.dp
@@ -187,10 +184,7 @@ fun BouncyFilterChip(
             .bouncyClick(
                 role = Role.Checkbox,
                 interactionSource = interactionSource,
-                onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onClick()
-                }
+                onClick = onClick
             ),
         shape = shape,
         color = containerColor,
@@ -375,7 +369,6 @@ fun BouncySwitch(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
-    val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
 
     val trackColor by animateColorAsState(
@@ -434,10 +427,7 @@ fun BouncySwitch(
                 pressedScale = 0.94f,
                 role = Role.Switch,
                 interactionSource = interactionSource,
-                onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onCheckedChange(!checked)
-                }
+                onClick = { onCheckedChange(!checked) }
             ),
         contentAlignment = Alignment.CenterStart
     ) {
@@ -617,7 +607,7 @@ fun <T> ExpressiveNavigationBar(
     modifier: Modifier = Modifier
 ) {
     val selectedIndex = destinations.indexOfFirst { it.route == currentRoute }.coerceAtLeast(0)
-    val haptic = LocalHapticFeedback.current
+    val rtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
     val density = LocalDensity.current
 
     val outerHorizontalPadding by animateDpAsState(
@@ -660,14 +650,14 @@ fun <T> ExpressiveNavigationBar(
                 null
             },
             tonalElevation = if (floating) 4.dp else 0.dp,
-            shadowElevation = if (floating) 8.dp else 0.dp
+            shadowElevation = if (floating) 5.dp else 0.dp
         ) {
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
                     .then(if (!floating) Modifier.navigationBarsPadding() else Modifier)
-                    .padding(horizontal = 12.dp, vertical = if (showLabels) 10.dp else 8.dp)
-                    .height(if (showLabels) 62.dp else 50.dp)
+                    .padding(horizontal = 12.dp, vertical = if (showLabels) 8.dp else 6.dp)
+                    .height(if (showLabels) 60.dp else 50.dp)
             ) {
                 val itemWidth = maxWidth / destinations.size.coerceAtLeast(1)
                 val pillWidth = (itemWidth - 10.dp).coerceAtLeast(56.dp)
@@ -677,13 +667,13 @@ fun <T> ExpressiveNavigationBar(
 
                 val animatedPillXPx by animateFloatAsState(
                     targetValue = targetPillXPx,
-                    animationSpec = MotionSpecs.expressiveSpring(visibilityThreshold = 0.5f),
+                    animationSpec = MotionSpecs.effectsSpring(visibilityThreshold = 0.5f),
                     label = "navPillX"
                 )
 
                 Box(
                     modifier = Modifier
-                        .graphicsLayer { translationX = animatedPillXPx }
+                        .graphicsLayer { translationX = if (rtl) -animatedPillXPx else animatedPillXPx }
                         .width(pillWidth)
                         .fillMaxHeight()
                         .clip(CircleShape)
@@ -699,7 +689,7 @@ fun <T> ExpressiveNavigationBar(
                     destinations.forEachIndexed { index, dest ->
                         val isSelected = index == selectedIndex
                         val iconScale by animateFloatAsState(
-                            targetValue = if (isSelected) 1.14f else 1.0f,
+                            targetValue = if (isSelected) 1.07f else 1.0f,
                             animationSpec = MotionSpecs.expressiveSpring(visibilityThreshold = 0.005f),
                             label = "navIconScale_$index"
                         )
@@ -717,46 +707,34 @@ fun <T> ExpressiveNavigationBar(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
+                                .semantics { selected = isSelected }
                                 .clip(CircleShape)
                                 .bouncyClick(
-                                    pressedScale = 0.92f,
+                                    pressedScale = 0.96f,
                                     showIndication = false,
                                     role = Role.Tab,
-                                    onClick = {
-                                        if (!isSelected) {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            onSelect(dest.route)
-                                        }
-                                    }
+                                    onClick = { if (!isSelected) onSelect(dest.route) }
                                 ),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center
                         ) {
                             CompositionLocalProvider(LocalContentColor provides contentColor) {
-                                AnimatedContent(
-                                    targetState = isSelected,
-                                    transitionSpec = {
-                                        MotionSpecs.PopEnter togetherWith MotionSpecs.PopExit
-                                    },
-                                    label = "navIconSwap_$index"
-                                ) { selected ->
-                                    Icon(
-                                        imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                                        contentDescription = dest.label,
-                                        modifier = Modifier
-                                            .size(21.dp)
-                                            .graphicsLayer {
-                                                scaleX = iconScale
-                                                scaleY = iconScale
-                                            }
-                                    )
-                                }
+                                Icon(
+                                    imageVector = if (isSelected) dest.selectedIcon else dest.unselectedIcon,
+                                    contentDescription = if (showLabels) null else dest.label,
+                                    modifier = Modifier
+                                        .size(22.dp)
+                                        .graphicsLayer {
+                                            scaleX = iconScale
+                                            scaleY = iconScale
+                                        }
+                                )
                                 if (showLabels) {
                                     Spacer(modifier = Modifier.height(2.dp))
                                     Text(
                                         text = dest.label,
                                         style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                                         maxLines = 1
                                     )
                                 }

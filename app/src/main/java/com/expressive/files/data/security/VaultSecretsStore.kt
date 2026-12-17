@@ -1,5 +1,6 @@
 package com.expressive.files.data.security
 
+import kotlinx.coroutines.flow.flowOn
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.core.DataStoreFactory
@@ -26,8 +27,19 @@ data class VaultSecretsState(
     val salt: String = "",
     val useFingerprint: Boolean = false,
     val useFaceLock: Boolean = false,
-    val migratedFromLegacy: Boolean = false
+    val migratedFromLegacy: Boolean = false,
+    val failedAttempts: Int = 0,
+    val lockoutUntilEpochMs: Long = 0L,
+    val elapsedDeadline: Long = 0L,
+    val boot: Int = -1,
+    val recoveryRequired: Boolean = false
 )
+
+sealed interface VaultUnlockAttemptResult {
+    data object Success : VaultUnlockAttemptResult
+    data class Invalid(val failedAttempts: Int, val attemptsUntilLockout: Int) : VaultUnlockAttemptResult
+    data class LockedOut(val remainingMs: Long, val lockoutUntilEpochMs: Long) : VaultUnlockAttemptResult
+}
 
 internal interface LegacyVaultAuthBridge {
     suspend fun readLegacy(): VaultSecretsState?
@@ -35,16 +47,22 @@ internal interface LegacyVaultAuthBridge {
 }
 
 /**
- * Tink AEAD-encrypted DataStore storing Vault PIN/password/pattern digests and biometric lock config,
- * upgrading credential hashing to PBKDF2-HMAC-SHA256 while maintaining backward compatibility for
+ * Tink AEAD-encrypted DataStore storing Vault PIN/password/pattern digests, biometric lock config,
+ * and persistent exponential-backoff brute-force lockout state (`failedAttempts`, `lockoutUntilEpochMs`).
+ * Upgrades credential hashing to PBKDF2-HMAC-SHA256 while maintaining backward compatibility for
  * legacy v2.6-v2.8 SHA-256 digests and performing lazy verified migration from plaintext DataStore.
  */
 internal class VaultSecretsStore internal constructor(
     private val dataStore: DataStore<VaultSecretsState>,
-    private val legacyBridge: LegacyVaultAuthBridge
+    private val legacyBridge: LegacyVaultAuthBridge,
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
+    private val elapsedMs: () -> Long = clockMs,
+    private val boot: Int = -1,
+    private val hasFiles: () -> Boolean = { false }
 ) {
 
     private val migrationMutex = Mutex()
+    private val attemptMutex = Mutex()
 
     @Volatile
     private var migrationChecked = false
@@ -52,6 +70,7 @@ internal class VaultSecretsStore internal constructor(
     val vaultSecurityFlow: Flow<VaultSecuritySettings> = dataStore.data
         .onStart { ensureMigrated() }
         .map { it.toSettings() }
+        .flowOn(kotlinx.coroutines.Dispatchers.IO)
 
     suspend fun ensureMigrated(): VaultSecretsState {
         val initial = dataStore.data.first()
@@ -62,7 +81,7 @@ internal class VaultSecretsStore internal constructor(
                 migrationChecked = true
                 return@withLock current
             }
-            val legacy = runCatching { legacyBridge.readLegacy() }.getOrNull()
+            val legacy = legacyBridge.readLegacy()
             val updated = if (legacy != null && legacy.credentialHash.isNotEmpty() && current.credentialHash.isEmpty()) {
                 val target = legacy.copy(migratedFromLegacy = true)
                 dataStore.updateData { target }
@@ -89,7 +108,7 @@ internal class VaultSecretsStore internal constructor(
         useFingerprint: Boolean,
         useFaceLock: Boolean
     ) {
-        ensureMigrated()
+        check(!ensureMigrated().toSettings().recoveryRequired)
         dataStore.updateData { current ->
             if (rawSecret != null) {
                 val saltHex = generateSaltHex()
@@ -99,7 +118,9 @@ internal class VaultSecretsStore internal constructor(
                     credentialHash = "$PBKDF2_PREFIX${pbkdf2Hex(saltHex, rawSecret)}",
                     useFingerprint = useFingerprint,
                     useFaceLock = useFaceLock,
-                    migratedFromLegacy = true
+                    migratedFromLegacy = true,
+                    failedAttempts = 0,
+                    lockoutUntilEpochMs = 0L
                 )
             } else {
                 current.copy(
@@ -111,6 +132,80 @@ internal class VaultSecretsStore internal constructor(
             }
         }
     }
+
+    suspend fun verifyAndRecordAttempt(candidate: String): VaultUnlockAttemptResult {
+        ensureMigrated()
+        return attemptMutex.withLock {
+            val current = dataStore.data.first()
+            val now = clockMs()
+            check(!current.toSettings().recoveryRequired)
+            val remaining = current.remainingMs()
+            if (remaining > 0) {
+                return@withLock VaultUnlockAttemptResult.LockedOut(
+                    remainingMs = remaining,
+                    lockoutUntilEpochMs = current.lockoutUntilEpochMs
+                )
+            }
+            val settings = current.toSettings()
+            if (verifyVaultSecret(settings, candidate)) {
+                if (current.failedAttempts != 0 || current.lockoutUntilEpochMs != 0L) {
+                    dataStore.updateData { it.copy(failedAttempts = 0, lockoutUntilEpochMs = 0L) }
+                }
+                VaultUnlockAttemptResult.Success
+            } else {
+                val nextAttempts = current.failedAttempts + 1
+                val backoffMs = computeBackoffMs(nextAttempts)
+                val nextLockoutUntil = if (backoffMs > 0L) now + backoffMs else 0L
+                dataStore.updateData {
+                    it.copy(
+                        failedAttempts = nextAttempts,
+                    lockoutUntilEpochMs = nextLockoutUntil,
+                    elapsedDeadline = elapsedMs() + backoffMs,
+                    boot = boot
+                    )
+                }
+                if (backoffMs > 0L) {
+                    VaultUnlockAttemptResult.LockedOut(
+                        remainingMs = backoffMs,
+                        lockoutUntilEpochMs = nextLockoutUntil
+                    )
+                } else {
+                    VaultUnlockAttemptResult.Invalid(
+                        failedAttempts = nextAttempts,
+                        attemptsUntilLockout = (LOCKOUT_THRESHOLD - nextAttempts).coerceAtLeast(0)
+                    )
+                }
+            }
+        }
+    }
+
+    suspend fun resetLockout(): Boolean {
+        ensureMigrated()
+        return attemptMutex.withLock {
+            val current = dataStore.data.first()
+            if (current.remainingMs() > 0 || !current.toSettings().isConfigured || current.recoveryRequired) return@withLock false
+            if (current.failedAttempts != 0 || current.lockoutUntilEpochMs != 0L) {
+                dataStore.updateData { it.copy(failedAttempts = 0, lockoutUntilEpochMs = 0L) }
+            }
+            true
+        }
+    }
+
+    suspend fun resetAfterConfirmation(context: Context) = attemptMutex.withLock {
+        check(dataStore.data.first().toSettings().recoveryRequired)
+        for (name in listOf("vault", "vault_meta")) {
+            val directory = java.io.File(context.filesDir, name)
+            check(!directory.exists() || directory.deleteRecursively()) { "Unable to clear old Vault" }
+        }
+        TinkKeyManager.resetVaultKeys(context)
+        dataStore.updateData { VaultSecretsState(migratedFromLegacy = true) }
+    }
+
+    private fun VaultSecretsState.remainingMs(): Long = when {
+        lockoutUntilEpochMs == 0L -> 0L
+        boot >= 0 && boot == this@VaultSecretsStore.boot -> elapsedDeadline - elapsedMs()
+        else -> lockoutUntilEpochMs - clockMs()
+    }.coerceAtLeast(0L)
 
     fun verifyVaultSecret(settings: VaultSecuritySettings, candidate: String): Boolean {
         if (!settings.isConfigured) return false
@@ -134,7 +229,12 @@ internal class VaultSecretsStore internal constructor(
             credentialHash = credentialHash,
             salt = salt,
             useFingerprint = useFingerprint,
-            useFaceLock = useFaceLock
+            useFaceLock = useFaceLock,
+            failedAttempts = failedAttempts,
+            lockoutUntilEpochMs = lockoutUntilEpochMs,
+            elapsedDeadline = if (this.boot >= 0 && this.boot == this@VaultSecretsStore.boot && lockoutUntilEpochMs != 0L) elapsedDeadline else 0L,
+            ready = true,
+            recoveryRequired = recoveryRequired || ((lockType == VaultAuthType.NONE || credentialHash.isBlank()) && hasFiles())
         )
     }
 
@@ -165,9 +265,22 @@ internal class VaultSecretsStore internal constructor(
     }
 
     companion object {
+        const val LOCKOUT_THRESHOLD = 5
         private const val PBKDF2_PREFIX = "v2:"
         private const val PBKDF2_ITERATIONS = 100_000
         private val stores = ConcurrentHashMap<String, DataStore<VaultSecretsState>>()
+
+        /**
+         * Exponential backoff escalation once [failedAttempts] reaches 5:
+         * 5 -> 30s, 6 -> 1m, 7 -> 5m, 8+ -> 15m.
+         */
+        fun computeBackoffMs(failedAttempts: Int): Long = when {
+            failedAttempts < LOCKOUT_THRESHOLD -> 0L
+            failedAttempts == 5 -> 30_000L
+            failedAttempts == 6 -> 60_000L
+            failedAttempts == 7 -> 300_000L
+            else -> 900_000L
+        }
 
         fun create(context: Context, legacyBridge: LegacyVaultAuthBridge): VaultSecretsStore {
             val appCtx = context.applicationContext
@@ -182,7 +295,13 @@ internal class VaultSecretsStore internal constructor(
                     produceFile = { appCtx.dataStoreFile("vault_secrets_v2.tink") }
                 )
             }
-            return VaultSecretsStore(store, legacyBridge)
+            return VaultSecretsStore(store, legacyBridge,
+                elapsedMs = { android.os.SystemClock.elapsedRealtime() },
+                boot = android.provider.Settings.Global.getInt(appCtx.contentResolver, android.provider.Settings.Global.BOOT_COUNT, -1),
+                hasFiles = {
+                    val dir = java.io.File(appCtx.filesDir, "vault")
+                    dir.exists() && dir.list()?.isEmpty() != true
+                })
         }
     }
 }

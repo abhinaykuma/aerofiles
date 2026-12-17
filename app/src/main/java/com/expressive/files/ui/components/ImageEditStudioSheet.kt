@@ -30,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Compress
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.GridOn
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.LinkOff
@@ -87,6 +88,7 @@ fun ImageStudioToolSheetContent(
     var selectedSource by remember { mutableStateOf<String?>(null) }
     var sourceInfo by remember { mutableStateOf<ImageSourceInfo?>(null) }
     var isProcessing by remember { mutableStateOf(false) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
     var resultInfo by remember { mutableStateOf<CompressedImageResult?>(null) }
     var outputFormat by remember { mutableStateOf(ImageOutputFormat.JPG) }
 
@@ -110,17 +112,25 @@ fun ImageStudioToolSheetContent(
     ) { uri ->
         if (uri != null) {
             selectedSource = uri.toString()
+            sourceInfo = null
             resultInfo = null
+            errorMessage = null
         }
     }
 
     LaunchedEffect(selectedSource) {
         val src = selectedSource ?: return@LaunchedEffect
-        ImageProcessor.inspectImageSource(context, src).onSuccess { info ->
-            sourceInfo = info
-            widthText = info.width.toString()
-            heightText = info.height.toString()
-        }
+        errorMessage = null
+        ImageProcessor.inspectImageSource(context, src)
+            .onSuccess { info ->
+                sourceInfo = info
+                widthText = info.width.toString()
+                heightText = info.height.toString()
+            }
+            .onFailure { err ->
+                sourceInfo = null
+                errorMessage = err.message ?: "Unable to read selected image"
+            }
     }
 
     Column(
@@ -146,6 +156,7 @@ fun ImageStudioToolSheetContent(
                     onClick = {
                         activeMode = mode
                         resultInfo = null
+                        errorMessage = null
                         if (mode == ImageEditMode.TARGET_KB &&
                             outputFormat !in listOf(ImageOutputFormat.JPG, ImageOutputFormat.JPEG, ImageOutputFormat.WEBP)
                         ) {
@@ -242,7 +253,11 @@ fun ImageStudioToolSheetContent(
                     availableFormats.forEach { fmt ->
                         BouncyFilterChip(
                             selected = outputFormat == fmt,
-                            onClick = { outputFormat = fmt },
+                            onClick = {
+                                outputFormat = fmt
+                                errorMessage = null
+                                resultInfo = null
+                            },
                             label = fmt.ext.uppercase()
                         )
                     }
@@ -287,16 +302,26 @@ fun ImageStudioToolSheetContent(
                         )
                     }
                 }
+                errorMessage?.let { msg -> ImageErrorBanner(msg) }
                 BouncyButton(
                     onClick = {
                         val src = selectedSource ?: return@BouncyButton
                         val kb = targetKbText.toIntOrNull()?.coerceAtLeast(5) ?: 100
                         isProcessing = true
+                        errorMessage = null
+                        resultInfo = null
                         scope.launch {
-                            ImageProcessor.compressToTargetKb(context, src, kb, outputFormat)
-                                .onSuccess { res -> resultInfo = res }
-                                .onFailure { onStatusMessage("Compress failed: ${it.message}") }
-                            isProcessing = false
+                            try {
+                                ImageProcessor.compressToTargetKb(context, src, kb, outputFormat)
+                                    .onSuccess { res -> resultInfo = res }
+                                    .onFailure { err ->
+                                        val msg = "Compress failed: ${err.message ?: "Unable to decode image"}"
+                                        errorMessage = msg
+                                        onStatusMessage(msg)
+                                    }
+                            } finally {
+                                isProcessing = false
+                            }
                         }
                     },
                     enabled = selectedSource != null && !isProcessing,
@@ -339,20 +364,30 @@ fun ImageStudioToolSheetContent(
                     )
                 }
 
+                errorMessage?.let { msg -> ImageErrorBanner(msg) }
                 BouncyButton(
                     onClick = {
                         val src = selectedSource ?: return@BouncyButton
                         isProcessing = true
+                        errorMessage = null
+                        resultInfo = null
                         scope.launch {
-                            ImageProcessor.compressPixels(
-                                context = context,
-                                sourceUriOrPath = src,
-                                scalePercent = pixelScalePct.toInt(),
-                                quality = pixelQuality.toInt(),
-                                outputFormat = outputFormat
-                            ).onSuccess { res -> resultInfo = res }
-                                .onFailure { onStatusMessage("Pixel compress failed: ${it.message}") }
-                            isProcessing = false
+                            try {
+                                ImageProcessor.compressPixels(
+                                    context = context,
+                                    sourceUriOrPath = src,
+                                    scalePercent = pixelScalePct.toInt(),
+                                    quality = pixelQuality.toInt(),
+                                    outputFormat = outputFormat
+                                ).onSuccess { res -> resultInfo = res }
+                                    .onFailure { err ->
+                                        val msg = "Pixel compress failed: ${err.message ?: "Unable to decode image"}"
+                                        errorMessage = msg
+                                        onStatusMessage(msg)
+                                    }
+                            } finally {
+                                isProcessing = false
+                            }
                         }
                     },
                     enabled = selectedSource != null && !isProcessing,
@@ -433,20 +468,30 @@ fun ImageStudioToolSheetContent(
 
                 val wVal = widthText.toIntOrNull() ?: origW
                 val hVal = heightText.toIntOrNull() ?: origH
+                errorMessage?.let { msg -> ImageErrorBanner(msg) }
                 BouncyButton(
                     onClick = {
                         val src = selectedSource ?: return@BouncyButton
                         isProcessing = true
+                        errorMessage = null
+                        resultInfo = null
                         scope.launch {
-                            ImageProcessor.resizeDimensions(
-                                context = context,
-                                sourceUriOrPath = src,
-                                targetWidth = wVal,
-                                targetHeight = hVal,
-                                outputFormat = outputFormat
-                            ).onSuccess { res -> resultInfo = res }
-                                .onFailure { onStatusMessage("Resize failed: ${it.message}") }
-                            isProcessing = false
+                            try {
+                                ImageProcessor.resizeDimensions(
+                                    context = context,
+                                    sourceUriOrPath = src,
+                                    targetWidth = wVal,
+                                    targetHeight = hVal,
+                                    outputFormat = outputFormat
+                                ).onSuccess { res -> resultInfo = res }
+                                    .onFailure { err ->
+                                        val msg = "Resize failed: ${err.message ?: "Unable to decode image"}"
+                                        errorMessage = msg
+                                        onStatusMessage(msg)
+                                    }
+                            } finally {
+                                isProcessing = false
+                            }
                         }
                     },
                     enabled = selectedSource != null && !isProcessing,
@@ -491,19 +536,29 @@ fun ImageStudioToolSheetContent(
                         }
                     }
                 }
+                errorMessage?.let { msg -> ImageErrorBanner(msg) }
                 BouncyButton(
                     onClick = {
                         val src = selectedSource ?: return@BouncyButton
                         isProcessing = true
+                        errorMessage = null
+                        resultInfo = null
                         scope.launch {
-                            ImageProcessor.convertPhotoFormat(
-                                context = context,
-                                sourceUriOrPath = src,
-                                outputFormat = outputFormat,
-                                quality = convertQuality.toInt()
-                            ).onSuccess { res -> resultInfo = res }
-                                .onFailure { onStatusMessage("Format conversion failed: ${it.message}") }
-                            isProcessing = false
+                            try {
+                                ImageProcessor.convertPhotoFormat(
+                                    context = context,
+                                    sourceUriOrPath = src,
+                                    outputFormat = outputFormat,
+                                    quality = convertQuality.toInt()
+                                ).onSuccess { res -> resultInfo = res }
+                                    .onFailure { err ->
+                                        val msg = "Format conversion failed: ${err.message ?: "Unable to decode image"}"
+                                        errorMessage = msg
+                                        onStatusMessage(msg)
+                                    }
+                            } finally {
+                                isProcessing = false
+                            }
                         }
                     },
                     enabled = selectedSource != null && !isProcessing,
@@ -514,6 +569,10 @@ fun ImageStudioToolSheetContent(
         }
 
         resultInfo?.let { res ->
+            val savedDirLabel = res.outputFile.parentFile?.let { p ->
+                val gp = p.parentFile?.name
+                if (!gp.isNullOrBlank()) "$gp/${p.name}" else p.name
+            } ?: "AeroFiles"
             Surface(
                 shape = RoundedCornerShape(18.dp),
                 color = MaterialTheme.colorScheme.primaryContainer,
@@ -523,7 +582,7 @@ fun ImageStudioToolSheetContent(
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Rounded.CheckCircle, contentDescription = null)
-                        Text("Saved to Pictures/AeroFiles", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        Text("Saved to $savedDirLabel", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                     }
                     Text(
                         text = "${res.outputFile.name}\n${res.width} × ${res.height} px • ${formatFileSize(res.originalBytes)} → ${formatFileSize(res.outputBytes)}",
@@ -587,7 +646,7 @@ fun PrivacyPolicySheetContent(onClose: () -> Unit) {
 
         listOf(
             "Local-Only Storage & Indexing" to "All directory browsing, smart categorisation, deep document search (PDF, Word, PPT, Excel, text), image compression, and automation rules run strictly on your device. Zero files or filenames are ever uploaded.",
-            "Encrypted Private Vault" to "Vault files use local AES256-GCM encryption (AndroidX Security) and salted SHA-256 lock verification with allowBackup=\"false\". Your PIN, Password, Pattern, and biometric flags never leave your phone.",
+            "Encrypted Private Vault" to "Vault files use local AES256-GCM streaming encryption (Tink StreamingAead with Android Keystore key wrapping) and salted SHA-256 / hardware-backed verification with allowBackup=\"false\". Your PIN, Password, Pattern, and biometric flags never leave your phone.",
             "Optional Network Features Only" to "Network connections happen only when you start Wi-Fi PC Transfer on your local Wi-Fi, connect to your own SMB/FTP/WebDAV server, or check GitHub Releases for AeroFiles updates.",
             "Zero Ads, Trackers, or Telemetry" to "AeroFiles contains zero analytics SDKs, zero ad networks, and zero background data harvesting."
         ).forEach { (heading, body) ->
@@ -608,5 +667,24 @@ fun PrivacyPolicySheetContent(onClose: () -> Unit) {
             text = "Close",
             modifier = Modifier.fillMaxWidth()
         )
+    }
+}
+
+@Composable
+private fun ImageErrorBanner(message: String) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.errorContainer,
+        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(Icons.Rounded.ErrorOutline, contentDescription = null, modifier = Modifier.size(18.dp))
+            Text(text = message, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+        }
     }
 }

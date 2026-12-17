@@ -111,12 +111,11 @@ fun FileActionSheets(
     onBatchRename: (List<Pair<String, String>>) -> Unit,
     onExportApk: (InstalledAppInfo) -> Unit,
     onInstallApk: (InstalledAppInfo) -> Unit,
-    onToggleWifiServer: () -> Unit,
+    onToggleWifiServer: (String?) -> Unit,
     onSaveJanitorRule: (JanitorRule) -> Unit,
     onStartAppUpdate: () -> Unit,
     onDismissUpdate: () -> Unit,
     onSaveVaultSetup: (VaultAuthType, String?, Boolean, Boolean, Boolean) -> Unit,
-    onVerifyVaultCredential: (String) -> Boolean,
     onTriggerVaultBiometric: () -> Unit,
     onRefreshAll: () -> Unit,
     onStatusMessage: (String) -> Unit
@@ -428,7 +427,7 @@ private fun FileDetailsSheetContent(
             Text(file.name, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text("${file.sizeLabel} • ${file.modifiedLabel}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        BouncyIconButton(
+        if (!file.isEncrypted) BouncyIconButton(
             onClick = onToggleBookmark,
             icon = if (file.isBookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
             contentDescription = "Bookmark",
@@ -453,7 +452,7 @@ private fun FileDetailsSheetContent(
         Spacer(modifier = Modifier.height(12.dp))
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             BouncyButton(onClick = onOpenBuiltIn, leadingIcon = Icons.Rounded.Visibility, text = "Open Viewer", modifier = Modifier.weight(1f))
-            BouncyButton(
+                if (!file.isEncrypted) BouncyButton(
                 onClick = onOpenExternal,
                 leadingIcon = Icons.AutoMirrored.Rounded.OpenInNew,
                 text = if (file.category == FileCategory.APKS) "Install APK" else "Open With…",

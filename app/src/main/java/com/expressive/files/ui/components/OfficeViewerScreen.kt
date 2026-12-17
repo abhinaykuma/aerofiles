@@ -170,7 +170,7 @@ fun OfficeViewerScreen(
                 contentDescription = "Zoom in",
                 size = 38.dp
             )
-            BouncyIconButton(
+                if (!file.isEncrypted) BouncyIconButton(
                 onClick = {
                     FileOpener.openExternally(context, file).onFailure {
                         onStatusMessage(it.message ?: "No external Office app installed")

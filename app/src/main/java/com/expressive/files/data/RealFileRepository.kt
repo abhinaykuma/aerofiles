@@ -1,5 +1,7 @@
 package com.expressive.files.data
 
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.flow.first
 import android.content.ContentUris
 import android.content.Context
 import android.media.MediaScannerConnection
@@ -10,6 +12,7 @@ import android.os.StatFs
 import android.os.storage.StorageManager
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import com.expressive.files.domain.fileops.AtomicFileOperations
 import com.expressive.files.ui.components.PowerPointParser
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
@@ -83,7 +86,9 @@ class RealFileRepository(
     )
 
     // Incremental in-memory PDF/text index: path -> (lastModifiedMillis, extractedLowerText)
-    private val contentIndexCache = ConcurrentHashMap<String, Pair<Long, String>>()
+    private val contentIndexCache = object : android.util.LruCache<String, Pair<Long, String>>(8 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Pair<Long, String>) = 64 + 2 * (key.length + value.second.length)
+    }
 
     // Warmed file-catalog cache to avoid redundant full MediaStore + 3500-file disk walks per keystroke
     @Volatile
@@ -246,7 +251,7 @@ class RealFileRepository(
         val recents = allIndexed.sortedByDescending { it.modifiedMillis }.take(30)
         val bookmarked = bookmarks.mapNotNull { path ->
             val f = File(path)
-            if (f.exists()) fileToItem(f, StorageVolumeKind.INTERNAL, bookmarks, colorTags) else null
+            if (f.exists() && !AtomicFileOperations.isSameOrDescendant(vaultDir, f)) fileToItem(f, StorageVolumeKind.INTERNAL, bookmarks, colorTags) else null
         }.distinctBy { it.path }
 
         val bucketCategories = listOf(
@@ -383,7 +388,7 @@ class RealFileRepository(
             }
             FileCategory.BOOKMARKS -> bookmarks.mapNotNull { path ->
                 val f = File(path)
-                if (f.exists()) fileToItem(f, StorageVolumeKind.INTERNAL, bookmarks, colorTags) else null
+                if (f.exists() && !AtomicFileOperations.isSameOrDescendant(vaultDir, f)) fileToItem(f, StorageVolumeKind.INTERNAL, bookmarks, colorTags) else null
             }
             FileCategory.RECENTS -> queryAllMediaStoreFiles(bookmarks, colorTags)
                 .sortedByDescending { it.modifiedMillis }
@@ -545,7 +550,7 @@ class RealFileRepository(
                             val cached = contentIndexCache[item.path]
                             if (cached == null || cached.first != item.modifiedMillis) {
                                 val extracted = extractSearchableText(item.path, ext)
-                                contentIndexCache[item.path] = item.modifiedMillis to extracted
+                                contentIndexCache.put(item.path, item.modifiedMillis to extracted)
                             }
                         } else {
                             val file = File(item.path)
@@ -553,7 +558,7 @@ class RealFileRepository(
                                 val cached = contentIndexCache[file.absolutePath]
                                 if (cached == null || cached.first != file.lastModified()) {
                                     val extracted = extractSearchableText(file.absolutePath, ext)
-                                    contentIndexCache[file.absolutePath] = file.lastModified() to extracted
+                                    contentIndexCache.put(file.absolutePath, file.lastModified() to extracted)
                                 }
                             }
                         }
@@ -758,7 +763,7 @@ class RealFileRepository(
             cached.second
         } else {
             val extracted = extractSearchableText(pathOrUri, ext)
-            contentIndexCache[cacheKey] = stamp to extracted
+            contentIndexCache.put(cacheKey, stamp to extracted)
             extracted
         }
         return extractSnippet(text, lowerNeedle)
@@ -798,7 +803,7 @@ class RealFileRepository(
                 }
                 "ppt", "pptx" -> {
                     withResolvedReadablePath(pathOrUri, ext) { localPath ->
-                        val deck = PowerPointParser.parsePresentation(localPath)
+                        val deck = PowerPointParser.parsePresentation(localPath, decodeImages = false)
                         deck.slides.joinToString("\n") { s ->
                             buildString {
                                 if (s.title.isNotBlank()) appendLine(s.title)
@@ -827,7 +832,7 @@ class RealFileRepository(
                     }.orEmpty()
                 }
             }
-        }.getOrDefault("")
+        }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.getOrDefault("")
     }
 
     private fun openStreamForPathOrUri(pathOrUri: String): InputStream? {
@@ -878,6 +883,7 @@ class RealFileRepository(
     }
 
     companion object {
+        private val trashMutex = kotlinx.coroutines.sync.Mutex()
         private val SEARCHABLE_CONTENT_EXTS = setOf(
             "pdf", "doc", "docx", "ppt", "pptx", "xls", "xlsx", "epub",
             "txt", "md", "csv", "tsv", "log", "json", "xml", "html", "htm",
@@ -1241,7 +1247,7 @@ class RealFileRepository(
 
                 override fun visitFileFailed(file: Path, exc: IOException?): FileVisitResult = FileVisitResult.CONTINUE
             })
-        }
+        }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
 
         val sizeCollisions = bySize.entries.filter { it.value.size >= 2 }
         if (sizeCollisions.isEmpty()) return@withContext emptyList()
@@ -1383,15 +1389,20 @@ class RealFileRepository(
             val target = File(parentPath, safeName)
             if (target.exists()) throw IllegalStateException("\"$safeName\" already exists")
             if (!target.mkdirs()) throw IllegalStateException("Cannot create folder here")
-            scanMedia(listOf(target.absolutePath))
+            val scanPaths = mutableListOf(target.absolutePath)
+            collectMediaScanPaths(target, scanPaths)
+            scanMedia(scanPaths.distinct())
             target
         }
     }
 
     suspend fun renameFile(path: String, newName: String): Result<File> = withContext(Dispatchers.IO) {
+        val src = File(path)
+        if (!src.exists()) return@withContext Result.failure(IllegalStateException("File not found"))
+        if (src.parentFile?.absolutePath == vaultDir.absolutePath) {
+            return@withContext vaultDelegate.renameVaultItem(path, newName)
+        }
         runCatching {
-            val src = File(path)
-            if (!src.exists()) throw IllegalStateException("File not found")
             val parent = src.parentFile ?: throw IllegalStateException("Cannot resolve parent directory")
             val safeName = com.expressive.files.domain.fileops.AtomicFileOperations.validateSingleSegmentName(newName)
             val dest = File(parent, safeName)
@@ -1401,6 +1412,14 @@ class RealFileRepository(
                 return@runCatching dest
             }
             if (dest.exists()) throw IllegalStateException("\"$safeName\" already exists")
+            if (src.isDirectory && AtomicFileOperations.canonicalPathSafe(src) != AtomicFileOperations.canonicalPathSafe(dest)) {
+                val mediaPaths = mutableListOf(path, dest.absolutePath)
+                collectMediaScanPaths(src, mediaPaths)
+                if (!src.renameTo(dest)) throw IllegalStateException("Rename failed")
+                collectMediaScanPaths(dest, mediaPaths)
+                scanMedia(mediaPaths.distinct())
+                return@runCatching dest
+            }
             if (!src.renameTo(dest)) throw IllegalStateException("Rename failed")
             scanMedia(listOf(path, dest.absolutePath))
             dest
@@ -1448,6 +1467,7 @@ class RealFileRepository(
                     com.expressive.files.domain.fileops.AtomicFileOperations.canonicalPathSafe(src)
                 ) continue
                 if (target.exists() && !move) target = uniqueChild(destDir, src.name)
+                val oldNested = if (move) buildList { collectMediaScanPaths(src, this) } else emptyList()
                 val ok = if (move) {
                     com.expressive.files.domain.fileops.AtomicFileOperations.atomicMove(src, target)
                 } else {
@@ -1459,7 +1479,8 @@ class RealFileRepository(
                 if (ok) {
                     count++
                     scanPaths += target.absolutePath
-                    if (move) scanPaths += src.absolutePath
+                    collectMediaScanPaths(target, scanPaths)
+                    if (move) scanPaths.addAll(oldNested)
                 }
             }
             if (scanPaths.isNotEmpty()) scanMedia(scanPaths)
@@ -1488,33 +1509,33 @@ class RealFileRepository(
     // Managed Recycle Bin
     suspend fun moveToTrash(paths: List<String>): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
-            val meta = dataStore.getTrashMetadata().toMutableMap()
             var count = 0
             val scanPaths = mutableListOf<String>()
-            for (path in paths) {
-                val src = File(path)
-                if (!src.exists()) continue
-                val origSize = directorySize(src)
-                val dest = uniqueChild(trashDir, src.name)
-                val moved = runCatching {
-                    com.expressive.files.domain.fileops.AtomicFileOperations.atomicMove(src, dest)
-                }.getOrDefault(false)
-                if (moved) {
-                    meta[dest.absolutePath] = TrashMetadata(
-                        trashPath = dest.absolutePath,
-                        originalPath = src.absolutePath,
-                        originalName = src.name,
-                        deletedAtMillis = System.currentTimeMillis(),
-                        sizeBytes = origSize
-                    )
-                    scanPaths += src.absolutePath
-                    count++
+            try {
+                for (path in paths) {
+                    val src = File(path)
+                    if (!src.exists()) continue
+                    collectMediaScanPaths(src, scanPaths)
+                    val size = directorySize(src)
+                    trashMutex.withLock {
+                        val dest = uniqueChild(trashDir, src.name)
+                        val metadata = TrashMetadata(dest.absolutePath, path, src.name, System.currentTimeMillis(), size)
+                        var moved = false
+                        try {
+                            moved = AtomicFileOperations.atomicMove(src, dest)
+                            if (moved) count++
+                        } catch (_: IOException) {
+                            // Continue with the remaining items. Partial directory moves still need metadata.
+                        } finally {
+                            if (moved || dest.exists()) dataStore.updateTrashMetadata(dest.absolutePath, metadata)
+                        }
+                    }
                 }
+            } finally {
+                if (scanPaths.isNotEmpty()) scanMedia(scanPaths)
             }
-            dataStore.saveTrashMetadata(meta)
-            if (scanPaths.isNotEmpty()) scanMedia(scanPaths)
             count
-        }
+        }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
     }
 
     private fun resolveRestoreTarget(originalPath: String?, fallbackName: String): File {
@@ -1534,21 +1555,23 @@ class RealFileRepository(
         runCatching {
             val src = File(trashPath)
             if (!src.exists()) throw IllegalStateException("Trash item missing")
-            val metaMap = dataStore.getTrashMetadata().toMutableMap()
+            val metaMap = dataStore.getTrashMetadata()
             val meta = metaMap[trashPath]
             val target = resolveRestoreTarget(meta?.originalPath, src.name)
             val moved = com.expressive.files.domain.fileops.AtomicFileOperations.atomicMove(src, target)
             if (!moved) throw IllegalStateException("Could not restore \"${src.name}\"")
-            metaMap.remove(trashPath)
-            dataStore.saveTrashMetadata(metaMap)
-            scanMedia(listOf(target.absolutePath))
+            dataStore.updateTrashMetadata(trashPath)
+
+            val scanPaths = mutableListOf(target.absolutePath)
+            collectMediaScanPaths(target, scanPaths)
+            scanMedia(scanPaths.distinct())
             target.absolutePath
         }
     }
 
     suspend fun restoreManyFromTrash(trashPaths: List<String>): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
-            val metaMap = dataStore.getTrashMetadata().toMutableMap()
+            val metaMap = dataStore.getTrashMetadata()
             val scanned = mutableListOf<String>()
             var restored = 0
             for (trashPath in trashPaths) {
@@ -1560,12 +1583,13 @@ class RealFileRepository(
                     com.expressive.files.domain.fileops.AtomicFileOperations.atomicMove(src, target)
                 }.getOrDefault(false)
                 if (moved) {
-                    metaMap.remove(trashPath)
+                    dataStore.updateTrashMetadata(trashPath)
                     scanned += target.absolutePath
+                    collectMediaScanPaths(target, scanned)
                     restored++
                 }
             }
-            dataStore.saveTrashMetadata(metaMap)
+
             if (scanned.isNotEmpty()) scanMedia(scanned)
             restored
         }
@@ -1573,18 +1597,22 @@ class RealFileRepository(
 
     suspend fun shredPermanently(paths: List<String>): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
-            val metaMap = dataStore.getTrashMetadata().toMutableMap()
             var count = 0
             val scanPaths = mutableListOf<String>()
             for (path in paths) {
                 val file = File(path)
                 if (!file.exists()) continue
                 shredFileRecursive(file)
-                metaMap.remove(path)
+                if (file.exists()) continue
+                if (file.parentFile == vaultDir) {
+                    val sidecar = File(vaultMetaDir, "${file.name}.meta")
+                    if (sidecar.exists()) shredFileRecursive(sidecar)
+                }
+                dataStore.updateTrashMetadata(path)
                 scanPaths += path
                 count++
             }
-            dataStore.saveTrashMetadata(metaMap)
+
             if (scanPaths.isNotEmpty()) scanMedia(scanPaths)
             count
         }
@@ -1613,8 +1641,13 @@ class RealFileRepository(
     }
 
     // Encrypted Biometric Private Vault (Tink StreamingAead AERO_V2 + legacy EncryptedFile via VaultCryptoDelegate)
-    suspend fun encryptIntoVault(sourcePath: String): Result<File> =
-        vaultDelegate.encryptIntoVault(sourcePath)
+    suspend fun encryptIntoVault(sourcePath: String): Result<File> {
+        val settings = dataStore.vaultSecurityFlow.first()
+        if (!settings.isConfigured || settings.recoveryRequired) {
+            return Result.failure(IllegalStateException("Set up the Vault lock before adding files"))
+        }
+        return vaultDelegate.encryptIntoVault(sourcePath)
+    }
 
     suspend fun readVaultTextPreview(vaultPath: String, maxBytes: Int = 256_000): Result<Pair<String, Boolean>> =
         vaultDelegate.readVaultTextPreview(vaultPath, maxBytes)
@@ -1644,27 +1677,32 @@ class RealFileRepository(
     suspend fun extractArchive(archivePath: String, destParentPath: String): Result<File> =
         archiveDelegate.extractArchive(archivePath, destParentPath)
 
-    suspend fun readTextPreview(filePath: String, maxBytes: Int = 256_000): Pair<String, Boolean> =
+    suspend fun readTextPreview(
+        filePath: String,
+        maxBytes: Int = VaultCryptoDelegate.DEFAULT_TEXT_PREVIEW_BYTES
+    ): Pair<String, Boolean> =
         withContext(Dispatchers.IO) {
             val ins = openStreamForPathOrUri(filePath) ?: return@withContext ("File not found." to false)
             ins.use { stream ->
-                val buf = ByteArray(maxBytes + 1)
-                var read = 0
-                while (read < buf.size) {
-                    val c = stream.read(buf, read, buf.size - read)
-                    if (c <= 0) break
-                    read += c
-                }
-                val truncated = read > maxBytes
-                val textLen = if (truncated) maxBytes else read
-                String(buf, 0, textLen, Charsets.UTF_8) to truncated
+                VaultCryptoDelegate.readBoundedTextFromStream(stream, maxBytes)
             }
         }
 
     fun scanMedia(paths: List<String>) {
         if (paths.isNotEmpty()) {
             runCatching {
-                MediaScannerConnection.scanFile(context, paths.toTypedArray(), null, null)
+                MediaScannerConnection.scanFile(context, paths.distinct().toTypedArray(), null, null)
+            }
+        }
+    }
+
+    private fun collectMediaScanPaths(root: File, out: MutableList<String>, limit: Int = 500) {
+        if (out.size >= limit) return
+        out += root.absolutePath
+        if (root.isDirectory) {
+            root.listFiles().orEmpty().forEach { child ->
+                if (out.size >= limit) return
+                collectMediaScanPaths(child, out, limit)
             }
         }
     }

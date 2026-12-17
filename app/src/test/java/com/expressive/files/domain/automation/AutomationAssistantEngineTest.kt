@@ -22,7 +22,7 @@ class AutomationAssistantEngineTest {
         assertEquals(AutomationAssistantEngine.AssistantStep.CONFIRM_RULE, next.step)
         val rule = next.readyRule
         assertNotNull(rule)
-        assertEquals(JanitorActionType.MOVE_TO_FOLDER, rule!!.actionType)
+        assertEquals(JanitorActionType.MOVE_TO_FOLDER, requireNotNull(rule).actionType)
         assertEquals(JanitorTriggerType.ON_FILE_CREATED, rule.triggerType)
         assertEquals("/storage/emulated/0/Download", rule.sourceFolderPath)
         assertEquals("/storage/emulated/0/Download/Installers", rule.destinationFolderPath)
@@ -53,7 +53,7 @@ class AutomationAssistantEngineTest {
         assertEquals(AutomationAssistantEngine.AssistantStep.CONFIRM_RULE, session.step)
         val rule = session.readyRule
         assertNotNull(rule)
-        assertEquals(JanitorActionType.MOVE_TO_TRASH, rule!!.actionType)
+        assertEquals(JanitorActionType.MOVE_TO_TRASH, requireNotNull(rule).actionType)
         assertEquals(JanitorTriggerType.PERIODIC_DAILY, rule.triggerType)
         assertEquals(14, rule.minAgeDays)
         assertEquals("/storage/emulated/0/Download", rule.sourceFolderPath)

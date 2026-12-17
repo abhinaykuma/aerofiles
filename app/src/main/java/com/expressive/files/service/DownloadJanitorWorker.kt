@@ -169,7 +169,7 @@ class DownloadJanitorWorker(
                                     } else if (outCanonical.startsWith(targetPrefix)) {
                                         out.parentFile?.mkdirs()
                                         zf.getInputStream(entry).use { ins ->
-                                            AtomicFileOperations.atomicWrite(out) { fos -> ins.copyTo(fos) }
+                                            AtomicFileOperations.atomicWrite(out, allowEmpty = true) { fos -> ins.copyTo(fos) }
                                         }
                                     }
                                 }

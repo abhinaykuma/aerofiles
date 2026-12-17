@@ -50,12 +50,11 @@ internal object LegacyCredentialReader {
      */
     fun readLegacyNetworkSecrets(context: Context): LegacyNetworkPayload? {
         if (!hasLegacyNetworkPrefs(context)) return null
-        return try {
+        return run {
             val prefs = openLegacyEncryptedPrefs(context)
             val rawConnections = prefs.getString("saved_connections", null)
             val connections = if (!rawConnections.isNullOrBlank()) {
-                runCatching { json.decodeFromString<List<NetworkConnectionConfig>>(rawConnections) }
-                    .getOrDefault(emptyList())
+                json.decodeFromString<List<NetworkConnectionConfig>>(rawConnections)
             } else {
                 emptyList()
             }
@@ -72,13 +71,6 @@ internal object LegacyCredentialReader {
             }
             if (connections.isEmpty() && passwords.isEmpty()) null
             else LegacyNetworkPayload(connections = connections, passwords = passwords)
-        } catch (err: Exception) {
-            if (isCryptoOrKeystoreException(err)) {
-                deleteLegacyNetworkCredentials(context)
-                null
-            } else {
-                throw err
-            }
         }
     }
 

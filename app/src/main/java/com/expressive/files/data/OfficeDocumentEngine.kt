@@ -1,12 +1,19 @@
 package com.expressive.files.data
 
 import androidx.compose.runtime.Immutable
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.apache.poi.hssf.usermodel.HSSFWorkbook
 import org.apache.poi.ss.usermodel.Cell
+import org.apache.poi.ss.usermodel.CellType
 import org.apache.poi.ss.usermodel.DataFormatter
+import org.apache.poi.ss.usermodel.DateUtil
+import org.apache.poi.ss.usermodel.FormulaError
 import org.apache.poi.ss.usermodel.FormulaEvaluator
+import org.apache.poi.ss.usermodel.Sheet
 import org.apache.poi.ss.usermodel.WorkbookFactory
 import org.apache.poi.xwpf.usermodel.XWPFDocument
 import java.io.File
@@ -28,13 +35,23 @@ data class SpreadsheetData(
     val headers: List<String>,
     val rows: List<List<String>>,
     val sheetNames: List<String> = emptyList(),
-    val activeSheetIndex: Int = 0
+    val activeSheetIndex: Int = 0,
+    val usedCachedFormulaFallback: Boolean = false
 )
 
 /**
- * Office document reader & lightweight editor powered by Apache POI (poi-ooxml) + CSV.
+ * Office document reader powered by Apache POI (poi-ooxml) + CSV.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 object OfficeDocumentEngine {
+
+    const val MAX_FORMULA_EVAL_FILE_BYTES: Long = 5L * 1024L * 1024L
+    const val MAX_FORMULA_EVAL_CELLS: Int = 10_000
+
+    private val excelDispatcher = Dispatchers.IO.limitedParallelism(2)
+
+    fun shouldEvaluateFormulas(fileSizeBytes: Long, populatedCells: Int): Boolean =
+        fileSizeBytes <= MAX_FORMULA_EVAL_FILE_BYTES && populatedCells <= MAX_FORMULA_EVAL_CELLS
 
     private fun configureStaxForAndroid() {
         runCatching {
@@ -78,64 +95,91 @@ object OfficeDocumentEngine {
         filePath: String,
         sheetIndex: Int? = null
     ): Result<SpreadsheetData> =
-        withContext(Dispatchers.IO) {
-            runCatching {
+        withContext(excelDispatcher) {
+            try {
+                coroutineContext.ensureActive()
                 val file = File(filePath)
                 if (file.name.endsWith(".csv", ignoreCase = true)) {
-                    val lines = file.readLines().take(1500)
-                    val parsed = lines.map { line -> parseCsvRow(line) }
+                    val parsed = file.bufferedReader().useLines { lines ->
+                        lines.take(1500).map { parseCsvRow(it) }.toList()
+                    }
                     val headers = parsed.firstOrNull() ?: emptyList()
                     val rows = if (parsed.size > 1) parsed.drop(1) else emptyList()
-                    return@runCatching SpreadsheetData(headers, rows, listOf("CSV"), 0)
+                    return@withContext Result.success(SpreadsheetData(headers, rows, listOf("CSV"), 0))
                 }
+                val fileSizeBytes = file.length()
                 configureStaxForAndroid()
                 val formatter = DataFormatter()
-                FileInputStream(file).use { fis ->
-                    val workbook = if (file.name.endsWith(".xls", ignoreCase = true) &&
-                        !com.expressive.files.ui.components.WordDocumentParser.isZipHeader(file)
-                    ) {
-                        HSSFWorkbook(fis)
-                    } else {
-                        WorkbookFactory.create(fis)
+                coroutineContext.ensureActive()
+                val workbook = if (file.name.endsWith(".xls", ignoreCase = true) &&
+                    !com.expressive.files.ui.components.WordDocumentParser.isZipHeader(file)
+                ) {
+                    FileInputStream(file).use { HSSFWorkbook(it) }
+                } else {
+                    WorkbookFactory.create(file, null, true)
+                }
+                workbook.use { wb ->
+                    coroutineContext.ensureActive()
+                    val sheetCount = wb.numberOfSheets.coerceAtLeast(1)
+                    val sheetNames = (0 until wb.numberOfSheets).map { idx ->
+                        wb.getSheetName(idx).ifBlank { "Sheet ${idx + 1}" }
                     }
-                    workbook.use { wb ->
-                        val sheetCount = wb.numberOfSheets.coerceAtLeast(1)
-                        val sheetNames = (0 until wb.numberOfSheets).map { idx ->
-                            wb.getSheetName(idx).ifBlank { "Sheet ${idx + 1}" }
+                    val targetIdx = (sheetIndex ?: wb.activeSheetIndex).coerceIn(0, sheetCount - 1)
+                    val sheet = wb.getSheetAt(targetIdx)
+                    val populatedCells = countPopulatedCellsUpToLimit(sheet, MAX_FORMULA_EVAL_CELLS + 1)
+                    val evaluateFormulas = shouldEvaluateFormulas(fileSizeBytes, populatedCells)
+                    // Evaluate formulas only under 5 MB and 10,000 populated cells; larger workbooks
+                    // fall back cleanly to cached formula values without risking OOM/ANR.
+                    val evaluator = if (evaluateFormulas) {
+                        runCatching { wb.creationHelper.createFormulaEvaluator() }.getOrNull()
+                    } else {
+                        null
+                    }
+                    val allRows = mutableListOf<List<String>>()
+                    val maxRow = sheet.lastRowNum.coerceAtMost(1500)
+                    var maxCols = 0
+                    for (r in 0..maxRow) {
+                        coroutineContext.ensureActive()
+                        val row = sheet.getRow(r) ?: continue
+                        val lastCell = row.lastCellNum.toInt().coerceAtMost(64).coerceAtLeast(0)
+                        maxCols = maxOf(maxCols, lastCell)
+                        val values = (0 until lastCell).map { c ->
+                            val cell = row.getCell(c)
+                            formatCellSafe(cell, formatter, evaluator)
                         }
-                        val targetIdx = (sheetIndex ?: wb.activeSheetIndex).coerceIn(0, sheetCount - 1)
-                        val sheet = wb.getSheetAt(targetIdx)
-                        // Evaluate formulas so newly edited cells recalculate totals/marks even when
-                        // the sender's editor didn't rewrite cached <v> XML values.
-                        val evaluator = runCatching { wb.creationHelper.createFormulaEvaluator() }.getOrNull()
-                        val allRows = mutableListOf<List<String>>()
-                        val maxRow = sheet.lastRowNum.coerceAtMost(1500)
-                        var maxCols = 0
-                        for (r in 0..maxRow) {
-                            val row = sheet.getRow(r) ?: continue
-                            val lastCell = row.lastCellNum.toInt().coerceAtMost(64).coerceAtLeast(0)
-                            maxCols = maxOf(maxCols, lastCell)
-                            val values = (0 until lastCell).map { c ->
-                                val cell = row.getCell(c)
-                                formatCellSafe(cell, formatter, evaluator)
-                            }
-                            allRows += values
-                        }
-                        val normalized = allRows.map { r ->
-                            if (r.size < maxCols) r + List(maxCols - r.size) { "" } else r
-                        }
-                        val headers = normalized.firstOrNull() ?: emptyList()
-                        val rows = if (normalized.size > 1) normalized.drop(1) else emptyList()
+                        allRows += values
+                    }
+                    val normalized = allRows.map { r ->
+                        if (r.size < maxCols) r + List(maxCols - r.size) { "" } else r
+                    }
+                    val headers = normalized.firstOrNull() ?: emptyList()
+                    val rows = if (normalized.size > 1) normalized.drop(1) else emptyList()
+                    Result.success(
                         SpreadsheetData(
                             headers = headers,
                             rows = rows,
                             sheetNames = sheetNames,
-                            activeSheetIndex = targetIdx
+                            activeSheetIndex = targetIdx,
+                            usedCachedFormulaFallback = !evaluateFormulas
                         )
-                    }
+                    )
                 }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Result.failure(t)
             }
         }
+
+    private fun countPopulatedCellsUpToLimit(sheet: Sheet, stopAfter: Int): Int {
+        var total = 0
+        val iter = sheet.rowIterator()
+        while (iter.hasNext()) {
+            total += iter.next().physicalNumberOfCells
+            if (total >= stopAfter) return total
+        }
+        return total
+    }
 
     private fun formatCellSafe(
         cell: Cell?,
@@ -147,8 +191,32 @@ object OfficeDocumentEngine {
             val evaluated = runCatching { formatter.formatCellValue(cell, evaluator) }.getOrNull()
             if (evaluated != null) return evaluated
         }
+        if (cell.cellType == CellType.FORMULA) {
+            return formatCachedFormulaValue(cell, formatter)
+        }
         return runCatching { formatter.formatCellValue(cell) }.getOrDefault("")
     }
+
+    private fun formatCachedFormulaValue(cell: Cell, formatter: DataFormatter): String = runCatching {
+        when (cell.cachedFormulaResultType) {
+            CellType.NUMERIC -> {
+                if (DateUtil.isCellDateFormatted(cell)) {
+                    DateFormatUtils.formatShortDate(cell.dateCellValue.time)
+                } else {
+                    val style = cell.cellStyle
+                    formatter.formatRawCellContents(
+                        cell.numericCellValue,
+                        style?.dataFormat?.toInt() ?: 0,
+                        style?.dataFormatString ?: "General"
+                    )
+                }
+            }
+            CellType.STRING -> cell.stringCellValue.orEmpty()
+            CellType.BOOLEAN -> cell.booleanCellValue.toString()
+            CellType.ERROR -> runCatching { FormulaError.forInt(cell.errorCellValue.toInt()).string }.getOrDefault("#ERR")
+            else -> ""
+        }
+    }.getOrDefault("")
 
     private fun parseCsvRow(line: String): List<String> {
         val result = mutableListOf<String>()

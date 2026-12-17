@@ -1,16 +1,11 @@
 package com.expressive.files.data.security
 
-import android.security.keystore.KeyPermanentlyInvalidatedException
 import androidx.datastore.core.Serializer
 import com.google.crypto.tink.Aead
 import kotlinx.serialization.KSerializer
-import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import java.io.InputStream
 import java.io.OutputStream
-import java.security.GeneralSecurityException
-import java.security.UnrecoverableKeyException
-import javax.crypto.AEADBadTagException
 
 /**
  * Custom DataStore [Serializer] encrypting JSON payloads with Tink [Aead] and Associated
@@ -29,29 +24,34 @@ internal class TinkEncryptedSerializer<T>(
 
     override suspend fun readFrom(input: InputStream): T {
         val ciphertext = input.readBytes()
-        if (ciphertext.isEmpty()) return defaultValue
+        if (ciphertext.isEmpty()) return unreadable()
         return try {
             val plaintext = aeadProvider().decrypt(ciphertext, associatedData)
             json.decodeFromString(serializer, plaintext.toString(Charsets.UTF_8))
-        } catch (_: AEADBadTagException) {
-            defaultValue
-        } catch (_: KeyPermanentlyInvalidatedException) {
-            defaultValue
-        } catch (_: UnrecoverableKeyException) {
-            defaultValue
-        } catch (_: GeneralSecurityException) {
-            defaultValue
-        } catch (_: SerializationException) {
-            defaultValue
-        } catch (_: RuntimeException) {
-            // Hardware Keystore OEM wrappers (ProviderException, etc.) should reset cleanly to defaultValue.
-            defaultValue
+        } catch (err: Exception) {
+            if (err is kotlinx.coroutines.CancellationException) throw err
+            if (err is java.io.IOException && !TinkKeyManager.isKeystoreOrCryptoFailure(err)) throw err
+            TinkKeyManager.invalidateCached()
+            unreadable()
         }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun unreadable(): T {
+        if (defaultValue is VaultSecretsState) {
+            return VaultSecretsState(recoveryRequired = true, migratedFromLegacy = true) as T
+        }
+        return defaultValue
     }
 
     override suspend fun writeTo(t: T, output: OutputStream) {
         val jsonText = json.encodeToString(serializer, t)
-        val ciphertext = aeadProvider().encrypt(jsonText.toByteArray(Charsets.UTF_8), associatedData)
+        val ciphertext = try {
+            aeadProvider().encrypt(jsonText.toByteArray(Charsets.UTF_8), associatedData)
+        } catch (err: Exception) {
+            TinkKeyManager.invalidateCached()
+            throw err
+        }
         output.write(ciphertext)
     }
 }

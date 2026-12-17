@@ -64,6 +64,8 @@ class DirectoryPagingSource(
                 prevKey = prevKey,
                 nextKey = nextKey
             )
+        } catch (cancel: kotlinx.coroutines.CancellationException) {
+            throw cancel
         } catch (t: Throwable) {
             LoadResult.Error(t)
         }

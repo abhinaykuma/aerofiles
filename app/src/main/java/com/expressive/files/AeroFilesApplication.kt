@@ -1,5 +1,6 @@
 package com.expressive.files
 
+import kotlinx.coroutines.launch
 import android.app.Application
 import android.content.Context
 import coil3.ImageLoader
@@ -23,7 +24,9 @@ class AeroFilesApplication : Application(), SingletonImageLoader.Factory {
         super.onCreate()
         installCrashRecorder()
         // Clear any leftover decrypted Vault preview files from abnormal exit or process kill.
-        runCatching { VaultCryptoDelegate.wipePreviewCache(this) }
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            runCatching { VaultCryptoDelegate.wipePreviewCache(this@AeroFilesApplication) }
+        }
     }
 
     private fun installCrashRecorder() {

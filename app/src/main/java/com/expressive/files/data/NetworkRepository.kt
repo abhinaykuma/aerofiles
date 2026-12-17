@@ -2,6 +2,7 @@ package com.expressive.files.data
 
 import android.content.Context
 import com.expressive.files.data.security.NetworkSecretsStore
+import com.expressive.files.domain.fileops.AtomicFileOperations
 import com.hierynomus.msdtyp.AccessMask
 import com.hierynomus.mssmb2.SMB2CreateDisposition
 import com.hierynomus.mssmb2.SMB2ShareAccess
@@ -9,13 +10,18 @@ import com.hierynomus.smbj.SMBClient
 import com.hierynomus.smbj.auth.AuthenticationContext
 import com.hierynomus.smbj.share.DiskShare
 import com.thegrizzlylabs.sardineandroid.impl.OkHttpSardine
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.apache.commons.net.ftp.FTP
 import org.apache.commons.net.ftp.FTPClient
 import java.io.File
-import java.io.FileOutputStream
+import java.io.FilterOutputStream
+import java.io.InputStream
+import java.io.OutputStream
 import java.util.EnumSet
+import kotlin.coroutines.CoroutineContext
 
 /**
  * SMB (smbj), FTP (commons-net), and WebDAV (sardine-android) client repository.
@@ -24,6 +30,18 @@ import java.util.EnumSet
  * legacy `EncryptedSharedPreferences`.
  */
 class NetworkRepository(private val context: Context) {
+    // Sardine credentials are mutable. Never share an authenticated instance across accounts.
+    private val sardineClients = android.util.LruCache<Triple<String, String, String>, OkHttpSardine>(4)
+
+    @Synchronized
+    private fun webDavClient(config: NetworkConnectionConfig, password: String): OkHttpSardine {
+        val key = Triple("${config.host}:${config.port}", config.username, password)
+        return sardineClients.get(key) ?: OkHttpSardine().also {
+            if (config.username.isNotBlank()) it.setCredentials(config.username, password)
+            sardineClients.put(key, it)
+        }
+    }
+
 
     private val secretsStore by lazy { NetworkSecretsStore.create(context) }
 
@@ -65,17 +83,21 @@ class NetworkRepository(private val context: Context) {
         fileName: String,
         destDir: File
     ): Result<File> = withContext(Dispatchers.IO) {
-        runCatching {
+        try {
             destDir.mkdirs()
             val safeName = File(fileName).name.ifBlank { "download" }
             val outFile = File(destDir, safeName)
             when (config.protocol) {
-                NetworkProtocol.SMB.name -> downloadSmb(config, password, remotePath, outFile)
-                NetworkProtocol.FTP.name -> downloadFtp(config, password, remotePath, outFile)
-                NetworkProtocol.WEBDAV.name -> downloadWebDav(config, password, remotePath, outFile)
+                NetworkProtocol.SMB.name -> downloadSmb(config, password, remotePath, outFile, coroutineContext)
+                NetworkProtocol.FTP.name -> downloadFtp(config, password, remotePath, outFile, coroutineContext)
+                NetworkProtocol.WEBDAV.name -> downloadWebDav(config, password, remotePath, outFile, coroutineContext)
                 else -> throw IllegalStateException("Unknown protocol")
             }
-            outFile
+            Result.success(outFile)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Result.failure(t)
         }
     }
 
@@ -88,7 +110,8 @@ class NetworkRepository(private val context: Context) {
                 val session = conn.authenticate(auth)
                 session.use { sess ->
                     val shareName = config.shareOrBasePath.trim('/').ifBlank { "Shared" }
-                    (sess.connectShare(shareName) as DiskShare).use { share ->
+                    sess.connectShare(shareName).use { share ->
+                        require(share is DiskShare) { "Expected an SMB disk share" }
                         val dirPath = subPath.trim('/')
                         share.list(dirPath)
                             .filter { it.fileName != "." && it.fileName != ".." }
@@ -111,12 +134,19 @@ class NetworkRepository(private val context: Context) {
         }
     }
 
-    private fun downloadSmb(config: NetworkConnectionConfig, password: String, remotePath: String, outFile: File) {
+    private fun downloadSmb(
+        config: NetworkConnectionConfig,
+        password: String,
+        remotePath: String,
+        outFile: File,
+        ctx: CoroutineContext
+    ) {
         SMBClient().use { smb ->
             smb.connect(config.host, config.port.takeIf { it > 0 } ?: 445).use { conn ->
                 conn.authenticate(AuthenticationContext(config.username, password.toCharArray(), "")).use { sess ->
                     val shareName = config.shareOrBasePath.trim('/').ifBlank { "Shared" }
-                    (sess.connectShare(shareName) as DiskShare).use { share ->
+                    sess.connectShare(shareName).use { share ->
+                        require(share is DiskShare) { "Expected an SMB disk share" }
                         share.openFile(
                             remotePath,
                             EnumSet.of(AccessMask.GENERIC_READ),
@@ -126,7 +156,9 @@ class NetworkRepository(private val context: Context) {
                             null
                         ).use { smbFile ->
                             smbFile.inputStream.use { input ->
-                                FileOutputStream(outFile).use { output -> input.copyTo(output) }
+                                AtomicFileOperations.atomicWrite(outFile, allowEmpty = true) { output ->
+                                    copyStreamCancellable(input, output, ctx)
+                                }
                             }
                         }
                     }
@@ -139,7 +171,10 @@ class NetworkRepository(private val context: Context) {
         val ftp = FTPClient()
         try {
             ftp.connectTimeout = 8000
+            ftp.setDataTimeout(java.time.Duration.ofSeconds(15))
+            ftp.defaultTimeout = 15000
             ftp.connect(config.host, config.port.takeIf { it > 0 } ?: 21)
+            ftp.soTimeout = 15000
             if (!ftp.login(config.username.ifBlank { "anonymous" }, password)) {
                 throw IllegalStateException("FTP login failed")
             }
@@ -157,30 +192,54 @@ class NetworkRepository(private val context: Context) {
                 )
             }.sortedWith(compareByDescending<RemoteEntry> { it.isDirectory }.thenBy { it.name })
         } finally {
-            runCatching { ftp.logout(); ftp.disconnect() }
+            runCatching { ftp.logout() }
+            runCatching { ftp.disconnect() }
         }
     }
 
-    private fun downloadFtp(config: NetworkConnectionConfig, password: String, remotePath: String, outFile: File) {
+    private fun downloadFtp(
+        config: NetworkConnectionConfig,
+        password: String,
+        remotePath: String,
+        outFile: File,
+        ctx: CoroutineContext
+    ) {
         val ftp = FTPClient()
         try {
+            ftp.connectTimeout = 8000
+            ftp.setDataTimeout(java.time.Duration.ofSeconds(15))
+            ftp.defaultTimeout = 15000
             ftp.connect(config.host, config.port.takeIf { it > 0 } ?: 21)
-            ftp.login(config.username.ifBlank { "anonymous" }, password)
+            ftp.soTimeout = 15000
+            if (!ftp.login(config.username.ifBlank { "anonymous" }, password)) {
+                throw IllegalStateException("FTP login failed")
+            }
             ftp.enterLocalPassiveMode()
             ftp.setFileType(FTP.BINARY_FILE_TYPE)
-            FileOutputStream(outFile).use { fos ->
-                if (!ftp.retrieveFile(remotePath, fos)) {
+            AtomicFileOperations.atomicWrite(outFile, allowEmpty = true) { fos ->
+                val cancellableOut = object : FilterOutputStream(fos) {
+                    override fun write(b: ByteArray, off: Int, len: Int) {
+                        ctx.ensureActive()
+                        out.write(b, off, len)
+                    }
+
+                    override fun write(b: Int) {
+                        ctx.ensureActive()
+                        out.write(b)
+                    }
+                }
+                if (!ftp.retrieveFile(remotePath, cancellableOut)) {
                     throw IllegalStateException("FTP download failed")
                 }
             }
         } finally {
-            runCatching { ftp.logout(); ftp.disconnect() }
+            runCatching { ftp.logout() }
+            runCatching { ftp.disconnect() }
         }
     }
 
     private fun listWebDav(config: NetworkConnectionConfig, password: String, subPath: String): List<RemoteEntry> {
-        val sardine = OkHttpSardine()
-        if (config.username.isNotBlank()) sardine.setCredentials(config.username, password)
+        val sardine = webDavClient(config, password)
         val baseUrl = buildWebDavUrl(config, subPath)
         val resources = sardine.list(baseUrl)
         return resources.drop(1).map { res ->
@@ -194,15 +253,32 @@ class NetworkRepository(private val context: Context) {
         }.sortedWith(compareByDescending<RemoteEntry> { it.isDirectory }.thenBy { it.name })
     }
 
-    private fun downloadWebDav(config: NetworkConnectionConfig, password: String, remotePath: String, outFile: File) {
-        val sardine = OkHttpSardine()
-        if (config.username.isNotBlank()) sardine.setCredentials(config.username, password)
+    private fun downloadWebDav(
+        config: NetworkConnectionConfig,
+        password: String,
+        remotePath: String,
+        outFile: File,
+        ctx: CoroutineContext
+    ) {
+        val sardine = webDavClient(config, password)
         val fullUrl = if (remotePath.startsWith("http")) remotePath else {
             val scheme = if (config.port == 443) "https" else "http"
             "$scheme://${config.host}:${config.port}$remotePath"
         }
         sardine.get(fullUrl).use { input ->
-            FileOutputStream(outFile).use { output -> input.copyTo(output) }
+            AtomicFileOperations.atomicWrite(outFile, allowEmpty = true) { output ->
+                copyStreamCancellable(input, output, ctx)
+            }
+        }
+    }
+
+    private fun copyStreamCancellable(input: InputStream, output: OutputStream, ctx: CoroutineContext) {
+        val buf = ByteArray(16 * 1024)
+        while (true) {
+            ctx.ensureActive()
+            val n = input.read(buf)
+            if (n <= 0) break
+            output.write(buf, 0, n)
         }
     }
 

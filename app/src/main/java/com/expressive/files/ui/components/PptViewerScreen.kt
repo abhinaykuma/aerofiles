@@ -108,6 +108,11 @@ fun PptViewerScreen(
 
     val pagerState = rememberPagerState(pageCount = { deck?.slides?.size ?: 0 })
 
+    DisposableEffect(deck) {
+        val rendered = deck
+        onDispose { rendered?.slides?.forEach { slide -> slide.images.forEach { it.recycle() } } }
+    }
+
     DisposableEffect(landscapeMode) {
         val activity = context as? Activity
         if (landscapeMode) {
@@ -120,14 +125,20 @@ fun PptViewerScreen(
 
     LaunchedEffect(file.path, file.contentUri, file.modifiedMillis, file.sizeBytes) {
         parseError = null
-        withContext(Dispatchers.IO) {
-            runCatching { PowerPointParser.parsePresentation(file.path) }
-        }.onSuccess { deck = it }
-            .onFailure {
-                val msg = it.message ?: "Unable to decode presentation"
-                parseError = msg
-                onStatusMessage(msg)
-            }
+        var pending: PresentationDeck? = null
+        try {
+            withContext(Dispatchers.IO) { pending = PowerPointParser.parsePresentation(file.path) }
+            deck = pending
+            pending = null
+        } catch (cancel: kotlinx.coroutines.CancellationException) {
+            throw cancel
+        } catch (failure: Exception) {
+            val msg = failure.message ?: "Unable to decode presentation"
+            parseError = msg
+            onStatusMessage(msg)
+        } finally {
+            pending?.slides?.forEach { slide -> slide.images.forEach { it.recycle() } }
+        }
     }
 
     LaunchedEffect(pagerState.currentPage) {

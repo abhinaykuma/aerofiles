@@ -129,12 +129,12 @@ fun ToolsScreen(
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Tools", style = MaterialTheme.typography.headlineMedium)
                     Text(
-                        text = "Scan with OCR, PDFs & Image Studio",
+                        text = if (com.expressive.files.BuildConfig.HAS_GMS_SCANNER) "Scan with OCR, PDFs & Image Studio" else "PDFs & Image Studio",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                BouncyIconButton(
+                if (com.expressive.files.BuildConfig.HAS_GMS_SCANNER) BouncyIconButton(
                     onClick = onLaunchDocumentScanner,
                     icon = Icons.Rounded.DocumentScanner,
                     contentDescription = "Document Scanner with OCR",
@@ -354,30 +354,32 @@ private fun DocsGridTile(
     modifier: Modifier = Modifier
 ) {
     val isHighlighted = entry == DocsToolEntry.IMAGE_TO_PDF
-    val badgeBg = if (isHighlighted) {
-        MaterialTheme.colorScheme.primary
-    } else {
-        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+    val badgeBg = when {
+        isHighlighted -> MaterialTheme.colorScheme.primary
+        entry.category == DocsToolCategory.CONVERT_FROM_PDF -> MaterialTheme.colorScheme.secondaryContainer
+        entry.category == DocsToolCategory.SECURITY_AND_ORGANIZE -> MaterialTheme.colorScheme.tertiaryContainer
+        else -> MaterialTheme.colorScheme.primaryContainer
     }
     val iconTint = when {
         isHighlighted -> MaterialTheme.colorScheme.onPrimary
-        entry.category == DocsToolCategory.CONVERT_FROM_PDF -> MaterialTheme.colorScheme.secondary
-        else -> MaterialTheme.colorScheme.primary
+        entry.category == DocsToolCategory.CONVERT_FROM_PDF -> MaterialTheme.colorScheme.onSecondaryContainer
+        entry.category == DocsToolCategory.SECURITY_AND_ORGANIZE -> MaterialTheme.colorScheme.onTertiaryContainer
+        else -> MaterialTheme.colorScheme.onPrimaryContainer
     }
-    val tileShape = RoundedCornerShape(18.dp)
+    val tileShape = RoundedCornerShape(20.dp)
 
     Surface(
         shape = tileShape,
         color = MaterialTheme.colorScheme.surfaceContainerLowest,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.36f)),
         modifier = modifier
             .clip(tileShape)
-            .bouncyClick(pressedScale = 0.94f, onClick = onClick)
+            .bouncyClick(pressedScale = 0.96f, onClick = onClick)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 14.dp),
+                .padding(horizontal = 6.dp, vertical = 13.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
@@ -390,19 +392,19 @@ private fun DocsGridTile(
             ) {
                 Icon(
                     imageVector = entry.icon,
-                    contentDescription = entry.label,
+                    contentDescription = null,
                     tint = iconTint,
                     modifier = Modifier.size(22.dp)
                 )
             }
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(8.dp))
             Text(
                 text = entry.label,
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.Medium,
                 color = MaterialTheme.colorScheme.onSurface,
                 textAlign = TextAlign.Center,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
         }
@@ -427,20 +429,20 @@ private fun ImageToolGridTile(
     } else {
         MaterialTheme.colorScheme.primary
     }
-    val tileShape = RoundedCornerShape(18.dp)
+    val tileShape = RoundedCornerShape(20.dp)
 
     Surface(
         shape = tileShape,
         color = MaterialTheme.colorScheme.surfaceContainerLowest,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.36f)),
         modifier = modifier
             .clip(tileShape)
-            .bouncyClick(pressedScale = 0.94f, onClick = onClick)
+            .bouncyClick(pressedScale = 0.96f, onClick = onClick)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 14.dp),
+                .padding(horizontal = 6.dp, vertical = 13.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
@@ -453,12 +455,12 @@ private fun ImageToolGridTile(
             ) {
                 Icon(
                     imageVector = icon,
-                    contentDescription = label,
+                    contentDescription = null,
                     tint = iconTint,
                     modifier = Modifier.size(22.dp)
                 )
             }
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(8.dp))
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelMedium,

@@ -3,10 +3,8 @@ package com.expressive.files.data
 import android.app.Activity
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Matrix
 import android.graphics.pdf.PdfDocument
 import android.graphics.pdf.PdfRenderer
 import android.media.MediaScannerConnection
@@ -29,7 +27,6 @@ import android.view.View
 import android.webkit.MimeTypeMap
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import androidx.exifinterface.media.ExifInterface
 import com.expressive.files.domain.fileops.AtomicFileOperations
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
@@ -129,7 +126,7 @@ object PdfToolsProcessor {
                 throw IllegalArgumentException("Select at least one image")
             }
             ensurePdfBox(context)
-            val outFile = createUniqueOutputPdfFile(outputName, "Images_PDF")
+            val outFile = createUniqueOutputPdfFile(context, outputName, "Images_PDF")
             var addedPages = 0
 
             PDDocument().use { pdfDoc ->
@@ -179,7 +176,7 @@ object PdfToolsProcessor {
                 throw IllegalStateException("HTML content is empty")
             }
 
-            val outFile = createUniqueOutputPdfFile(outputName, "WebPage_PDF")
+            val outFile = createUniqueOutputPdfFile(context, outputName, "WebPage_PDF")
             val renderedWithWebView = renderHtmlWithWebViewToPdf(
                 context = context,
                 html = htmlContent,
@@ -236,7 +233,7 @@ object PdfToolsProcessor {
             try {
                 val baseName = sanitizeBaseName(resolved.displayName.substringBeforeLast('.'), "split")
                 val safeDirName = sanitizeBaseName(outputDirName, "Split_PDF")
-                val outDir = File(aeroFilesDir(), safeDirName).apply { mkdirs() }
+                val outDir = File(aeroFilesDir(context), safeDirName).apply { mkdirs() }
 
                 val srcDoc = try {
                     PDDocument.load(resolved.file, MemoryUsageSetting.setupTempFileOnly())
@@ -332,7 +329,7 @@ object PdfToolsProcessor {
                     }
                 }
 
-                val outFile = createUniqueOutputPdfFile(outputName, "Merged_PDF")
+                val outFile = createUniqueOutputPdfFile(context, outputName, "Merged_PDF")
                 val merger = PDFMergerUtility().apply {
                     resolvedSources.forEach { addSource(it.file) }
                 }
@@ -612,16 +609,19 @@ object PdfToolsProcessor {
                     val sliceBottom = minOf(totalLayoutH, (p + 1) * renderHeightPx)
                     val pageInfo = PdfDocument.PageInfo.Builder(pdfWidthPt, pdfHeightPt, p + 1).create()
                     val pdfPage = pdfDoc.startPage(pageInfo)
-                    val canvas = pdfPage.canvas
-                    canvas.drawColor(Color.WHITE)
-                    canvas.save()
-                    canvas.translate(marginPt, marginPt)
-                    canvas.scale(scale, scale)
-                    canvas.translate(0f, -sliceTop.toFloat())
-                    canvas.clipRect(0, sliceTop, renderWidthPx, sliceBottom)
-                    activeWebView.draw(canvas)
-                    canvas.restore()
-                    pdfDoc.finishPage(pdfPage)
+                    try {
+                        val canvas = pdfPage.canvas
+                        canvas.drawColor(Color.WHITE)
+                        canvas.save()
+                        canvas.translate(marginPt, marginPt)
+                        canvas.scale(scale, scale)
+                        canvas.translate(0f, -sliceTop.toFloat())
+                        canvas.clipRect(0, sliceTop, renderWidthPx, sliceBottom)
+                        activeWebView.draw(canvas)
+                        canvas.restore()
+                    } finally {
+                        pdfDoc.finishPage(pdfPage)
+                    }
                     pagesRendered++
                 }
                 pagesRendered > 0
@@ -761,64 +761,7 @@ object PdfToolsProcessor {
         context: Context,
         uri: Uri,
         maxDim: Int = 2048
-    ): Bitmap? {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        openUriInputStream(context, uri)?.use { BitmapFactory.decodeStream(it, null, bounds) } ?: return null
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-
-        var sample = 1
-        while (bounds.outWidth / sample > maxDim || bounds.outHeight / sample > maxDim) {
-            sample *= 2
-        }
-
-        val orientation = runCatching {
-            openUriInputStream(context, uri)?.use {
-                ExifInterface(it).getAttributeInt(
-                    ExifInterface.TAG_ORIENTATION,
-                    ExifInterface.ORIENTATION_NORMAL
-                )
-            } ?: ExifInterface.ORIENTATION_NORMAL
-        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
-
-        val opts = BitmapFactory.Options().apply {
-            inSampleSize = sample
-            inPreferredConfig = Bitmap.Config.ARGB_8888
-        }
-        val rawBmp = openUriInputStream(context, uri)?.use {
-            BitmapFactory.decodeStream(it, null, opts)
-        } ?: return null
-
-        return applyExifOrientation(rawBmp, orientation)
-    }
-
-    private fun applyExifOrientation(bitmap: Bitmap, orientation: Int): Bitmap {
-        val matrix = Matrix()
-        when (orientation) {
-            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
-            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
-            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
-            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
-            ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
-            ExifInterface.ORIENTATION_TRANSPOSE -> {
-                matrix.postRotate(90f)
-                matrix.postScale(-1f, 1f)
-            }
-            ExifInterface.ORIENTATION_TRANSVERSE -> {
-                matrix.postRotate(270f)
-                matrix.postScale(-1f, 1f)
-            }
-            else -> return bitmap
-        }
-        return try {
-            val rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
-            if (rotated !== bitmap) {
-                bitmap.recycle()
-            }
-            rotated
-        } catch (_: OutOfMemoryError) {
-            bitmap
-        }
-    }
+    ): Bitmap? = ImageProcessor.decodeBitmapForTool(context, uri.toString(), maxEdge = maxDim)
 
     internal fun resolveUriToReadableFile(
         context: Context,
@@ -859,9 +802,14 @@ object PdfToolsProcessor {
 
         val tempFile = File.createTempFile(tempPrefix, if (ext.isNotBlank()) ".$ext" else ".tmp", context.cacheDir)
         try {
-            context.contentResolver.openInputStream(uri)?.use { input ->
+            val stream = context.contentResolver.openInputStream(uri)
+                ?: context.contentResolver.openFileDescriptor(uri, "r")?.let { pfd ->
+                    ParcelFileDescriptor.AutoCloseInputStream(pfd)
+                }
+                ?: throw IllegalStateException("Cannot read selected document")
+            stream.use { input ->
                 FileOutputStream(tempFile).use { output -> input.copyTo(output) }
-            } ?: throw IllegalStateException("Cannot read selected document")
+            }
 
             if (ext.isBlank()) {
                 ext = detectExtensionFromMagic(tempFile)
@@ -899,7 +847,7 @@ object PdfToolsProcessor {
         }
     }
 
-    private fun detectExtensionFromMagic(file: File): String {
+    internal fun detectExtensionFromMagic(file: File): String {
         val header = ByteArray(64)
         val read = runCatching {
             FileInputStream(file).use { it.read(header) }
@@ -949,18 +897,16 @@ object PdfToolsProcessor {
         else -> context.contentResolver.openFileDescriptor(uri, "r")
     }
 
-    private fun aeroFilesDir(): File =
-        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
-            .let { File(it, "AeroFiles") }
-            .apply { mkdirs() }
+    private fun aeroFilesDir(context: Context): File =
+        ImageProcessor.resolveWritablePublicOrAppDir(context, Environment.DIRECTORY_DOCUMENTS, "AeroFiles")
 
     private fun sanitizeBaseName(raw: String, fallback: String): String {
         val stripped = raw.trim().replace(Regex("\\.pdf$", RegexOption.IGNORE_CASE), "")
         return stripped.replace(Regex("[^A-Za-z0-9_-]"), "_").trim('_').ifBlank { fallback }
     }
 
-    private fun createUniqueOutputPdfFile(outputName: String, fallbackBase: String): File {
-        val dir = aeroFilesDir()
+    private fun createUniqueOutputPdfFile(context: Context, outputName: String, fallbackBase: String): File {
+        val dir = aeroFilesDir(context)
         val base = sanitizeBaseName(outputName, fallbackBase)
         return uniqueFileInDir(dir, base, "pdf")
     }

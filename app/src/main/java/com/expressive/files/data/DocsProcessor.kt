@@ -79,12 +79,12 @@ data class DocProcessResult(
     val detailLabel: String
 )
 
-private sealed interface DocBlock {
+internal sealed interface DocBlock {
     data class Paragraph(val text: String) : DocBlock
     data class Table(val rows: List<List<String>>, val hasHeader: Boolean = true) : DocBlock
 }
 
-private data class DocSection(
+internal data class DocSection(
     val heading: String,
     val lines: List<String>,
     val rows: List<List<String>> = emptyList(),
@@ -188,7 +188,7 @@ object DocsProcessor {
                     throw IllegalStateException("No readable content extracted from document")
                 }
 
-                val outFile = createOutputDocFile(baseName + "_converted", targetFormat.ext)
+                val outFile = createOutputDocFile(context, baseName + "_converted", targetFormat.ext)
                 when (targetFormat) {
                     DocFormat.TXT -> writeTxt(sections, outFile)
                     DocFormat.PDF -> writePdf(sections, outFile)
@@ -231,7 +231,7 @@ object DocsProcessor {
                     "xlsx" -> "xlsx"
                     else -> throw IllegalStateException("Docs Compressor supports PDF, PPTX, and XLSX files")
                 }
-                val outFile = createOutputDocFile("${baseName}_${targetKb}kb", outExt)
+                val outFile = createOutputDocFile(context, "${baseName}_${targetKb}kb", outExt)
 
                 when (outExt) {
                     "pdf" -> compressPdfToTarget(context, srcFile, outFile, targetBytes)
@@ -268,7 +268,7 @@ object DocsProcessor {
             val baseName = resolved.displayName.substringBeforeLast('.').replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "document" }
 
             try {
-                val outFile = createOutputDocFile("${baseName}_locked", "pdf")
+                val outFile = createOutputDocFile(context, "${baseName}_locked", "pdf")
                 val doc = try {
                     PDDocument.load(resolved.file, MemoryUsageSetting.setupTempFileOnly())
                 } catch (_: InvalidPasswordException) {
@@ -313,7 +313,7 @@ object DocsProcessor {
             val baseName = resolved.displayName.substringBeforeLast('.').replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "document" }
 
             try {
-                val outFile = createOutputDocFile("${baseName}_unlocked", "pdf")
+                val outFile = createOutputDocFile(context, "${baseName}_unlocked", "pdf")
                 val doc = try {
                     PDDocument.load(resolved.file, password, MemoryUsageSetting.setupTempFileOnly())
                 } catch (_: InvalidPasswordException) {
@@ -352,9 +352,9 @@ object DocsProcessor {
         runCatching {
             ensurePdfBox(context)
             val stamp = System.currentTimeMillis()
-            val outDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
-                .let { File(it, "AeroFiles") }.apply { mkdirs() }
-            val outPdf = File(outDir, "Scan_OCR_${stamp % 100000}.pdf")
+            val outPdf = createOutputDocFile(context, "Scan_OCR_${stamp % 100000}", "pdf")
+            val outDir = outPdf.parentFile
+                ?: ImageProcessor.resolveWritablePublicOrAppDir(context, Environment.DIRECTORY_DOCUMENTS, "AeroFiles")
 
             val recognizer = runCatching { DocumentScanPlatform.createOcrRecognizer() }.getOrNull()
             val ocrTextBuilder = StringBuilder()
@@ -624,6 +624,9 @@ object DocsProcessor {
         }
     }
 
+    internal fun shouldPreservePngAlpha(preferPng: Boolean, hasAlpha: Boolean, scale: Float): Boolean =
+        preferPng && (hasAlpha || scale >= 0.99f)
+
     private fun reencodeMediaBytes(raw: ByteArray, preferPngIfSmall: Boolean, scale: Float, quality: Int): ByteArray {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
@@ -637,7 +640,10 @@ object DocsProcessor {
             raw,
             0,
             raw.size,
-            BitmapFactory.Options().apply { inSampleSize = sample }
+            BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
         ) ?: return raw
 
         var working: Bitmap = bmp
@@ -650,8 +656,13 @@ object DocsProcessor {
                 working = scaled
             }
             val encoded = java.io.ByteArrayOutputStream().use { baos ->
-                val fmt = if (preferPngIfSmall && scale >= 0.99f) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
-                working.compress(fmt, quality, baos)
+                val fmt = if (shouldPreservePngAlpha(preferPngIfSmall, working.hasAlpha(), scale)) {
+                    Bitmap.CompressFormat.PNG
+                } else {
+                    Bitmap.CompressFormat.JPEG
+                }
+                val ok = working.compress(fmt, quality, baos)
+                if (!ok) return raw
                 baos.toByteArray()
             }
             if (encoded.size < raw.size) encoded else raw
@@ -797,7 +808,7 @@ object DocsProcessor {
         }
     }
 
-    private fun extractStructuredSections(
+    internal fun extractStructuredSections(
         srcFile: File,
         ext: String,
         displayName: String
@@ -1000,37 +1011,35 @@ object DocsProcessor {
             }
             "xlsx", "xls" -> {
                 val formatter = DataFormatter()
-                FileInputStream(srcFile).use { fis ->
-                    val wb = if (ext == "xls") HSSFWorkbook(fis) else WorkbookFactory.create(fis)
-                    wb.use { workbook ->
-                        (0 until workbook.numberOfSheets).mapNotNull { sIdx ->
-                            val sheet = workbook.getSheetAt(sIdx)
-                            val rows = mutableListOf<List<String>>()
-                            val rowIter = sheet.rowIterator()
-                            var visited = 0
-                            while (rowIter.hasNext() && visited < 5000) {
-                                val row = rowIter.next()
-                                val lastC = row.lastCellNum.toInt().coerceIn(0, 64)
-                                val vals = (0 until lastC).map { c ->
-                                    row.getCell(c)?.let { formatter.formatCellValue(it).trim() } ?: ""
-                                }
-                                if (vals.any { it.isNotEmpty() }) {
-                                    rows += vals
-                                    visited++
-                                }
+                val wb = if (ext == "xls") FileInputStream(srcFile).use { HSSFWorkbook(it) } else WorkbookFactory.create(srcFile, null, true)
+                wb.use { workbook ->
+                    (0 until workbook.numberOfSheets).mapNotNull { sIdx ->
+                        val sheet = workbook.getSheetAt(sIdx)
+                        val rows = mutableListOf<List<String>>()
+                        val rowIter = sheet.rowIterator()
+                        var visited = 0
+                        while (rowIter.hasNext() && visited < 5000) {
+                            val row = rowIter.next()
+                            val lastC = row.lastCellNum.toInt().coerceIn(0, 64)
+                            val vals = (0 until lastC).map { c ->
+                                row.getCell(c)?.let { formatter.formatCellValue(it).trim() } ?: ""
                             }
-                            if (rows.isEmpty()) {
-                                null
-                            } else {
-                                DocSection(
-                                    heading = sheet.sheetName.ifBlank { "Sheet ${sIdx + 1}" },
-                                    lines = rows.map { r -> r.filter { it.isNotEmpty() }.joinToString("  |  ") },
-                                    rows = rows,
-                                    blocks = listOf(DocBlock.Table(rows, hasHeader = true)),
-                                    preferLandscape = true,
-                                    startOnNewPage = true
-                                )
+                            if (vals.any { it.isNotEmpty() }) {
+                                rows += vals
+                                visited++
                             }
+                        }
+                        if (rows.isEmpty()) {
+                            null
+                        } else {
+                            DocSection(
+                                heading = sheet.sheetName.ifBlank { "Sheet ${sIdx + 1}" },
+                                lines = rows.map { r -> r.filter { it.isNotEmpty() }.joinToString("  |  ") },
+                                rows = rows,
+                                blocks = listOf(DocBlock.Table(rows, hasHeader = true)),
+                                preferLandscape = true,
+                                startOnNewPage = true
+                            )
                         }
                     }
                 }
@@ -1118,7 +1127,7 @@ object DocsProcessor {
         return cells
     }
 
-    private fun writeTxt(sections: List<DocSection>, outFile: File) {
+    internal fun writeTxt(sections: List<DocSection>, outFile: File) {
         val text = buildString {
             sections.forEachIndexed { idx, s ->
                 if (idx > 0) appendLine()
@@ -1421,7 +1430,7 @@ object DocsProcessor {
         }
     }
 
-    private fun writeDocx(sections: List<DocSection>, outFile: File) {
+    internal fun writeDocx(sections: List<DocSection>, outFile: File) {
         XWPFDocument().use { docx ->
             sections.forEachIndexed { idx, sec ->
                 if (idx > 0) {
@@ -1449,7 +1458,7 @@ object DocsProcessor {
                                     block.rows.forEachIndexed { rIdx, rowVals ->
                                         val row = tbl.getRow(rIdx)
                                         for (cIdx in 0 until maxCols) {
-                                            row.getCell(cIdx).text = rowVals.getOrNull(cIdx).orEmpty()
+                                            row.getCell(cIdx)?.text = rowVals.getOrNull(cIdx).orEmpty()
                                         }
                                     }
                                 }
@@ -1469,7 +1478,7 @@ object DocsProcessor {
         }
     }
 
-    private fun writeXlsx(sections: List<DocSection>, outFile: File) {
+    internal fun writeXlsx(sections: List<DocSection>, outFile: File) {
         XSSFWorkbook().use { wb ->
             sections.forEachIndexed { sIdx, sec ->
                 val safeName = sec.heading.replace(Regex("[\\\\/?*\\[\\]:]"), "_").take(28).ifBlank { "Sheet_${sIdx + 1}" }
@@ -1490,7 +1499,7 @@ object DocsProcessor {
     /**
      * Pure OOXML ZIP+XML PPTX generator (zero java.awt dependencies so it never crashes on Android).
      */
-    private fun writePptx(sections: List<DocSection>, outFile: File) {
+    internal fun writePptx(sections: List<DocSection>, outFile: File) {
         val slides = mutableListOf<Pair<String, List<String>>>()
         sections.forEach { sec ->
             val nonBlank = sec.lines.filter { it.isNotBlank() }
@@ -1643,9 +1652,8 @@ object DocsProcessor {
     private fun resolveToReadableFile(context: Context, sourceUriOrPath: String): ResolvedDocSource =
         PdfToolsProcessor.resolveUriToReadableFile(context, sourceUriOrPath, "aerodocs_")
 
-    private fun createOutputDocFile(base: String, ext: String): File {
-        val docsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
-        val outDir = File(docsDir, "AeroFiles").apply { mkdirs() }
+    private fun createOutputDocFile(context: Context, base: String, ext: String): File {
+        val outDir = ImageProcessor.resolveWritablePublicOrAppDir(context, Environment.DIRECTORY_DOCUMENTS, "AeroFiles")
         var candidate = File(outDir, "$base.$ext")
         var idx = 1
         while (candidate.exists()) {

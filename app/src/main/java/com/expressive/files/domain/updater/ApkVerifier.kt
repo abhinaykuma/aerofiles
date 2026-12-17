@@ -94,7 +94,7 @@ object ApkVerifier {
             apkFile.delete()
             return@withContext ApkVerificationResult.Invalid("Downloaded APK has no valid signing certificate.")
         }
-        if (installedCerts.isNotEmpty() && installedCerts.intersect(archiveCerts).isEmpty()) {
+        if (installedCerts.isEmpty() || installedCerts != archiveCerts) {
             apkFile.delete()
             return@withContext ApkVerificationResult.Invalid(
                 "APK signing certificate does not match installed AeroFiles key."
@@ -149,12 +149,7 @@ object ApkVerifier {
     @Suppress("DEPRECATION")
     private fun extractCertSha256Digests(info: PackageInfo): Set<String> {
         val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            val signingInfo = info.signingInfo
-            when {
-                signingInfo == null -> info.signatures
-                signingInfo.hasMultipleSigners() -> signingInfo.apkContentsSigners
-                else -> signingInfo.signingCertificateHistory
-            }
+            info.signingInfo?.apkContentsSigners
         } else {
             info.signatures
         } ?: return emptySet()

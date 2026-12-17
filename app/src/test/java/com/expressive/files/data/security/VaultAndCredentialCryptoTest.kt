@@ -3,6 +3,7 @@ package com.expressive.files.data.security
 import androidx.datastore.core.DataStoreFactory
 import com.expressive.files.data.NetworkConnectionConfig
 import com.expressive.files.data.VaultAuthType
+import com.expressive.files.data.VaultCryptoDelegate
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -303,5 +304,165 @@ class VaultAndCredentialCryptoTest {
         )
         assertTrue(store.verifyVaultSecret(upgradedSettings, "aero-pass-2026"))
         assertFalse(store.verifyVaultSecret(upgradedSettings, "1234"))
+    }
+
+    @Test
+    fun vaultLockout_escalatesExponentiallyAfterFiveFailuresAndResetsOnSuccess() = runTest {
+        val aead = newAead()
+        val file = File(tempFolder.root, "vault_lockout_v2.tink")
+        val ds = DataStoreFactory.create(
+            serializer = TinkEncryptedSerializer(
+                serializer = VaultSecretsState.serializer(),
+                defaultValue = VaultSecretsState(),
+                storeScopeId = "test_vault_lockout",
+                aeadProvider = { aead }
+            ),
+            scope = backgroundScope,
+            produceFile = { file }
+        )
+
+        var nowMs = 1_000_000L
+        val noopBridge = object : LegacyVaultAuthBridge {
+            override suspend fun readLegacy(): VaultSecretsState? = null
+            override suspend fun clearLegacy() = Unit
+        }
+        val store = VaultSecretsStore(ds, noopBridge, clockMs = { nowMs })
+        store.saveVaultSecurity(VaultAuthType.PIN, "2580", useFingerprint = false, useFaceLock = false)
+
+        // Attempts 1..4 -> Invalid with remaining counts
+        for (attempt in 1..4) {
+            val res = store.verifyAndRecordAttempt("0000")
+            assertTrue(res is VaultUnlockAttemptResult.Invalid)
+            val invalid = res as VaultUnlockAttemptResult.Invalid
+            assertEquals(attempt, invalid.failedAttempts)
+            assertEquals(5 - attempt, invalid.attemptsUntilLockout)
+        }
+
+        // Attempt 5 -> 30s lockout
+        val fifth = store.verifyAndRecordAttempt("0000") as VaultUnlockAttemptResult.LockedOut
+        assertEquals(30_000L, fifth.remainingMs)
+
+        // Even the real PIN must be rejected while lockout is active
+        nowMs += 10_000L
+        val blockedValid = store.verifyAndRecordAttempt("2580") as VaultUnlockAttemptResult.LockedOut
+        assertEquals(20_000L, blockedValid.remainingMs)
+
+        // Advance past 30s; 6th wrong attempt -> 1m (60_000ms)
+        nowMs += 25_000L
+        val sixth = store.verifyAndRecordAttempt("9999") as VaultUnlockAttemptResult.LockedOut
+        assertEquals(60_000L, sixth.remainingMs)
+
+        // Advance past 1m; 7th wrong attempt -> 5m (300_000ms)
+        nowMs += 61_000L
+        val seventh = store.verifyAndRecordAttempt("9999") as VaultUnlockAttemptResult.LockedOut
+        assertEquals(300_000L, seventh.remainingMs)
+
+        // Advance past 5m; 8th wrong attempt -> 15m (900_000ms)
+        nowMs += 301_000L
+        val eighth = store.verifyAndRecordAttempt("9999") as VaultUnlockAttemptResult.LockedOut
+        assertEquals(900_000L, eighth.remainingMs)
+
+        // Advance past 15m; correct PIN unlocks and resets persisted counter
+        nowMs += 901_000L
+        assertEquals(VaultUnlockAttemptResult.Success, store.verifyAndRecordAttempt("2580"))
+        val afterUnlock = store.ensureMigrated()
+        assertEquals(0, afterUnlock.failedAttempts)
+        assertEquals(0L, afterUnlock.lockoutUntilEpochMs)
+
+        // Subsequent failure starts from 1 again
+        val freshInvalid = store.verifyAndRecordAttempt("1111") as VaultUnlockAttemptResult.Invalid
+        assertEquals(1, freshInvalid.failedAttempts)
+    }
+
+    @Test
+    fun vaultPreviewTextCap_enforcesStrict15MbOomCeiling() {
+        val totalInputBytes = 16 * 1024 * 1024 // 16 MB stream (> 15 MB hard ceiling)
+        val stream = ByteArrayInputStream(ByteArray(totalInputBytes) { 'A'.code.toByte() })
+
+        // Even when a caller requests 32 MB, the ceiling clamps strictly at 15 MB.
+        val (preview, truncated) = VaultCryptoDelegate.readBoundedTextFromStream(
+            stream = stream,
+            requestedMaxBytes = 32 * 1024 * 1024
+        )
+        assertTrue(truncated)
+        assertEquals(VaultCryptoDelegate.MAX_TEXT_PREVIEW_BYTES, preview.toByteArray(Charsets.UTF_8).size)
+    }
+
+    @Test
+    fun immutableUuidVaultItem_allowsO1DisplayRenameWithoutBreakingAad() {
+        val streamingAead = newStreamingAead("AES256_GCM_HKDF_1MB")
+        val metadataAead = newAead()
+        val engine = VaultStreamingEngine(
+            streamingAeadProvider = { streamingAead },
+            metadataAeadProvider = { metadataAead },
+            legacyInputOpener = { throw AssertionError("Should not fall back to legacy") }
+        )
+
+        val payload = "Private document bytes".toByteArray(Charsets.UTF_8)
+        val encFile = tempFolder.newFile("${java.util.UUID.randomUUID()}.aes")
+        val metaFile = tempFolder.newFile("${encFile.name}.meta")
+
+        engine.encryptStreamToFile(ByteArrayInputStream(payload), encFile)
+        engine.writeEncryptedMetadata(metaFile, "tax_draft.pdf", "/storage/emulated/0/Download/tax_draft.pdf")
+
+        // Simulate O(1) Vault display rename inside .meta without touching encFile or its UUID AAD
+        engine.writeEncryptedMetadata(metaFile, "tax_final_2026.pdf", "/storage/emulated/0/Download/tax_final_2026.pdf")
+
+        val decrypted = engine.openDecryptingStream(encFile).use { it.readBytes() }
+        assertArrayEquals(payload, decrypted)
+        val meta = engine.readMetadata(metaFile)
+        assertEquals("tax_final_2026.pdf", meta?.first)
+    }
+
+    @Test fun failedPdfRewritePreservesOriginalCiphertext() {
+        val key = newStreamingAead()
+        val engine = VaultStreamingEngine({ key }, { newAead() }, { error("legacy") })
+        val file = tempFolder.newFile("id.aes")
+        engine.encryptStreamToFile("original".byteInputStream(), file)
+        val broken = object : java.io.InputStream() {
+            override fun read(): Int = throw IOException("interrupted")
+        }
+        assertTrue(runCatching { engine.encryptStreamToFile(broken, file) }.isFailure)
+        assertEquals("original", engine.openDecryptingStream(file).bufferedReader().use { it.readText() })
+        engine.encryptStreamToFile("edited".byteInputStream(), file)
+        assertEquals("edited", engine.openDecryptingStream(file).bufferedReader().use { it.readText() })
+    }
+
+    @Test fun unreadableVaultCredentialsCannotBecomeFreshSetup() = runTest {
+        val serializer = TinkEncryptedSerializer(VaultSecretsState.serializer(), VaultSecretsState(),
+            "vault_secrets_v2", { newAead() })
+        val bytes = ByteArrayOutputStream()
+        serializer.writeTo(VaultSecretsState(lockTypeName = "PIN", credentialHash = "secret"), bytes)
+        assertFalse(serializer.readFrom(bytes.toByteArray().inputStream()) == VaultSecretsState())
+    }
+
+    @Test fun wallClockJumpCannotBypassBiometricCooldown() = runTest {
+        val aead = newAead()
+        val file = File(tempFolder.root, "vault_lockout_v2.tink")
+        val ds = DataStoreFactory.create(
+            serializer = TinkEncryptedSerializer(
+                serializer = VaultSecretsState.serializer(),
+                defaultValue = VaultSecretsState(),
+                storeScopeId = "test_vault_lockout",
+                aeadProvider = { aead }
+            ),
+            scope = backgroundScope,
+            produceFile = { file }
+        )
+
+        var nowMs = 1_000_000L
+        val noopBridge = object : LegacyVaultAuthBridge {
+            override suspend fun readLegacy(): VaultSecretsState? = null
+            override suspend fun clearLegacy() = Unit
+        }
+        var elapsed = 100L
+        val store = VaultSecretsStore(ds, noopBridge, { nowMs }, { elapsed }, 7)
+        store.saveVaultSecurity(VaultAuthType.PIN, "2580", true, false)
+        repeat(5) { store.verifyAndRecordAttempt("1234") }
+        nowMs += 900_000
+        assertFalse(store.resetLockout())
+        assertTrue(store.verifyAndRecordAttempt("2580") is VaultUnlockAttemptResult.LockedOut)
+        elapsed += 30_001
+        assertTrue(store.resetLockout())
     }
 }

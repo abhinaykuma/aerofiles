@@ -49,6 +49,7 @@ import com.expressive.files.data.ActiveViewer
 import com.expressive.files.data.FileItem
 import com.expressive.files.data.FileOpener
 import com.expressive.files.data.StorageVolumeKind
+import com.expressive.files.data.VaultCryptoDelegate
 import com.expressive.files.data.security.LegacyCredentialReader
 import com.expressive.files.data.security.TinkKeyManager
 import com.expressive.files.data.security.VaultStreamingEngine
@@ -89,6 +90,7 @@ fun UniversalFileViewerDialog(
         initialFile.modifiedMillis,
         initialFile.sizeBytes
     ) { mutableStateOf(initialFile) }
+    val preview = file.previewPath?.let { file.copy(path = it, contentUri = null) } ?: file
     var imageVersion by remember(initialFile.path, initialFile.modifiedMillis) { mutableStateOf(0) }
     var showPhotoEditor by remember(initialFile.path) { mutableStateOf(false) }
 
@@ -129,14 +131,14 @@ fun UniversalFileViewerDialog(
     ) {
             if (viewer is ActiveViewer.WordViewer) {
                 OfficeViewerScreen(
-                    file = file,
+                    file = preview,
                     isPowerPoint = false,
                     onDismiss = onDismiss,
                     onStatusMessage = onStatusMessage
                 )
             } else if (viewer is ActiveViewer.VideoViewer) {
                 VlcVideoPlayerScreen(
-                    file = file,
+                    file = preview,
                     onDismiss = onDismiss,
                     onStatusMessage = onStatusMessage
                 )
@@ -219,13 +221,13 @@ fun UniversalFileViewerDialog(
                     ) {
                         when (viewer) {
                             is ActiveViewer.ImageViewer -> ZoomableImageContent(file, imageVersion)
-                            is ActiveViewer.AudioViewer -> Media3AudioPlayer(file)
+                            is ActiveViewer.AudioViewer -> Media3AudioPlayer(preview)
                             is ActiveViewer.PdfViewer -> PdfViewerAndAnnotator(
                                 file = file,
                                 onStatusMessage = onStatusMessage,
                                 onRefreshAfterEdit = onRefreshAfterEdit
                             )
-                            is ActiveViewer.PptViewer -> PptViewerScreen(file, onStatusMessage)
+                            is ActiveViewer.PptViewer -> PptViewerScreen(preview, onStatusMessage)
                             is ActiveViewer.TextViewer -> SyntaxCodeViewer(
                                 text = viewer.content,
                                 fileName = file.name,
@@ -233,18 +235,18 @@ fun UniversalFileViewerDialog(
                                 onCopied = { onStatusMessage("Copied text to clipboard") }
                             )
                             is ActiveViewer.ExcelViewer -> SpreadsheetGridViewer(
-                                file = file,
+                                file = preview,
                                 onOpenExternal = {
                                     FileOpener.openExternally(context, file).onFailure {
                                         onStatusMessage(it.message ?: "No Sheets app installed")
                                     }
                                 }
                             )
-                            is ActiveViewer.FontPreviewer -> FontFilePreviewer(file)
+                            is ActiveViewer.FontPreviewer -> FontFilePreviewer(preview)
                             is ActiveViewer.ArchiveViewer -> ArchiveBrowserViewer(
                                 file = file,
                                 entries = viewer.entries,
-                                onExtractHere = { onExtractArchive(file) }
+                                onExtractHere = { if (!file.isEncrypted) onExtractArchive(file) }
                             )
                             else -> Unit
                         }
@@ -265,7 +267,13 @@ private fun ZoomableImageContent(file: FileItem, imageVersion: Int = 0) {
 
     LaunchedEffect(file.path, imageVersion) {
         bitmap = withContext(Dispatchers.IO) {
-            decodeSampledBitmap(context, file, 2048, 2048)
+            val dm = context.resources.displayMetrics
+            decodeSampledBitmap(
+                context = context,
+                file = file,
+                reqWidth = dm.widthPixels.coerceIn(720, 2048),
+                reqHeight = dm.heightPixels.coerceIn(720, 2048)
+            )
         }
     }
 
@@ -325,53 +333,21 @@ private fun decodeSampledBitmap(
                 legacyInputOpener = { enc -> LegacyCredentialReader.openLegacyVaultFileInput(context, enc) }
             )
             val encFile = File(file.path)
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            engine.openDecryptingStream(encFile).use { BitmapFactory.decodeStream(it, null, bounds) }
-            var sample = 1
-            val (h, w) = bounds.outHeight to bounds.outWidth
-            if (h > reqHeight || w > reqWidth) {
-                val halfH = h / 2
-                val halfW = w / 2
-                while (halfH / sample >= reqHeight && halfW / sample >= reqWidth) {
-                    sample *= 2
-                }
-            }
-            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
-            return@runCatching engine.openDecryptingStream(encFile).use {
-                BitmapFactory.decodeStream(it, null, decodeOpts)
-            }
+            return@runCatching VaultCryptoDelegate.decodeSampledBitmapFromStream(
+                openStream = { engine.openDecryptingStream(encFile) },
+                reqWidth = reqWidth,
+                reqHeight = reqHeight
+            )
         }
 
         val physical = File(file.path)
-        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        if (physical.exists()) {
-            BitmapFactory.decodeFile(physical.absolutePath, options)
-        } else {
-            val uri = file.contentUri?.let { Uri.parse(it) } ?: return null
-            context.contentResolver.openInputStream(uri)?.use {
-                BitmapFactory.decodeStream(it, null, options)
-            }
-        }
-
-        val (h, w) = options.outHeight to options.outWidth
-        var sample = 1
-        if (h > reqHeight || w > reqWidth) {
-            val halfH = h / 2
-            val halfW = w / 2
-            while (halfH / sample >= reqHeight && halfW / sample >= reqWidth) {
-                sample *= 2
-            }
-        }
-        options.inSampleSize = sample
-        options.inJustDecodeBounds = false
-
-        if (physical.exists()) {
-            BitmapFactory.decodeFile(physical.absolutePath, options)
-        } else {
-            val uri = file.contentUri?.let { Uri.parse(it) } ?: return null
-            context.contentResolver.openInputStream(uri)?.use {
-                BitmapFactory.decodeStream(it, null, options)
-            }
-        }
+        VaultCryptoDelegate.decodeSampledBitmapFromStream(
+            openStream = {
+                if (physical.exists()) physical.inputStream()
+                else file.contentUri?.let { context.contentResolver.openInputStream(Uri.parse(it)) }
+            },
+            reqWidth = reqWidth,
+            reqHeight = reqHeight
+        )
     }.getOrNull()
 }

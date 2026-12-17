@@ -10,7 +10,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.net.Inet4Address
 import java.net.NetworkInterface
-import java.net.URLDecoder
+import com.expressive.files.domain.fileops.AtomicFileOperations
 import java.net.URLEncoder
 
 /**
@@ -19,10 +19,22 @@ import java.net.URLEncoder
  */
 class WifiTransferServer(
     private val rootDir: File = Environment.getExternalStorageDirectory(),
-    port: Int = 8080
+    port: Int = 8080,
+    password: String? = null
 ) : NanoHTTPD(port) {
 
+    private val auth = password?.let {
+        require(it.isNotBlank())
+        ("Basic " + java.util.Base64.getEncoder().encodeToString("aero:$it".toByteArray())).toByteArray()
+    }
+
     override fun serve(session: IHTTPSession): Response {
+        if (auth != null && !java.security.MessageDigest.isEqual(
+                auth, session.headers["authorization"].orEmpty().toByteArray())) {
+            return newFixedLengthResponse(Response.Status.UNAUTHORIZED, MIME_PLAINTEXT, "Authentication required").apply {
+                addHeader("WWW-Authenticate", "Basic realm=\"AeroFiles\", charset=\"UTF-8\"")
+            }
+        }
         val uriPath = session.uri
         return when {
             session.method == Method.POST && uriPath == "/upload" -> handleUpload(session)
@@ -31,9 +43,9 @@ class WifiTransferServer(
         }
     }
 
-    private fun safeResolve(relative: String): File {
+    private fun safeResolve(relative: String): File? {
         return runCatching {
-            val clean = URLDecoder.decode(relative, "UTF-8").trimStart('/', '\\')
+            val clean = relative.trimStart('/', '\\')
             val candidate = if (clean.isEmpty()) rootDir else File(rootDir, clean)
             val canonicalRoot = rootDir.canonicalPath
             val rootPrefix = if (canonicalRoot.endsWith(File.separator)) {
@@ -41,13 +53,16 @@ class WifiTransferServer(
             } else {
                 "$canonicalRoot${File.separator}"
             }
-            val candidateCanonical = candidate.canonicalPath
+            val resolved = candidate.canonicalFile
+            val candidateCanonical = resolved.path
             if (candidateCanonical == canonicalRoot || candidateCanonical.startsWith(rootPrefix)) {
-                candidate
+                resolved.takeUnless {
+                    it.relativeTo(rootDir.canonicalFile).toPath().any { part -> part.toString().startsWith(".") }
+                }
             } else {
-                rootDir
+                null
             }
-        }.getOrDefault(rootDir)
+        }.getOrNull()
     }
 
     private fun isInsideRoot(target: File): Boolean {
@@ -65,7 +80,7 @@ class WifiTransferServer(
 
     private fun handleBrowse(session: IHTTPSession): Response {
         val rel = session.parameters["path"]?.firstOrNull() ?: ""
-        val dir = safeResolve(rel)
+        val dir = safeResolve(rel) ?: return newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "Invalid path")
         if (!dir.exists() || !dir.isDirectory) {
             return newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "Directory not found")
         }
@@ -127,7 +142,7 @@ class WifiTransferServer(
 
     private fun handleDownload(session: IHTTPSession): Response {
         val rel = session.parameters["path"]?.firstOrNull() ?: ""
-        val file = safeResolve(rel)
+        val file = safeResolve(rel) ?: return newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "Invalid path")
         if (!file.exists() || !file.isFile) {
             return newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "File not found")
         }
@@ -142,25 +157,25 @@ class WifiTransferServer(
         }
     }
 
+    @Synchronized
     private fun handleUpload(session: IHTTPSession): Response {
         val rel = session.parameters["path"]?.firstOrNull() ?: ""
-        val targetDir = safeResolve(rel)
+        val targetDir = safeResolve(rel) ?: return newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "Invalid path")
         if (!targetDir.exists() || !targetDir.isDirectory) {
             return newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "Target directory not found")
         }
         val files = HashMap<String, String>()
         return try {
             session.parseBody(files)
-            val tmpPath = files["file"]
+            val tmpPath = files["file"]?.takeIf { it.isNotBlank() }
+                ?: return newFixedLengthResponse(Response.Status.BAD_REQUEST, MIME_PLAINTEXT, "Missing upload")
             val rawName = session.parameters["file"]?.firstOrNull() ?: "uploaded_file"
-            val safeName = File(rawName).name.takeIf { it.isNotBlank() && it != "." && it != ".." } ?: "uploaded_file"
-            if (tmpPath != null) {
-                val dest = File(targetDir, safeName)
-                if (!isInsideRoot(dest)) {
-                    return newFixedLengthResponse(Response.Status.FORBIDDEN, MIME_PLAINTEXT, "Invalid upload path")
-                }
-                File(tmpPath).copyTo(dest, overwrite = true)
+            val safeName = AtomicFileOperations.sanitizeExternalFileName(File(rawName).name)
+            val dest = AtomicFileOperations.uniqueChild(targetDir, safeName)
+            if (!isInsideRoot(dest)) {
+                return newFixedLengthResponse(Response.Status.FORBIDDEN, MIME_PLAINTEXT, "Invalid upload path")
             }
+            AtomicFileOperations.atomicCopy(File(tmpPath), dest)
             val resp = newFixedLengthResponse(Response.Status.REDIRECT, MIME_HTML, "")
             resp.addHeader("Location", "/?path=${URLEncoder.encode(rel, "UTF-8")}")
             resp

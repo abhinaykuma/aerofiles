@@ -69,10 +69,11 @@ class ApkToolsRepository(private val context: Context) {
 
     suspend fun exportApkToDownloads(app: InstalledAppInfo): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
-            val outDir = File(
-                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                "ExportedAPKs"
-            ).apply { mkdirs() }
+            val outDir = ImageProcessor.resolveWritablePublicOrAppDir(
+                context = context,
+                publicDirType = Environment.DIRECTORY_DOWNLOADS,
+                subDirName = "ExportedAPKs"
+            )
             val safeName = "${app.appName.replace(Regex("[^a-zA-Z0-9._-]"), "_")}_v${app.versionName}.apk"
             val dest = File(outDir, safeName)
 
@@ -88,6 +89,7 @@ class ApkToolsRepository(private val context: Context) {
                 if (!src.exists() || !src.canRead()) throw IllegalStateException("Source APK inaccessible")
                 AtomicFileOperations.atomicCopy(src, dest)
             }
+            android.media.MediaScannerConnection.scanFile(context, arrayOf(dest.absolutePath), null, null)
             dest
         }
     }

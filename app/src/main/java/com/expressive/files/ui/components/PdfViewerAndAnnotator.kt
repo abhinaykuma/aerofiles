@@ -150,7 +150,8 @@ private data class ResolvedPdfSource(
     val isStaged: Boolean,
     val deleteOnDispose: Boolean,
     val sourceUri: Uri?,
-    val displayName: String
+    val displayName: String,
+    val encryptedTarget: File? = null
 )
 
 private class PdfRendererSession(
@@ -1150,6 +1151,13 @@ private fun normalizePointToPage(
 }
 
 private fun resolvePdfSource(context: Context, file: FileItem): ResolvedPdfSource {
+    if (file.isEncrypted) {
+        val preview = File(requireNotNull(file.previewPath)).canonicalFile
+        val target = File(file.path).canonicalFile
+        require(preview.parentFile == File(context.cacheDir, "vault_preview").canonicalFile && preview.isFile)
+        require(target.parentFile == File(context.filesDir, "vault").canonicalFile && target.isFile)
+        return ResolvedPdfSource(preview, false, true, null, file.name, target)
+    }
     if (!file.path.startsWith("content://")) {
         val physical = File(file.path)
         if (physical.exists() && physical.canRead()) {
@@ -1203,6 +1211,11 @@ private fun commitWorkingPdf(
     source: ResolvedPdfSource,
     successDefaultMessage: String
 ): String {
+    source.encryptedTarget?.let { target ->
+        check(target.isFile) { "Vault item no longer exists" }
+        com.expressive.files.data.VaultCryptoDelegate.saveVaultPdf(context, source.workingFile, target)
+        return "Saved encrypted PDF in Vault"
+    }
     if (!source.isStaged) {
         MediaScannerConnection.scanFile(context, arrayOf(source.workingFile.absolutePath), null, null)
         return successDefaultMessage

@@ -55,7 +55,7 @@ internal class NetworkSecretsStore internal constructor(
                 return@withLock current
             }
             val legacy = if (legacySource.hasLegacy()) {
-                runCatching { legacySource.readLegacy() }.getOrNull()
+                legacySource.readLegacy()
             } else {
                 null
             }

@@ -8,6 +8,6 @@ Key Features:
 - AES-256-GCM Private Vault: Lock files with Password, PIN, Pattern, Fingerprint, or Face Lock with automatic lock when leaving the Vault.
 - Integrated Music & Video Players: Synced .lrc lyrics scanning/import, waveform visualizer, VLC-style gesture video player with brightness/volume/seek gestures, speeds, and PiP.
 - Opt-In Smart Automation: WorkManager rules (all OFF by default) with Execution History Undo logs.
-- Utilities: Wi-Fi PC Transfer browser server, SMB/FTP/WebDAV client, Shizuku Android/data bridge, APK Inspector, Duplicate & Burst cleaners.
+- Utilities: Wi-Fi PC Transfer browser server, SMB/FTP/WebDAV client, APK Inspector, Duplicate cleaner.
 
 Privacy: 100% on-device file processing with zero ads and zero tracking.

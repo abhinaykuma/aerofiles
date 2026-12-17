@@ -92,7 +92,7 @@ class TransferQueueService : Service() {
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
-        TransferQueueManager.cancelActive()
+        TransferQueueManager.cancelAll()
         _serviceStatusMessage.value = "Background transfer timed out by system limit"
         stopServiceCleanly(startId)
     }

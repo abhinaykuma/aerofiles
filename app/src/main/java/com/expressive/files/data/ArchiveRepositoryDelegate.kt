@@ -2,7 +2,9 @@ package com.expressive.files.data
 
 import android.net.Uri
 import com.expressive.files.domain.fileops.AtomicFileOperations
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.apache.commons.compress.archivers.sevenz.SevenZArchiveEntry
 import org.apache.commons.compress.archivers.sevenz.SevenZFile
@@ -15,12 +17,16 @@ import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
-import java.io.FileOutputStream
 import java.io.InputStream
+import java.io.OutputStream
+import kotlin.coroutines.CoroutineContext
 
 /**
  * Isolated archive inspection, ZIP creation, and path-traversal-guarded extraction delegate
  * supporting `.zip`, `.tar`, `.tar.gz`, `.tgz`, `.gz`, and `.7z`.
+ *
+ * Uses crash-safe `.tmp` writes via [AtomicFileOperations.atomicWrite] and checks cooperative
+ * coroutine cancellation (`ensureActive()`) so cancelling mid-operation leaves zero partial files.
  */
 internal class ArchiveRepositoryDelegate(
     private val openStreamForPathOrUri: (String) -> InputStream?,
@@ -33,33 +39,48 @@ internal class ArchiveRepositoryDelegate(
         destDirPath: String,
         archiveName: String
     ): Result<File> = withContext(Dispatchers.IO) {
-        runCatching {
+        try {
             val destDir = File(destDirPath)
             val finalName = if (archiveName.endsWith(".zip", ignoreCase = true)) archiveName else "$archiveName.zip"
             val zipFile = AtomicFileOperations.uniqueChild(destDir, finalName)
-            ZipArchiveOutputStream(BufferedOutputStream(FileOutputStream(zipFile))).use { zos ->
-                for (path in sourcePaths) {
-                    val src = File(path)
-                    if (src.exists()) addZipEntryRecursive(zos, src, src.name)
+            AtomicFileOperations.atomicWrite(zipFile) { rawOut ->
+                ZipArchiveOutputStream(BufferedOutputStream(rawOut)).use { zos ->
+                    for (path in sourcePaths) {
+                        coroutineContext.ensureActive()
+                        val src = File(path)
+                        if (src.exists()) addZipEntryRecursive(zos, src, src.name, coroutineContext)
+                    }
                 }
             }
             scanMedia(listOf(zipFile.absolutePath))
-            zipFile
+            Result.success(zipFile)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Result.failure(t)
         }
     }
 
-    private fun addZipEntryRecursive(zos: ZipArchiveOutputStream, file: File, entryName: String) {
+    private fun addZipEntryRecursive(
+        zos: ZipArchiveOutputStream,
+        file: File,
+        entryName: String,
+        ctx: CoroutineContext
+    ) {
+        ctx.ensureActive()
         if (file.isDirectory) {
             val entry = ZipArchiveEntry("$entryName/")
             zos.putArchiveEntry(entry)
             zos.closeArchiveEntry()
             file.listFiles().orEmpty().forEach { child ->
-                addZipEntryRecursive(zos, child, "$entryName/${child.name}")
+                addZipEntryRecursive(zos, child, "$entryName/${child.name}", ctx)
             }
         } else {
             val entry = ZipArchiveEntry(file, entryName)
             zos.putArchiveEntry(entry)
-            FileInputStream(file).use { it.copyTo(zos, bufferSize = 8192) }
+            FileInputStream(file).use { input ->
+                copyCancellable(input, zos, ctx)
+            }
             zos.closeArchiveEntry()
         }
     }
@@ -131,7 +152,9 @@ internal class ArchiveRepositoryDelegate(
     }
 
     suspend fun extractArchive(archivePath: String, destParentPath: String): Result<File> = withContext(Dispatchers.IO) {
-        runCatching {
+        var destDir: File? = null
+        var completed = false
+        try {
             val isContentUri = archivePath.startsWith("content://")
             val displayName = if (isContentUri) {
                 resolveContentDisplayName(Uri.parse(archivePath)) ?: "Archive"
@@ -140,18 +163,20 @@ internal class ArchiveRepositoryDelegate(
             }
             val lower = displayName.lowercase()
             val folderName = displayName.substringBeforeLast('.').substringBeforeLast(".tar").ifBlank { "Extracted" }
-            val destDir = AtomicFileOperations.uniqueChild(File(destParentPath), folderName).apply { mkdirs() }
-            val canonicalDest = destDir.canonicalPath
+            val createdDest = AtomicFileOperations.uniqueChild(File(destParentPath), folderName).apply { mkdirs() }
+            destDir = createdDest
+            val canonicalDest = createdDest.canonicalPath
             val canonicalPrefix = if (canonicalDest.endsWith(File.separator)) {
                 canonicalDest
             } else {
                 "$canonicalDest${File.separator}"
             }
 
-            fun safeOut(name: String): File {
-                val out = File(destDir, name)
+            fun safeOut(name: String, directory: Boolean = false): File {
+                val out = File(createdDest, name)
                 val canonicalOut = out.canonicalPath
-                if (canonicalOut != canonicalDest && !canonicalOut.startsWith(canonicalPrefix)) {
+                val isRoot = canonicalOut == canonicalDest
+                if ((isRoot && !directory) || (!isRoot && !canonicalOut.startsWith(canonicalPrefix))) {
                     throw SecurityException("Blocked unsafe archive entry: $name")
                 }
                 return out
@@ -165,10 +190,14 @@ internal class ArchiveRepositoryDelegate(
                         ZipArchiveInputStream(BufferedInputStream(ins)).use { zis ->
                             var e = zis.nextEntry
                             while (e != null) {
-                                val out = safeOut(e.name)
-                                if (e.isDirectory) out.mkdirs() else {
-                                    out.parentFile?.mkdirs()
-                                    FileOutputStream(out).use { zis.copyTo(it, bufferSize = 8192) }
+                                coroutineContext.ensureActive()
+                                val out = safeOut(e.name, e.isDirectory)
+                                if (e.isDirectory) {
+                                    out.mkdirs()
+                                } else {
+                                    AtomicFileOperations.atomicWrite(out, allowEmpty = true) { fos ->
+                                        copyCancellable(zis, fos, coroutineContext)
+                                    }
                                 }
                                 e = zis.nextEntry
                             }
@@ -182,10 +211,14 @@ internal class ArchiveRepositoryDelegate(
                         TarArchiveInputStream(GzipCompressorInputStream(BufferedInputStream(ins))).use { tis ->
                             var e = tis.nextEntry
                             while (e != null) {
-                                val out = safeOut(e.name)
-                                if (e.isDirectory) out.mkdirs() else {
-                                    out.parentFile?.mkdirs()
-                                    FileOutputStream(out).use { tis.copyTo(it, bufferSize = 8192) }
+                                coroutineContext.ensureActive()
+                                val out = safeOut(e.name, e.isDirectory)
+                                if (e.isDirectory) {
+                                    out.mkdirs()
+                                } else {
+                                    AtomicFileOperations.atomicWrite(out, allowEmpty = true) { fos ->
+                                        copyCancellable(tis, fos, coroutineContext)
+                                    }
                                 }
                                 e = tis.nextEntry
                             }
@@ -199,10 +232,14 @@ internal class ArchiveRepositoryDelegate(
                         TarArchiveInputStream(BufferedInputStream(ins)).use { tis ->
                             var e = tis.nextEntry
                             while (e != null) {
-                                val out = safeOut(e.name)
-                                if (e.isDirectory) out.mkdirs() else {
-                                    out.parentFile?.mkdirs()
-                                    FileOutputStream(out).use { tis.copyTo(it, bufferSize = 8192) }
+                                coroutineContext.ensureActive()
+                                val out = safeOut(e.name, e.isDirectory)
+                                if (e.isDirectory) {
+                                    out.mkdirs()
+                                } else {
+                                    AtomicFileOperations.atomicWrite(out, allowEmpty = true) { fos ->
+                                        copyCancellable(tis, fos, coroutineContext)
+                                    }
                                 }
                                 e = tis.nextEntry
                             }
@@ -215,7 +252,9 @@ internal class ArchiveRepositoryDelegate(
                         ?: throw IllegalStateException("Cannot open archive")
                     raw.use { ins ->
                         GzipCompressorInputStream(BufferedInputStream(ins)).use { gis ->
-                            FileOutputStream(out).use { gis.copyTo(it, bufferSize = 8192) }
+                            AtomicFileOperations.atomicWrite(out, allowEmpty = true) { fos ->
+                                copyCancellable(gis, fos, coroutineContext)
+                            }
                         }
                     }
                 }
@@ -223,14 +262,17 @@ internal class ArchiveRepositoryDelegate(
                     withResolvedReadablePath(archivePath, "7z") { localPath ->
                         SevenZFile.Builder().setFile(File(localPath)).get().use { sz ->
                             var e = sz.nextEntry
-                            val buf = ByteArray(8192)
+                            val buf = ByteArray(16 * 1024)
                             while (e != null) {
-                                val out = safeOut(e.name)
-                                if (e.isDirectory) out.mkdirs() else {
-                                    out.parentFile?.mkdirs()
-                                    FileOutputStream(out).use { fos ->
+                                coroutineContext.ensureActive()
+                                val out = safeOut(e.name, e.isDirectory)
+                                if (e.isDirectory) {
+                                    out.mkdirs()
+                                } else {
+                                    AtomicFileOperations.atomicWrite(out, allowEmpty = true) { fos ->
                                         var read = sz.read(buf)
                                         while (read > 0) {
+                                            coroutineContext.ensureActive()
                                             fos.write(buf, 0, read)
                                             read = sz.read(buf)
                                         }
@@ -243,8 +285,27 @@ internal class ArchiveRepositoryDelegate(
                 }
                 else -> throw IllegalStateException("Extraction supported for .zip, .tar, .tar.gz, .gz, .7z")
             }
-            scanMedia(listOf(destDir.absolutePath))
-            destDir
+            completed = true
+            scanMedia(createdDest.walkTopDown().map { it.absolutePath }.toList())
+            Result.success(createdDest)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Result.failure(t)
+        } finally {
+            if (!completed) {
+                runCatching { destDir?.deleteRecursively() }
+            }
+        }
+    }
+
+    private fun copyCancellable(input: InputStream, output: OutputStream, ctx: CoroutineContext) {
+        val buf = ByteArray(16 * 1024)
+        while (true) {
+            ctx.ensureActive()
+            val n = input.read(buf)
+            if (n <= 0) break
+            output.write(buf, 0, n)
         }
     }
 }

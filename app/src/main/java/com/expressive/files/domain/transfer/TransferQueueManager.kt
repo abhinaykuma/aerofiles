@@ -1,5 +1,7 @@
 package com.expressive.files.domain.transfer
 
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.stateIn
 import android.content.Context
 import android.media.MediaScannerConnection
 import com.expressive.files.data.TransferConflictAction
@@ -8,6 +10,7 @@ import com.expressive.files.data.TransferTaskState
 import com.expressive.files.data.formatFileSize
 import com.expressive.files.domain.fileops.AtomicFileOperations
 import com.expressive.files.service.TransferQueueService
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -15,15 +18,18 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
+import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.coroutineContext
 
 enum class TransferTaskType(val label: String) {
     COPY("Copy"),
@@ -73,6 +79,23 @@ data class QueueConflictPrompt(
     val prompt: TransferConflictPrompt
 )
 
+data class BatchTransferFailure(
+    val fileName: String,
+    val reason: String
+)
+
+data class BatchTransferSummary(
+    val isMove: Boolean,
+    val succeededCount: Int,
+    val skippedCount: Int,
+    val failedItems: List<BatchTransferFailure>
+)
+
+sealed interface ConflictDecision {
+    data class Proceed(val targetFile: File) : ConflictDecision
+    data object Skip : ConflictDecision
+}
+
 /**
  * Singleton Clean-Architecture coordinator for all long-running file, archive, network,
  * and document conversion tasks.
@@ -110,7 +133,7 @@ object TransferQueueManager {
     }
 
     private val queueErrorHandler = CoroutineExceptionHandler { _, t ->
-        _completionEvents.value = "Transfer queue error: ${t.localizedMessage ?: "I/O error"}"
+        _completionEvents.trySend("Transfer queue error: ${t.localizedMessage ?: "I/O error"}")
     }
     private val queueScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + queueErrorHandler)
 
@@ -128,18 +151,23 @@ object TransferQueueManager {
     private val _activeConflict = MutableStateFlow<QueueConflictPrompt?>(null)
     val activeConflict: StateFlow<QueueConflictPrompt?> = _activeConflict.asStateFlow()
 
-    private val _overlayState = MutableStateFlow<TransferTaskState?>(null)
-    val overlayState: StateFlow<TransferTaskState?> = _overlayState.asStateFlow()
+    val overlayState = kotlinx.coroutines.flow.combine(tasks, activeConflict, ::overlay)
+        .stateIn(queueScope, kotlinx.coroutines.flow.SharingStarted.Eagerly, null)
 
-    private val _completionEvents = MutableStateFlow<String?>(null)
-    val completionEvents: StateFlow<String?> = _completionEvents.asStateFlow()
+    private val _completionEvents = kotlinx.coroutines.channels.Channel<String>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+    val completionEvents = _completionEvents.receiveAsFlow()
+
+    private val _batchSummary = MutableStateFlow<BatchTransferSummary?>(null)
+    val batchSummary: StateFlow<BatchTransferSummary?> = _batchSummary.asStateFlow()
 
     init {
         launchQueueConsumer()
     }
 
-    fun consumeCompletionEvent() {
-        _completionEvents.value = null
+    fun cancelAll() { cancelFlags.keys.toList().forEach(::cancelTask) }
+
+    fun dismissBatchSummary() {
+        _batchSummary.value = null
     }
 
     fun hasPendingOrRunningWork(): Boolean = _tasks.value.any {
@@ -212,7 +240,6 @@ object TransferQueueManager {
         updateTask(taskId) {
             if (it.status == TransferTaskStatus.RUNNING) it.copy(status = TransferTaskStatus.PAUSED, speedBytesPerSec = 0L) else it
         }
-        syncLegacyOverlay()
     }
 
     fun resumeTask(taskId: String) {
@@ -220,7 +247,6 @@ object TransferQueueManager {
         updateTask(taskId) {
             if (it.status == TransferTaskStatus.PAUSED) it.copy(status = TransferTaskStatus.RUNNING) else it
         }
-        syncLegacyOverlay()
     }
 
     fun togglePauseActive() {
@@ -244,7 +270,6 @@ object TransferQueueManager {
                 it.copy(status = TransferTaskStatus.CANCELLED, speedBytesPerSec = 0L)
             } else it
         }
-        syncLegacyOverlay()
     }
 
     fun cancelActive() {
@@ -261,7 +286,6 @@ object TransferQueueManager {
         conflictDeferred?.complete(action to applyToAll)
         conflictDeferred = null
         _activeConflict.value = null
-        syncLegacyOverlay()
     }
 
     fun clearCompleted() {
@@ -273,7 +297,6 @@ object TransferQueueManager {
                     it.status == TransferTaskStatus.WAITING_CONFLICT
             }
         }
-        syncLegacyOverlay()
     }
 
     private fun registerTask(context: Context, task: TransferTask) {
@@ -284,25 +307,29 @@ object TransferQueueManager {
                 it.status != TransferTaskStatus.COMPLETED &&
                     it.status != TransferTaskStatus.CANCELLED &&
                     it.status != TransferTaskStatus.FAILED
-            } + task).takeLast(25)
+            } + task)
         }
-        syncLegacyOverlay()
         TransferQueueService.startIfNeeded(context)
     }
 
     private fun launchQueueConsumer() {
         queueScope.launch {
             for (req in requestChannel) {
-                if (cancelFlags[req.taskId]?.get() == true) continue
-                val job = launch {
-                    when (req) {
-                        is WorkRequest.CopyOrMove -> runCopyOrMove(req)
-                        is WorkRequest.CustomWork -> runCustomWork(req)
+                try {
+                    if (cancelFlags[req.taskId]?.get() == true) continue
+                    val job = launch {
+                        when (req) {
+                            is WorkRequest.CopyOrMove -> runCopyOrMove(req)
+                            is WorkRequest.CustomWork -> runCustomWork(req)
+                        }
                     }
+                    activeJobs[req.taskId] = job
+                    job.join()
+                } finally {
+                    activeJobs.remove(req.taskId)
+                    pauseFlags.remove(req.taskId)
+                    cancelFlags.remove(req.taskId)
                 }
-                activeJobs[req.taskId] = job
-                job.join()
-                activeJobs.remove(req.taskId)
             }
         }
     }
@@ -316,11 +343,18 @@ object TransferQueueManager {
             val pairs = mutableListOf<Pair<File, File>>()
             val targetDirs = mutableListOf<File>()
             val sourceRoots = mutableListOf<File>()
+            val failedItems = mutableListOf<BatchTransferFailure>()
             for (srcPath in req.sourcePaths) {
                 val src = File(srcPath)
+                if (srcPath.startsWith("content://") || !src.exists()) {
+                    failedItems += BatchTransferFailure(src.name, if (srcPath.startsWith("content://")) "Unsupported content URI" else "Source missing")
+                    continue
+                }
                 if (src.exists()) {
                     val destForRoot = File(destRoot, src.name)
-                    if (src.isDirectory && AtomicFileOperations.isSameOrDescendant(src, destRoot)) {
+                    if (src.isDirectory && (AtomicFileOperations.isSameOrDescendant(src, destForRoot) ||
+                        (destForRoot.exists() && !destForRoot.isDirectory))) {
+                        failedItems += BatchTransferFailure(src.name, "Invalid destination for directory")
                         continue
                     }
                     sourceRoots += src
@@ -332,6 +366,8 @@ object TransferQueueManager {
             val totalBytes = pairs.sumOf { (src, _) -> src.length() }.coerceAtLeast(1L)
             var copiedBytes = 0L
             var completedCount = 0
+            var skippedCount = 0
+
             val scannedPaths = mutableListOf<String>()
             var applyAllAction: TransferConflictAction? = when (req.policy) {
                 ConflictResolutionPolicy.ASK_USER -> null
@@ -347,17 +383,17 @@ object TransferQueueManager {
                     totalFiles = pairs.size
                 )
             }
-            syncLegacyOverlay()
 
             var lastSpeedTick = System.currentTimeMillis()
             var bytesInWindow = 0L
             var currentSpeed = 0L
 
             for ((srcFile, initialTarget) in pairs) {
+                coroutineContext.ensureActive()
                 if (cancelFlag.get()) break
                 var targetFile = initialTarget
                 if (AtomicFileOperations.canonicalPathSafe(targetFile) == AtomicFileOperations.canonicalPathSafe(srcFile)) {
-                    completedCount++
+                    skippedCount++
                     continue
                 }
 
@@ -368,23 +404,15 @@ object TransferQueueManager {
                     if (applyAllAction == null && resolution.second) {
                         applyAllAction = resolution.first
                     }
-                    when (resolution.first) {
-                        TransferConflictAction.SKIP -> {
+                    when (val decision = resolveConflictDecision(srcFile, targetFile, resolution.first, destRoot)) {
+                        ConflictDecision.Skip -> {
                             copiedBytes += srcFile.length()
-                            completedCount++
+                            skippedCount++
                             continue
                         }
-                        TransferConflictAction.KEEP_BOTH -> {
-                            targetFile = uniqueTarget(targetFile.parentFile ?: destRoot, targetFile.name)
+                        is ConflictDecision.Proceed -> {
+                            targetFile = decision.targetFile
                         }
-                        TransferConflictAction.OVERWRITE_IF_NEWER -> {
-                            if (srcFile.lastModified() <= targetFile.lastModified()) {
-                                copiedBytes += srcFile.length()
-                                completedCount++
-                                continue
-                            }
-                        }
-                        TransferConflictAction.REPLACE -> Unit
                     }
                 }
 
@@ -394,7 +422,6 @@ object TransferQueueManager {
                         status = if (pauseFlag.get()) TransferTaskStatus.PAUSED else TransferTaskStatus.RUNNING
                     )
                 }
-                syncLegacyOverlay()
 
                 val onDelta: (Long) -> Unit = { delta ->
                     copiedBytes += delta
@@ -416,43 +443,54 @@ object TransferQueueManager {
                                 completedFiles = completedCount
                             )
                         }
-                        syncLegacyOverlay()
                     }
                 }
 
-                val ok = if (req.isMove) {
-                    AtomicFileOperations.atomicMove(
-                        source = srcFile,
-                        destination = targetFile,
-                        shouldPause = { pauseFlag.get() },
-                        shouldCancel = { cancelFlag.get() },
-                        onChunkCopied = onDelta
-                    )
-                } else {
-                    AtomicFileOperations.atomicCopy(
-                        source = srcFile,
-                        destination = targetFile,
-                        shouldPause = { pauseFlag.get() },
-                        shouldCancel = { cancelFlag.get() },
-                        onChunkCopied = onDelta
-                    )
-                    true
-                }
-
-                if (ok) {
-                    completedCount++
-                    scannedPaths += targetFile.absolutePath
-                    if (req.isMove) scannedPaths += srcFile.absolutePath
-                    val frac = (copiedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
-                    updateTask(req.taskId) {
-                        it.copy(
-                            bytesTransferred = copiedBytes.coerceAtMost(totalBytes),
-                            progressFraction = frac,
-                            completedFiles = completedCount,
-                            speedBytesPerSec = currentSpeed
+                try {
+                    val ok = if (req.isMove) {
+                        AtomicFileOperations.atomicMove(
+                            source = srcFile,
+                            destination = targetFile,
+                            shouldPause = { pauseFlag.get() },
+                            shouldCancel = { cancelFlag.get() },
+                            onChunkCopied = onDelta
                         )
+                    } else {
+                        AtomicFileOperations.atomicCopy(
+                            source = srcFile,
+                            destination = targetFile,
+                            shouldPause = { pauseFlag.get() },
+                            shouldCancel = { cancelFlag.get() },
+                            onChunkCopied = onDelta
+                        )
+                        true
                     }
-                    syncLegacyOverlay()
+
+                    if (cancelFlag.get()) break
+                    if (ok) {
+                        completedCount++
+                        scannedPaths += targetFile.absolutePath
+                        if (req.isMove) scannedPaths += srcFile.absolutePath
+                        val frac = (copiedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+                        updateTask(req.taskId) {
+                            it.copy(
+                                bytesTransferred = copiedBytes.coerceAtMost(totalBytes),
+                                progressFraction = frac,
+                                completedFiles = completedCount,
+                                speedBytesPerSec = currentSpeed
+                            )
+                        }
+                    } else {
+                        failedItems += BatchTransferFailure(srcFile.name, "File could not be moved cleanly")
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (io: IOException) {
+                    if (cancelFlag.get()) break
+                    failedItems += BatchTransferFailure(srcFile.name, io.localizedMessage ?: "I/O error")
+                } catch (t: Throwable) {
+                    if (cancelFlag.get()) break
+                    failedItems += BatchTransferFailure(srcFile.name, t.localizedMessage ?: "Transfer failed")
                 }
             }
 
@@ -463,42 +501,61 @@ object TransferQueueManager {
             }
 
             if (scannedPaths.isNotEmpty()) {
-                runCatching { MediaScannerConnection.scanFile(req.appContext, scannedPaths.toTypedArray(), null, null) }
+                runCatching { MediaScannerConnection.scanFile(req.appContext, scannedPaths.distinct().toTypedArray(), null, null) }
             }
 
             if (cancelFlag.get()) {
                 updateTask(req.taskId) { it.copy(status = TransferTaskStatus.CANCELLED, speedBytesPerSec = 0L) }
-                _completionEvents.value = "Transfer cancelled"
+                _completionEvents.trySend("Transfer cancelled ($completedCount completed)")
             } else {
+                val summary = BatchTransferSummary(
+                    isMove = req.isMove,
+                    succeededCount = completedCount,
+                    skippedCount = skippedCount,
+                    failedItems = failedItems
+                )
+                if (skippedCount > 0 || failedItems.isNotEmpty()) {
+                    _batchSummary.value = summary
+                }
+                val finalStatus = if (completedCount == 0 && failedItems.isNotEmpty()) {
+                    TransferTaskStatus.FAILED
+                } else {
+                    TransferTaskStatus.COMPLETED
+                }
                 updateTask(req.taskId) {
                     it.copy(
-                        status = TransferTaskStatus.COMPLETED,
+                        status = finalStatus,
                         progressFraction = 1f,
                         bytesTransferred = totalBytes,
-                        speedBytesPerSec = 0L
+                        speedBytesPerSec = 0L,
+                        errorMessage = failedItems.firstOrNull()?.let { f -> "${f.fileName}: ${f.reason}" }
                     )
                 }
-                _completionEvents.value = "${if (req.isMove) "Moved" else "Copied"} $completedCount file(s)"
+                val verb = if (req.isMove) "Moved" else "Copied"
+                _completionEvents.trySend(buildString {
+                    append("$verb $completedCount file(s)")
+                    if (skippedCount > 0) append(" • $skippedCount skipped")
+                    if (failedItems.isNotEmpty()) append(" • ${failedItems.size} failed")
+                })
             }
         }.onFailure { err ->
+            if (err is CancellationException) throw err
             val finalStatus = if (cancelFlag.get()) TransferTaskStatus.CANCELLED else TransferTaskStatus.FAILED
             updateTask(req.taskId) {
                 it.copy(status = finalStatus, errorMessage = err.localizedMessage, speedBytesPerSec = 0L)
             }
-            _completionEvents.value = if (finalStatus == TransferTaskStatus.CANCELLED) {
+            _completionEvents.trySend(if (finalStatus == TransferTaskStatus.CANCELLED) {
                 "Transfer cancelled"
             } else {
                 "Transfer failed: ${err.localizedMessage ?: "I/O error"}"
-            }
+            })
         }
-        syncLegacyOverlay()
     }
 
     private suspend fun runCustomWork(req: WorkRequest.CustomWork) {
         val pauseFlag = pauseFlags.getOrPut(req.taskId) { AtomicBoolean(false) }
         val cancelFlag = cancelFlags.getOrPut(req.taskId) { AtomicBoolean(false) }
         updateTask(req.taskId) { it.copy(status = TransferTaskStatus.RUNNING) }
-        syncLegacyOverlay()
 
         var lastSpeedTick = System.currentTimeMillis()
         var lastBytes = 0L
@@ -525,7 +582,6 @@ object TransferQueueManager {
                             status = if (pauseFlag.get()) TransferTaskStatus.PAUSED else TransferTaskStatus.RUNNING
                         )
                     }
-                    syncLegacyOverlay()
                 },
                 { pauseFlag.get() },
                 { cancelFlag.get() }
@@ -533,19 +589,19 @@ object TransferQueueManager {
         }.onSuccess { msg ->
             if (cancelFlag.get()) {
                 updateTask(req.taskId) { it.copy(status = TransferTaskStatus.CANCELLED, speedBytesPerSec = 0L) }
-                _completionEvents.value = "Task cancelled"
+                _completionEvents.trySend("Task cancelled")
             } else {
                 updateTask(req.taskId) { it.copy(status = TransferTaskStatus.COMPLETED, progressFraction = 1f, speedBytesPerSec = 0L) }
-                if (!msg.isNullOrBlank()) _completionEvents.value = msg
+                if (!msg.isNullOrBlank()) _completionEvents.trySend(msg)
             }
         }.onFailure { err ->
+            if (err is CancellationException) throw err
             val finalStatus = if (cancelFlag.get()) TransferTaskStatus.CANCELLED else TransferTaskStatus.FAILED
             updateTask(req.taskId) {
                 it.copy(status = finalStatus, errorMessage = err.localizedMessage, speedBytesPerSec = 0L)
             }
-            _completionEvents.value = err.localizedMessage ?: "Task failed"
+            _completionEvents.trySend(err.localizedMessage ?: "Task failed")
         }
-        syncLegacyOverlay()
     }
 
     private suspend fun awaitUserConflictResolution(
@@ -564,12 +620,10 @@ object TransferQueueManager {
         )
         _activeConflict.value = QueueConflictPrompt(taskId, prompt)
         updateTask(taskId) { it.copy(status = TransferTaskStatus.WAITING_CONFLICT, currentFileName = srcFile.name) }
-        syncLegacyOverlay()
         val chosen = deferred.await()
         conflictDeferred = null
         _activeConflict.value = null
         updateTask(taskId) { it.copy(status = TransferTaskStatus.RUNNING) }
-        syncLegacyOverlay()
         return chosen
     }
 
@@ -609,24 +663,41 @@ object TransferQueueManager {
     private fun uniqueTarget(parent: File, baseName: String): File =
         AtomicFileOperations.uniqueChild(parent, baseName)
 
+    /**
+     * Resolves a destination collision using [action] without performing I/O.
+     * Exposed internally for unit testing across conflict strategies.
+     */
+    internal fun resolveConflictDecision(
+        srcFile: File,
+        existingTarget: File,
+        action: TransferConflictAction,
+        fallbackParent: File
+    ): ConflictDecision = when (action) {
+        TransferConflictAction.SKIP -> ConflictDecision.Skip
+        TransferConflictAction.KEEP_BOTH -> ConflictDecision.Proceed(
+            uniqueTarget(existingTarget.parentFile ?: fallbackParent, existingTarget.name)
+        )
+        TransferConflictAction.OVERWRITE_IF_NEWER -> {
+            if (srcFile.lastModified() <= existingTarget.lastModified()) ConflictDecision.Skip
+            else ConflictDecision.Proceed(existingTarget)
+        }
+        TransferConflictAction.REPLACE -> ConflictDecision.Proceed(existingTarget)
+    }
+
     private fun updateTask(taskId: String, transform: (TransferTask) -> TransferTask) {
         _tasks.update { list -> list.map { if (it.id == taskId) transform(it) else it } }
     }
 
-    private fun syncLegacyOverlay() {
-        val list = _tasks.value
+    private fun overlay(list: List<TransferTask>, conflict: QueueConflictPrompt?): TransferTaskState? {
         val active = list.firstOrNull {
             it.status == TransferTaskStatus.RUNNING ||
                 it.status == TransferTaskStatus.PAUSED ||
                 it.status == TransferTaskStatus.WAITING_CONFLICT
         } ?: list.firstOrNull { it.status == TransferTaskStatus.QUEUED }
 
-        if (active == null) {
-            _overlayState.value = null
-            return
-        }
+        if (active == null) return null
         val queuedRemaining = list.count { it.status == TransferTaskStatus.QUEUED }
-        _overlayState.value = TransferTaskState(
+        return TransferTaskState(
             currentFileName = active.currentFileName.ifBlank { active.title },
             bytesCopied = active.bytesTransferred,
             totalBytes = active.totalBytes.coerceAtLeast(1L),
@@ -636,7 +707,7 @@ object TransferQueueManager {
             queuedCount = (active.totalFiles - active.completedFiles).coerceAtLeast(queuedRemaining),
             completedCount = active.completedFiles,
             isMove = active.type == TransferTaskType.MOVE,
-            pendingConflict = _activeConflict.value?.prompt
+            pendingConflict = conflict?.prompt
         )
     }
 }

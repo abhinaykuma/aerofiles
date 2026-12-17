@@ -1,8 +1,6 @@
 package com.expressive.files.ui.components
 
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.net.Uri
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -140,33 +138,19 @@ fun PhotoEditorScreen(
         val (loadedBmp, writable) = withContext(Dispatchers.IO) {
             val isPhysicalReadable = !file.path.startsWith("content://") && File(file.path).let { it.exists() && it.canRead() }
             val isWritable = !file.path.startsWith("content://") && File(file.path).let { it.exists() && it.canWrite() }
+            val source = when {
+                isPhysicalReadable -> file.path
+                file.path.startsWith("content://") -> file.path
+                !file.contentUri.isNullOrBlank() -> file.contentUri
+                else -> file.path
+            }
             val bmp = runCatching {
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                if (isPhysicalReadable) {
-                    BitmapFactory.decodeFile(file.path, bounds)
-                } else {
-                    val uri = if (file.path.startsWith("content://")) Uri.parse(file.path)
-                    else file.contentUri?.let { Uri.parse(it) } ?: return@runCatching null
-                    context.contentResolver.openInputStream(uri)?.use {
-                        BitmapFactory.decodeStream(it, null, bounds)
-                    }
-                }
-                var sample = 1
-                while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 1440) {
-                    sample *= 2
-                }
-                val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-                if (isPhysicalReadable) {
-                    BitmapFactory.decodeFile(file.path, opts)
-                } else {
-                    val uri = if (file.path.startsWith("content://")) Uri.parse(file.path)
-                    else file.contentUri?.let { Uri.parse(it) } ?: return@runCatching null
-                    context.contentResolver.openInputStream(uri)?.use {
-                        BitmapFactory.decodeStream(it, null, opts)
-                    }
-                }
+                ImageProcessor.decodeBitmapForTool(context, source, maxEdge = 1440)
             }.getOrNull()
             bmp to isWritable
+        }
+        if (loadedBmp == null) {
+            onStatusMessage("Unable to preview photo: ${file.name}")
         }
         previewBitmap = loadedBmp
         canReplaceOriginal = writable
@@ -199,31 +183,34 @@ fun PhotoEditorScreen(
         if (isSaving) return
         isSaving = true
         scope.launch {
-            val source = withContext(Dispatchers.IO) {
-                if (!file.path.startsWith("content://") && File(file.path).exists()) file.path
-                else (file.contentUri ?: file.path)
-            }
-            val res = ImageProcessor.applyPhotoEditsAndSave(
-                context = context,
-                sourcePathOrUri = source,
-                rotationDegrees = rotationDegrees,
-                flipHorizontal = flipH,
-                flipVertical = flipV,
-                cropAspectRatio = cropAspect.ratio,
-                brightness = brightness,
-                contrast = contrast,
-                saturation = saturation,
-                preset = preset,
-                watermarkText = watermarkText.trim(),
-                outputFormat = outputFormat,
-                overwriteOriginal = overwrite
-            )
-            isSaving = false
-            res.onSuccess { savedFile ->
-                onStatusMessage("Saved photo: ${savedFile.name}")
-                onSaved(savedFile)
-            }.onFailure { err ->
-                onStatusMessage("Photo edit failed: ${err.message}")
+            try {
+                val source = withContext(Dispatchers.IO) {
+                    if (!file.path.startsWith("content://") && File(file.path).exists()) file.path
+                    else (file.contentUri ?: file.path)
+                }
+                val res = ImageProcessor.applyPhotoEditsAndSave(
+                    context = context,
+                    sourcePathOrUri = source,
+                    rotationDegrees = rotationDegrees,
+                    flipHorizontal = flipH,
+                    flipVertical = flipV,
+                    cropAspectRatio = cropAspect.ratio,
+                    brightness = brightness,
+                    contrast = contrast,
+                    saturation = saturation,
+                    preset = preset,
+                    watermarkText = watermarkText.trim(),
+                    outputFormat = outputFormat,
+                    overwriteOriginal = overwrite
+                )
+                res.onSuccess { savedFile ->
+                    onStatusMessage("Saved photo: ${savedFile.name}")
+                    onSaved(savedFile)
+                }.onFailure { err ->
+                    onStatusMessage("Photo edit failed: ${err.message}")
+                }
+            } finally {
+                isSaving = false
             }
         }
     }

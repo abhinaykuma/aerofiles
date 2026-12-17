@@ -96,6 +96,7 @@ object UpdateChecker {
                 val tagName = json.optString("tag_name", "").trim()
                 val releaseTitle = json.optString("name", "").trim()
                 val versionSource = tagName.ifBlank { releaseTitle }
+                if ("foss" in versionSource.lowercase() || "fdroid" in versionSource.lowercase()) return@runCatching null
                 val releaseNotes = json.optString("body", "").ifBlank {
                     "Includes performance improvements and stability fixes."
                 }
@@ -106,37 +107,24 @@ object UpdateChecker {
                 var apkSize = 0L
                 var shaAssetUrl = ""
                 if (assets != null) {
-                    var fallbackUrl = ""
-                    var fallbackName = ""
-                    var fallbackSize = 0L
+
                     for (i in 0 until assets.length()) {
                         val asset = assets.optJSONObject(i) ?: continue
                         val name = asset.optString("name", "")
                         val lower = name.lowercase()
+                        if ("foss" in lower || "fdroid" in lower) continue
                         val url = asset.optString("browser_download_url", "")
                         if (lower.endsWith(".sha256") || lower.endsWith(".sha256sum")) {
-                            if (shaAssetUrl.isEmpty() || "foss" !in lower) shaAssetUrl = url
+                            if (shaAssetUrl.isEmpty() || "full" in lower) shaAssetUrl = url
                             continue
                         }
                         if (!lower.endsWith(".apk")) continue
                         val size = asset.optLong("size", 0L)
-                        val isFossAsset = "foss" in lower || "fdroid" in lower
-                        if (!isFossAsset) {
-                            if (apkUrl.isEmpty() || ("full" in lower && "full" !in apkName.lowercase())) {
-                                apkUrl = url
-                                apkName = name
-                                apkSize = size
-                            }
-                        } else if (fallbackUrl.isEmpty()) {
-                            fallbackUrl = url
-                            fallbackName = name
-                            fallbackSize = size
+                        if (apkUrl.isEmpty() || ("full" in lower && "full" !in apkName.lowercase())) {
+                            apkUrl = url
+                            apkName = name
+                            apkSize = size
                         }
-                    }
-                    if (apkUrl.isEmpty()) {
-                        apkUrl = fallbackUrl
-                        apkName = fallbackName
-                        apkSize = fallbackSize
                     }
                 }
 
@@ -292,7 +280,7 @@ object UpdateChecker {
         return Intent(
             Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
             Uri.parse("package:${context.packageName}")
-        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
     }
 
     fun buildPackageInstallerIntent(context: Context, apkFile: File): Intent {

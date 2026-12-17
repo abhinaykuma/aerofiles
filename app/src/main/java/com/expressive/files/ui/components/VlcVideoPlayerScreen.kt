@@ -252,7 +252,7 @@ fun VlcVideoPlayerScreen(
     var batteryPct by remember { mutableIntStateOf(100) }
     var clockText by remember { mutableStateOf("12:00") }
 
-    DisposableEffect(file.path) {
+    DisposableEffect(exoPlayer) {
         val window = activity?.window
         val prevCutoutMode: Int? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && window != null) {
             val prev = window.attributes.layoutInDisplayCutoutMode

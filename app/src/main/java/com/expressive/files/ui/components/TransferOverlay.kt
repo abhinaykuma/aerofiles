@@ -23,6 +23,7 @@ import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SwapVert
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -30,12 +31,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.expressive.files.domain.transfer.TransferQueueManager
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -70,6 +74,7 @@ fun TransferProgressAndConflictOverlay(
     modifier: Modifier = Modifier
 ) {
     var showQueueSheet by remember { mutableStateOf(false) }
+    val batchSummary by TransferQueueManager.batchSummary.collectAsStateWithLifecycle()
 
     AnimatedVisibility(
         visible = transferState != null,
@@ -339,5 +344,48 @@ fun TransferProgressAndConflictOverlay(
                 }
             }
         }
+    }
+
+    val summary = batchSummary
+    if (summary != null) {
+        AlertDialog(
+            onDismissRequest = TransferQueueManager::dismissBatchSummary,
+            title = {
+                Text(if (summary.isMove) "Move Summary" else "Copy Summary")
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Completed: ${summary.succeededCount} • Skipped: ${summary.skippedCount} • Failed: ${summary.failedItems.size}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    if (summary.failedItems.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        summary.failedItems.take(6).forEach { fail ->
+                            Text(
+                                text = "• ${fail.fileName}: ${fail.reason}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (summary.failedItems.size > 6) {
+                            Text(
+                                text = "…and ${summary.failedItems.size - 6} more failed item(s).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = TransferQueueManager::dismissBatchSummary) {
+                    Text("Dismiss")
+                }
+            }
+        )
     }
 }

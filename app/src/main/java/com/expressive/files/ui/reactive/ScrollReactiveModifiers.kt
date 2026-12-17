@@ -11,7 +11,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
@@ -29,20 +28,12 @@ import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/**
- * Scroll-velocity & scroll-offset state holder powered by [NestedScrollConnection].
- *
- * ### Architecture notes:
- * - **Zero recomposition during active scrolling:** [scrollVelocity] and [collapseProgress] animate via [Animatable]
- *   and are sampled inside [Modifier.graphicsLayer] (`velocityTilt`) or `layout` (`scrollLinkedCollapse`), keeping
- *   parent screens completely free of per-frame recompositions while scrolling at 120Hz.
- * - **Spring velocity handoff:** During user drag frames, raw scroll deltas update `tiltAnim` smoothly; on pre-fling,
- *   the fling velocity (`available.y`) seeds the spring return to neutral tilt so fast flicks feel fluid and physical.
- */
+/** Tracks each nested scroll step once and returns the card tilt to rest with a spring. */
 @Stable
 class ReactiveScrollController(
     private val scope: CoroutineScope,
-    private val maxCollapsePx: Float = 160f
+    private val maxCollapsePx: Float = 160f,
+    private val clockNanos: () -> Long = System::nanoTime
 ) : NestedScrollConnection {
 
     private var _scrollOffset by mutableFloatStateOf(0f)
@@ -59,7 +50,7 @@ class ReactiveScrollController(
 
     /** Current spring-smoothed tilt angle in `[-3f..3f]` degrees, read in `graphicsLayer`. */
     val tiltDegrees: Float
-        get() = tiltAnim.value.coerceIn(-3f, 3f)
+        get() = if (returning) tiltAnim.value else (_scrollVelocity / 1600f).coerceIn(-3f, 3f)
 
     /** 1:1 normalized header collapse progress in `[0f..1f]` driven directly by scroll offset. */
     val collapseFraction: Float
@@ -67,66 +58,55 @@ class ReactiveScrollController(
 
     private var collapseOffsetPx by mutableFloatStateOf(0f)
 
+    private var lastSample: Long? = null
+    private var returning by mutableStateOf(false)
+
     override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
         val dy = available.y
-        if (dy != 0f) {
-            isScrollingDown = dy < 0f
-            _scrollOffset = (_scrollOffset - dy).coerceAtLeast(0f)
-            collapseOffsetPx = (collapseOffsetPx - dy).coerceIn(0f, maxCollapsePx)
+        if (dy == 0f) return Offset.Zero
+        isScrollingDown = dy < 0f
+        _scrollOffset = (_scrollOffset - dy).coerceAtLeast(0f)
+        collapseOffsetPx = (collapseOffsetPx - dy).coerceIn(0f, maxCollapsePx)
 
-            // Instantaneous velocity proxy for drag frames (px delta scaled to subtle [-3f..3f] tilt)
-            val dragVelocity = (-dy * 38f).coerceIn(-4800f, 4800f)
-            _scrollVelocity = dragVelocity
-            val targetTilt = (dragVelocity / 1600f).coerceIn(-3f, 3f)
-            scope.launch {
-                tiltAnim.snapTo(targetTilt)
-            }
-            scheduleSettle()
+        val now = clockNanos()
+        val elapsed = lastSample?.let { now - it }
+        lastSample = now
+        if (elapsed != null && elapsed in 1_000_000L..75_000_000L) {
+            val speed = (-dy * 1_000_000_000f / elapsed).coerceIn(-4800f, 4800f)
+            // A time-based filter keeps tilt consistent as the display changes cadence.
+            val blend = elapsed / (elapsed + 28_000_000f)
+            _scrollVelocity += (speed - _scrollVelocity) * blend
+        } else if (elapsed == null || elapsed > 75_000_000L) {
+            _scrollVelocity = 0f
         }
-        return Offset.Zero
-    }
-
-    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-        if (consumed.y != 0f) {
-            _scrollOffset = (_scrollOffset - consumed.y).coerceAtLeast(0f)
-        }
+        scheduleSettle()
         return Offset.Zero
     }
 
     override suspend fun onPreFling(available: Velocity): Velocity {
-        settleJob?.cancel()
-        val vy = -available.y
-        _scrollVelocity = vy
-        isScrollingDown = vy > 0f
-        val targetTilt = (vy / 1600f).coerceIn(-3f, 3f)
-        scope.launch {
-            tiltAnim.animateTo(
-                targetValue = targetTilt,
-                animationSpec = SpringSettleSpec
-            )
-            tiltAnim.animateTo(
-                targetValue = 0f,
-                animationSpec = SpringSettleSpec
-            )
-            _scrollVelocity = 0f
-        }
+        _scrollVelocity = (-available.y).coerceIn(-4800f, 4800f)
+        isScrollingDown = _scrollVelocity > 0f
+        lastSample = clockNanos()
+        scheduleSettle()
         return Velocity.Zero
     }
 
-    override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
-        scope.launch {
-            tiltAnim.animateTo(0f, animationSpec = SpringSettleSpec)
-            _scrollVelocity = 0f
-        }
-        return Velocity.Zero
-    }
-
+    // One idle watcher per gesture. Do not launch/cancel coroutines for each scroll delta.
     private fun scheduleSettle() {
+        if (!returning && settleJob?.isActive == true) return
         settleJob?.cancel()
+        returning = false
         settleJob = scope.launch {
-            delay(75L)
-            tiltAnim.animateTo(0f, animationSpec = SpringSettleSpec)
+            do {
+                val sample = lastSample
+                delay(75L)
+            } while (sample != lastSample)
+            tiltAnim.snapTo(tiltDegrees)
+            returning = true
+            lastSample = null
             _scrollVelocity = 0f
+            tiltAnim.animateTo(0f, animationSpec = SpringSettleSpec)
+            returning = false
         }
     }
 
@@ -175,22 +155,22 @@ fun Modifier.scrollLinkedCollapse(
     expandedCorner: Dp = 24.dp,
     collapsedCorner: Dp = 14.dp
 ): Modifier {
-    val progress = controller.collapseFraction
-    val morphedCorner = (expandedCorner - (expandedCorner - collapsedCorner) * progress).coerceAtLeast(0.dp)
     return this
         .layout { measurable, constraints ->
             val placeable = measurable.measure(constraints)
             val minRatio = minScaleY.coerceIn(0.65f, 1f)
-            val heightFactor = 1f - ((1f - minRatio) * progress)
-            val targetHeight = (placeable.height * heightFactor).roundToInt().coerceAtLeast(1)
+            val heightFactor = 1f - ((1f - minRatio) * controller.collapseFraction)
+            val targetHeight = (placeable.height * heightFactor).roundToInt()
+                .coerceIn(constraints.minHeight, constraints.maxHeight)
             layout(placeable.width, targetHeight) {
                 placeable.placeRelative(0, 0)
             }
         }
-        .clip(RoundedCornerShape(morphedCorner))
         .graphicsLayer {
-            val scale = 1f - (progress * 0.025f)
-            scaleX = scale
-            alpha = 1f - (progress * 0.06f)
+            val fraction = controller.collapseFraction
+            shape = RoundedCornerShape((expandedCorner - (expandedCorner - collapsedCorner) * fraction).coerceAtLeast(0.dp))
+            clip = true
+            scaleX = 1f - fraction * 0.018f
+            alpha = 1f - fraction * 0.035f
         }
 }

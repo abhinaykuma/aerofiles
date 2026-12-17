@@ -141,13 +141,6 @@ fun FyloExpressiveApp(
         }
     }
 
-    val fossImagePdfPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenMultipleDocuments()
-    ) { uris ->
-        if (uris.isNotEmpty()) {
-            viewModel.handleScannedDocumentResult(uris, null)
-        }
-    }
 
     val editPdfPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -166,9 +159,7 @@ fun FyloExpressiveApp(
     }
 
     val launchDocumentScanner: () -> Unit = {
-        if (!BuildConfig.HAS_GMS_SCANNER) {
-            fossImagePdfPicker.launch(arrayOf("image/*"))
-        } else {
+        if (BuildConfig.HAS_GMS_SCANNER) {
             val activity = context as? Activity
             if (activity != null) {
                 DocumentScanPlatform.startDocumentScan(
@@ -202,7 +193,7 @@ fun FyloExpressiveApp(
 
     val launchVaultBiometricPrompt: () -> Unit = {
         val vs = state.vaultSettings
-        if (vs.useFingerprint || vs.useFaceLock) {
+        if (!vs.isLockedOut && (vs.useFingerprint || vs.useFaceLock)) {
             val activity = context as? FragmentActivity
             val bm = BiometricManager.from(context)
             val authenticators = if (vs.useFaceLock) {
@@ -246,13 +237,27 @@ fun FyloExpressiveApp(
         }
     }
 
+    if (state.showVaultReset) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = viewModel::dismissVaultReset,
+            title = { Text("Forgot / Reset Vault") },
+            text = { Text("Vault credentials cannot be read. Without the original streaming key, old encrypted files are unrecoverable. Reset permanently deletes all Vault files, metadata and keys. This cannot be undone.") },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = viewModel::dismissVaultReset) { Text("Cancel") }
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = viewModel::confirmVaultReset) { Text("Delete files and reset") }
+            }
+        )
+    }
+
     val promptBiometricVault: () -> Unit = {
         val vs = state.vaultSettings
-        if (!vs.isConfigured) {
+        if (!vs.isConfigured || vs.recoveryRequired) {
             viewModel.openVaultSetup(isChanging = false)
         } else {
             viewModel.openVaultUnlock()
-            if (vs.useFingerprint || vs.useFaceLock) {
+            if (!vs.isLockedOut && (vs.useFingerprint || vs.useFaceLock)) {
                 launchVaultBiometricPrompt()
             }
         }
@@ -275,9 +280,10 @@ fun FyloExpressiveApp(
     LaunchedEffect(Unit) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val needed = buildList {
-                if (!state.hasMediaAccess) {
+                if (!StoragePermissionHelper.hasMediaAccess(context)) {
                     add(Manifest.permission.READ_MEDIA_IMAGES)
                     add(Manifest.permission.READ_MEDIA_VIDEO)
+                    if (Build.VERSION.SDK_INT >= 34) add(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
                     add(Manifest.permission.READ_MEDIA_AUDIO)
                 }
                 if (!StoragePermissionHelper.hasNotificationPermission(context)) {
@@ -301,7 +307,7 @@ fun FyloExpressiveApp(
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_RESUME -> viewModel.refreshAll(force = false)
-                Lifecycle.Event.ON_STOP -> viewModel.lockVault(silent = true)
+                Lifecycle.Event.ON_STOP -> if ((context as? Activity)?.isChangingConfigurations != true) viewModel.lockVault(silent = true)
                 else -> Unit
             }
         }
@@ -824,7 +830,6 @@ fun FyloExpressiveApp(
             },
             onDismissUpdate = viewModel::dismissUpdatePrompt,
             onSaveVaultSetup = viewModel::saveVaultConfiguration,
-            onVerifyVaultCredential = viewModel::verifyAndUnlockVault,
             onTriggerVaultBiometric = launchVaultBiometricPrompt,
             onRefreshAll = viewModel::refreshAll,
             onStatusMessage = viewModel::showStatus

@@ -36,6 +36,7 @@ data class StorageVolumeInfo(
     val itemCount: Int = 0
 )
 
+@Serializable
 @Immutable
 data class BreadcrumbItem(
     val path: String,
@@ -114,6 +115,7 @@ data class FileItem(
     val album: String? = null,
     val isBookmarked: Boolean = false,
     val isEncrypted: Boolean = false,
+    val previewPath: String? = null,
     val colorTag: ColorTag? = null,
     val matchedSnippet: String? = null
 ) {
@@ -316,6 +318,7 @@ data class AppearanceSettings(
 
 enum class ClipboardMode { COPY, MOVE }
 
+@Serializable
 @Immutable
 data class FileClipboard(
     val mode: ClipboardMode,
@@ -419,6 +422,7 @@ enum class ImageEditMode(val title: String, val subtitle: String) {
     CONVERT_FORMAT("Format Converter", "Convert photos between JPG, JPEG, PNG, WEBP & BMP")
 }
 
+@Serializable
 @Immutable
 data class BrowserTabState(
     val id: String,
@@ -446,8 +450,16 @@ data class VaultSecuritySettings(
     val credentialHash: String = "",
     val salt: String = "",
     val useFingerprint: Boolean = false,
-    val useFaceLock: Boolean = false
+    val useFaceLock: Boolean = false,
+    val failedAttempts: Int = 0,
+    val lockoutUntilEpochMs: Long = 0L,
+    val elapsedDeadline: Long = 0L,
+    val ready: Boolean = false,
+    val recoveryRequired: Boolean = false
 ) {
+    fun remainingMs() = (if (elapsedDeadline > 0) elapsedDeadline - android.os.SystemClock.elapsedRealtime()
+        else lockoutUntilEpochMs - System.currentTimeMillis()).coerceAtLeast(0L)
+    val isLockedOut get() = remainingMs() > 0
     val isConfigured: Boolean
         get() = lockType != VaultAuthType.NONE && credentialHash.isNotBlank()
 }
@@ -520,6 +532,7 @@ data class FileManagerUiState(
     val wifiServerUrl: String = "",
     val isStorageCardExpanded: Boolean = false,
     val isVaultUnlocked: Boolean = false,
+    val showVaultReset: Boolean = false,
     val showVaultUnlock: Boolean = false,
     val vaultSettings: VaultSecuritySettings = VaultSecuritySettings(),
     val browserTabs: List<BrowserTabState> = emptyList(),
@@ -564,3 +577,6 @@ fun formatFileSize(bytes: Long): String {
         else -> "$bytes B"
     }
 }
+
+val FileManagerUiState.canPasteHere: Boolean
+    get() = currentVolumeKind != StorageVolumeKind.VAULT && currentVolumeKind != StorageVolumeKind.TRASH

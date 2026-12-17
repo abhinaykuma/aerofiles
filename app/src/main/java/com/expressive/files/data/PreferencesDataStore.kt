@@ -11,6 +11,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.expressive.files.data.security.LegacyVaultAuthBridge
 import com.expressive.files.data.security.VaultSecretsState
 import com.expressive.files.data.security.VaultSecretsStore
+import com.expressive.files.data.security.VaultUnlockAttemptResult
 import com.expressive.files.ui.theme.ThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -170,6 +171,14 @@ class PreferencesDataStore(private val context: Context) {
     ) {
         vaultSecretsStore.saveVaultSecurity(lockType, rawSecret, useFingerprint, useFaceLock)
     }
+
+    suspend fun verifyAndRecordVaultAttempt(candidate: String): VaultUnlockAttemptResult {
+        return vaultSecretsStore.verifyAndRecordAttempt(candidate)
+    }
+
+    suspend fun resetVaultLockout() = vaultSecretsStore.resetLockout()
+
+    suspend fun resetLostVault() = vaultSecretsStore.resetAfterConfirmation(context)
 
     fun verifyVaultSecret(settings: VaultSecuritySettings, candidate: String): Boolean {
         return vaultSecretsStore.verifyVaultSecret(settings, candidate)
@@ -359,8 +368,16 @@ class PreferencesDataStore(private val context: Context) {
         return runCatching { json.decodeFromString<Map<String, TrashMetadata>>(raw) }.getOrDefault(emptyMap())
     }
 
-    suspend fun saveTrashMetadata(map: Map<String, TrashMetadata>) {
-        context.aeroDataStore.edit { it[Keys.TRASH_META] = json.encodeToString(map) }
+    suspend fun updateTrashMetadata(path: String, entry: TrashMetadata? = null) {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+            context.aeroDataStore.edit { prefs ->
+                val map = prefs[Keys.TRASH_META]?.let {
+                    json.decodeFromString<Map<String, TrashMetadata>>(it)
+                }.orEmpty().toMutableMap()
+                if (entry == null) map.remove(path) else map[path] = entry
+                prefs[Keys.TRASH_META] = json.encodeToString(map)
+            }
+        }
     }
 
     companion object {

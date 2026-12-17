@@ -10,7 +10,6 @@ import com.google.crypto.tink.StreamingAead
 import com.google.crypto.tink.aead.AeadConfig
 import com.google.crypto.tink.integration.android.AndroidKeysetManager
 import com.google.crypto.tink.streamingaead.StreamingAeadConfig
-import java.io.IOException
 import java.security.GeneralSecurityException
 import java.security.KeyStore
 import java.security.UnrecoverableKeyException
@@ -18,8 +17,7 @@ import javax.crypto.AEADBadTagException
 
 /**
  * Provides Tink AEAD and StreamingAead primitives anchored to isolated Android Keystore
- * master keys, with automatic recovery if the hardware keystore key is lost or invalidated
- * (e.g., after backup/restore or OEM keystore errors).
+ * master keys. Key deletion requires explicit Vault reset confirmation.
  */
 internal object TinkKeyManager {
 
@@ -125,12 +123,8 @@ internal object TinkKeyManager {
         return try {
             buildKeyset(context, prefFile, keysetName, keystoreAlias, templateName)
         } catch (err: Exception) {
-            if (isKeystoreOrCryptoFailure(err)) {
-                resetCorruptedKeyset(context, prefFile, keystoreAlias)
-                buildKeyset(context, prefFile, keysetName, keystoreAlias, templateName)
-            } else {
-                throw err
-            }
+            if (isKeystoreOrCryptoFailure(err)) invalidateCached()
+            throw err
         }
     }
 
@@ -149,9 +143,21 @@ internal object TinkKeyManager {
             .keysetHandle
     }
 
+    fun invalidateCached() = synchronized(initLock) {
+        vaultStreamingAead = null
+        vaultSecretsAead = null
+        networkSecretsAead = null
+    }
+
+    fun resetVaultKeys(context: Context) = synchronized(initLock) {
+        invalidateCached()
+        resetCorruptedKeyset(context, PREF_VAULT_SECRETS, ALIAS_VAULT_SECRETS)
+        resetCorruptedKeyset(context, PREF_VAULT_STREAMING, ALIAS_VAULT_STREAMING)
+    }
+
     private fun resetCorruptedKeyset(context: Context, prefFile: String, keystoreAlias: String) {
-        runCatching { context.deleteSharedPreferences(prefFile) }
-        runCatching {
+        context.deleteSharedPreferences(prefFile)
+        run {
             val keyStore = KeyStore.getInstance("AndroidKeyStore")
             keyStore.load(null)
             if (keyStore.containsAlias(keystoreAlias)) {
@@ -167,7 +173,6 @@ internal object TinkKeyManager {
                 cur is KeyPermanentlyInvalidatedException ||
                 cur is UnrecoverableKeyException ||
                 cur is GeneralSecurityException ||
-                cur is IOException ||
                 cur is SecurityException
             ) {
                 return true

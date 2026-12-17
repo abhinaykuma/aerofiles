@@ -1,5 +1,6 @@
 package com.expressive.files.ui.screens
 
+import com.expressive.files.data.canPasteHere
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
@@ -149,7 +150,7 @@ fun BrowseScreen(
         }
     }
 
-    BackHandler(enabled = isAudioMode && activeAudioGroupKey != null) {
+    BackHandler(enabled = !state.isSelectionMode && isAudioMode && activeAudioGroupKey != null) {
         activeAudioGroupKey = null
         activeAudioGroupTitle = null
     }
@@ -681,7 +682,7 @@ fun BrowseScreen(
 
         // Paste clipboard banner
         AnimatedVisibility(
-            visible = state.clipboard != null && !state.isSelectionMode,
+            visible = state.canPasteHere && state.clipboard != null && !state.isSelectionMode,
             enter = MotionSpecs.BouncyEnter,
             exit = MotionSpecs.BouncyExit
         ) {

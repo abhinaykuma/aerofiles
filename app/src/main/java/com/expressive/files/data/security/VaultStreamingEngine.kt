@@ -33,7 +33,7 @@ internal class VaultStreamingEngine(
         targetFile: File,
         associatedData: ByteArray = targetFile.name.toByteArray(Charsets.UTF_8)
     ) {
-        val tempFile = File(targetFile.parentFile, "${targetFile.name}.tmp")
+        val tempFile = File.createTempFile("vault-", ".tmp", targetFile.parentFile)
         var succeeded = false
         try {
             FileOutputStream(tempFile).use { fos ->
@@ -49,15 +49,13 @@ internal class VaultStreamingEngine(
                     bufferedOut.flush()
                 }
             }
-            if (targetFile.exists()) targetFile.delete()
-            if (!tempFile.renameTo(targetFile)) {
+                if (!tempFile.renameTo(targetFile)) {
                 throw IOException("Failed to finalize encrypted Vault file ${targetFile.name}")
             }
             succeeded = true
         } finally {
             if (!succeeded) {
                 runCatching { tempFile.delete() }
-                runCatching { targetFile.delete() }
             }
         }
     }
@@ -68,19 +66,25 @@ internal class VaultStreamingEngine(
     ): InputStream {
         if (!encFile.exists()) throw IOException("Vault file not found: ${encFile.name}")
         val buffered = BufferedInputStream(FileInputStream(encFile), STREAM_BUFFER_BYTES)
-        buffered.mark(FILE_MAGIC_V2.size)
-        val header = ByteArray(FILE_MAGIC_V2.size)
-        val readLen = readFullyUpTo(buffered, header)
-        return if (readLen == FILE_MAGIC_V2.size && header.contentEquals(FILE_MAGIC_V2)) {
-            streamingAeadProvider().newDecryptingStream(buffered, associatedData)
-        } else {
+        try {
+            buffered.mark(FILE_MAGIC_V2.size)
+            val header = ByteArray(FILE_MAGIC_V2.size)
+            val readLen = readFullyUpTo(buffered, header)
+            return if (readLen == FILE_MAGIC_V2.size && header.contentEquals(FILE_MAGIC_V2)) {
+                streamingAeadProvider().newDecryptingStream(buffered, associatedData)
+            } else {
+                runCatching { buffered.close() }
+                legacyInputOpener(encFile)
+            }
+        } catch (error: Throwable) {
             runCatching { buffered.close() }
-            legacyInputOpener(encFile)
+            if (TinkKeyManager.isKeystoreOrCryptoFailure(error)) TinkKeyManager.invalidateCached()
+            throw error
         }
     }
 
     fun writeEncryptedMetadata(metaFile: File, origName: String, origPath: String) {
-        val tempFile = File(metaFile.parentFile, "${metaFile.name}.tmp")
+        val tempFile = File.createTempFile("meta-", ".tmp", metaFile.parentFile)
         var succeeded = false
         try {
             val payload = "$origName\n$origPath".toByteArray(Charsets.UTF_8)
@@ -91,8 +95,7 @@ internal class VaultStreamingEngine(
                 fos.write(ciphertext)
                 fos.fd.sync()
             }
-            if (metaFile.exists()) metaFile.delete()
-            if (!tempFile.renameTo(metaFile)) {
+                if (!tempFile.renameTo(metaFile)) {
                 throw IOException("Failed to finalize encrypted Vault metadata")
             }
             succeeded = true
@@ -114,7 +117,13 @@ internal class VaultStreamingEngine(
                 val lines = plain.lines()
                 val name = lines.getOrNull(0)?.takeIf { it.isNotBlank() } ?: return null
                 name to lines.getOrNull(1)
+            } catch (e: RuntimeException) {
+                TinkKeyManager.invalidateCached()
+                null
+            } catch (_: IOException) {
+                null
             } catch (_: GeneralSecurityException) {
+                TinkKeyManager.invalidateCached()
                 null
             }
         }

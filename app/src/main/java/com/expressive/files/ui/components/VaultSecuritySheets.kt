@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.Password
 import androidx.compose.material.icons.rounded.Pin
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -44,10 +45,16 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import com.expressive.files.data.security.VaultUnlockAttemptResult
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -384,6 +391,31 @@ fun VaultSetupSheetContent(
             }
         }
 
+        // Hardware Key-Loss Notice
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.padding(12.dp),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.WarningAmber,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.size(20.dp)
+                )
+                Text(
+                    text = "Hardware Key Notice: Vault encryption keys are bound to Android Keystore with cloud backup disabled. Uninstalling AeroFiles or factory-resetting this device will make encrypted Vault files permanently unrecoverable.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                )
+            }
+        }
+
         errorMessage?.let { msg ->
             Text(
                 text = msg,
@@ -463,14 +495,55 @@ fun VaultSetupSheetContent(
 @Composable
 fun VaultUnlockFullScreen(
     settings: VaultSecuritySettings,
-    onVerifyCredential: (String) -> Boolean,
+    onVerifyCredential: suspend (String) -> VaultUnlockAttemptResult,
     onTriggerBiometric: () -> Unit,
     onCancel: () -> Unit
 ) {
+    val scope = rememberCoroutineScope()
     var enteredPin by remember(settings.lockType) { mutableStateOf("") }
     var enteredPassword by remember(settings.lockType) { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var isVerifying by remember { mutableStateOf(false) }
+    var remaining by remember(settings) { mutableLongStateOf(settings.remainingMs()) }
+    LaunchedEffect(settings) {
+        while (remaining > 0L) {
+            delay(500L)
+            remaining = settings.remainingMs()
+        }
+    }
+    val remainingLockoutSec = (remaining + 999L) / 1000L
+    val isLockedOut = remaining > 0L
+
+    fun submitCandidate(candidate: String, clearInput: () -> Unit) {
+        if (isVerifying || isLockedOut) return
+        scope.launch {
+            isVerifying = true
+            try {
+                when (val result = onVerifyCredential(candidate)) {
+                    VaultUnlockAttemptResult.Success -> {
+                        errorMessage = null
+                        clearInput()
+                    }
+                    is VaultUnlockAttemptResult.Invalid -> {
+                        clearInput()
+                        errorMessage = if (result.attemptsUntilLockout > 0) {
+                            "Incorrect ${settings.lockType.label}. ${result.attemptsUntilLockout} attempt(s) left before cooldown."
+                        } else {
+                            "Incorrect ${settings.lockType.label}."
+                        }
+                    }
+                    is VaultUnlockAttemptResult.LockedOut -> {
+                        clearInput()
+                        remaining = result.remainingMs
+                        errorMessage = null
+                    }
+                }
+            } finally {
+                isVerifying = false
+            }
+        }
+    }
 
     val canvasBg = Color(0xFF07090F)
     val padSurface = Color(0xFF141824)
@@ -555,11 +628,10 @@ fun VaultUnlockFullScreen(
                         VaultPinPad(
                             darkLarge = true,
                             onDigit = { d ->
-                                errorMessage = null
-                                if (enteredPin.length < 8) {
-                                    enteredPin += d
-                                    if (enteredPin.length >= 4 && onVerifyCredential(enteredPin)) {
-                                        enteredPin = ""
+                                if (!isLockedOut && !isVerifying) {
+                                    errorMessage = null
+                                    if (enteredPin.length < 8) {
+                                        enteredPin += d
                                     }
                                 }
                             },
@@ -574,14 +646,9 @@ fun VaultUnlockFullScreen(
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                         BouncyButton(
-                            onClick = {
-                                if (!onVerifyCredential(enteredPin)) {
-                                    errorMessage = "Incorrect PIN"
-                                    enteredPin = ""
-                                }
-                            },
-                            enabled = enteredPin.length >= 4,
-                            text = "Unlock Vault",
+                            onClick = { submitCandidate(enteredPin) { enteredPin = "" } },
+                            enabled = enteredPin.length >= 4 && !isLockedOut && !isVerifying,
+                            text = if (isVerifying) "Checking…" else "Unlock Vault",
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
@@ -593,6 +660,7 @@ fun VaultUnlockFullScreen(
                                 enteredPassword = it
                                 errorMessage = null
                             },
+                            enabled = !isLockedOut && !isVerifying,
                             label = { Text("Vault password", color = textMuted) },
                             visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
                             trailingIcon = {
@@ -618,13 +686,9 @@ fun VaultUnlockFullScreen(
                         )
                         Spacer(modifier = Modifier.height(8.dp))
                         BouncyButton(
-                            onClick = {
-                                if (!onVerifyCredential(enteredPassword)) {
-                                    errorMessage = "Incorrect password"
-                                }
-                            },
-                            enabled = enteredPassword.isNotBlank(),
-                            text = "Unlock Vault",
+                            onClick = { submitCandidate(enteredPassword) { enteredPassword = "" } },
+                            enabled = enteredPassword.isNotBlank() && !isLockedOut && !isVerifying,
+                            text = if (isVerifying) "Checking…" else "Unlock Vault",
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
@@ -633,8 +697,9 @@ fun VaultUnlockFullScreen(
                         VaultPatternGrid(
                             darkCanvas = true,
                             onPatternComplete = { seq ->
-                                val ok = onVerifyCredential(seq.joinToString(","))
-                                if (!ok) errorMessage = "Incorrect pattern. Try again."
+                                if (!isLockedOut && !isVerifying) {
+                                    submitCandidate(seq.joinToString(",")) {}
+                                }
                             }
                         )
                     }
@@ -642,12 +707,27 @@ fun VaultUnlockFullScreen(
                     VaultAuthType.NONE -> Unit
                 }
 
-                errorMessage?.let { msg ->
+                if (isLockedOut) {
+                    val mins = remainingLockoutSec / 60L
+                    val secs = remainingLockoutSec % 60L
                     Text(
-                        text = msg,
+                        text = String.format(
+                            java.util.Locale.US,
+                            "Too many failed attempts. Try again in %02d:%02d",
+                            mins,
+                            secs
+                        ),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.error
                     )
+                } else {
+                    errorMessage?.let { msg ->
+                        Text(
+                            text = msg,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
                 }
             }
 
@@ -656,7 +736,7 @@ fun VaultUnlockFullScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                if (settings.useFingerprint || settings.useFaceLock) {
+                if (!isLockedOut && (settings.useFingerprint || settings.useFaceLock)) {
                     val bioText = when {
                         settings.useFingerprint && settings.useFaceLock -> "Use Fingerprint / Face Lock"
                         settings.useFingerprint -> "Use Fingerprint"
