@@ -8,11 +8,11 @@
 
 Find a document, resize a photo for a form, or send a PDF to your laptop. All from the same app.
 
-[![Download Full APK](https://img.shields.io/badge/Download-Full_APK-AD1645?style=for-the-badge&logo=android&logoColor=white)](https://github.com/abhinaykuma/aerofiles/releases/download/v3.0/aerofiles.v3.0.apk)
-[![Download FOSS APK](https://img.shields.io/badge/Download-FOSS_APK-08665C?style=for-the-badge&logo=android&logoColor=white)](https://github.com/abhinaykuma/aerofiles/releases/download/v3.0/foss-aerofiles.v3.0.apk)
+[![Download Full APK](https://img.shields.io/badge/Download-Full_APK-AD1645?style=for-the-badge&logo=android&logoColor=white)](https://github.com/abhinaykuma/aerofiles/releases/download/v3.1/aerofiles.v3.1.apk)
+[![Download FOSS APK](https://img.shields.io/badge/Download-FOSS_APK-08665C?style=for-the-badge&logo=android&logoColor=white)](https://github.com/abhinaykuma/aerofiles/releases/download/v3.1/foss-aerofiles.v3.1.apk)
 [![Star AeroFiles on GitHub](https://img.shields.io/github/stars/abhinaykuma/aerofiles?style=for-the-badge&label=Star%20AeroFiles&logo=github&color=F6C453)](https://github.com/abhinaykuma/aerofiles#top)
 
-Android 8.0+ · [What's new in 3.0](https://github.com/abhinaykuma/aerofiles/releases/tag/v3.0) · [Choose an edition](#install-aerofiles) · [MIT license](LICENSE)
+Android 8.0+ · [What's new in 3.1](https://github.com/abhinaykuma/aerofiles/releases/tag/v3.1) · [Choose an edition](#install-aerofiles) · [MIT license](LICENSE)
 
 </div>
 
@@ -51,9 +51,7 @@ On a trusted Wi-Fi network, open **Settings → Wi-Fi PC Transfer**. Turn on **R
 
 [See the network settings](docs/screenshots/08_settings_network_security.jpg) · For shared folders, AeroFiles also supports SMB, FTP and WebDAV.
 
-## Preview v3.1 on this branch
-
-The download buttons still point to the published v3.0 release while v3.1 is in review.
+## What changed in 3.1
 
 - **Move files between folders.** Turn on dual pane in Files. Tap either folder name to pick a location, long-press a file, choose Copy or Move, then tap Paste in the other pane.
 - **Find your exports.** In Tools, tap Change to set the folder for new files. AeroFiles remembers your choice and lists completed exports in Recent Files. The default is `Documents/AeroFiles`.
@@ -89,10 +87,10 @@ Choose one signed APK for Android 8.0 or later. Open the downloaded file on your
 
 | Edition | Which one should I get? |
 | --- | --- |
-| [**Full · v3.0**](https://github.com/abhinaykuma/aerofiles/releases/download/v3.0/aerofiles.v3.0.apk) | Includes Google ML Kit document scanning, OCR and in-app GitHub update checks. |
-| [**FOSS · v3.0**](https://github.com/abhinaykuma/aerofiles/releases/download/v3.0/foss-aerofiles.v3.0.apk) | Skips Google ML Kit and the built-in updater. You still get Image to PDF, the Vault and Wi-Fi transfer. |
+| [**Full · v3.1**](https://github.com/abhinaykuma/aerofiles/releases/download/v3.1/aerofiles.v3.1.apk) | Includes Google ML Kit document scanning, OCR and in-app GitHub update checks. |
+| [**FOSS · v3.1**](https://github.com/abhinaykuma/aerofiles/releases/download/v3.1/foss-aerofiles.v3.1.apk) | Skips Google ML Kit and the built-in updater. You still get Image to PDF, the Vault and Wi-Fi transfer. |
 
-Already using a signed v2.9 GitHub build? Install v3.0 over it. **Keep the app installed if you have files in the Vault.** Uninstalling or clearing app data can destroy the keys needed to read them.
+Using a signed v2.9 or v3.0 GitHub build? Install the same edition of v3.1 over it. **Keep the app installed if you have files in the Vault.** Uninstalling or clearing app data can destroy the keys needed to read them.
 
 [All releases and checksums](https://github.com/abhinaykuma/aerofiles/releases) · [Track releases with Obtainium](https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/abhinaykuma/aerofiles)
 
