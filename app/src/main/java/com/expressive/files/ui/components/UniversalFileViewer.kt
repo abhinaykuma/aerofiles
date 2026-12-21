@@ -1,8 +1,8 @@
 package com.expressive.files.ui.components
 
+import androidx.core.net.toUri
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.net.Uri
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -46,6 +46,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.expressive.files.data.ActiveViewer
+import com.expressive.files.data.videoIdentity
 import com.expressive.files.data.FileItem
 import com.expressive.files.data.FileOpener
 import com.expressive.files.data.StorageVolumeKind
@@ -91,7 +92,7 @@ fun UniversalFileViewerDialog(
         initialFile.sizeBytes
     ) { mutableStateOf(initialFile) }
     val preview = file.previewPath?.let { file.copy(path = it, contentUri = null) } ?: file
-    var imageVersion by remember(initialFile.path, initialFile.modifiedMillis) { mutableStateOf(0) }
+    var imageVersion by remember(initialFile.path, initialFile.modifiedMillis) { androidx.compose.runtime.mutableIntStateOf(0) }
     var showPhotoEditor by remember(initialFile.path) { mutableStateOf(false) }
 
     if (viewer is ActiveViewer.ImageViewer && showPhotoEditor) {
@@ -139,6 +140,7 @@ fun UniversalFileViewerDialog(
             } else if (viewer is ActiveViewer.VideoViewer) {
                 VlcVideoPlayerScreen(
                     file = preview,
+                    identity = videoIdentity(file.path, file.contentUri, file.id),
                     onDismiss = onDismiss,
                     onStatusMessage = onStatusMessage
                 )
@@ -260,14 +262,16 @@ fun UniversalFileViewerDialog(
 private fun ZoomableImageContent(file: FileItem, imageVersion: Int = 0) {
     val context = LocalContext.current
     val corner = LocalExpressiveCornerRadius.current
-    var bitmap by remember(file.path, imageVersion) { mutableStateOf<Bitmap?>(null) }
+    var retry by remember(file, imageVersion) { androidx.compose.runtime.mutableIntStateOf(0) }
+    var bitmap by remember(file, imageVersion, retry) { mutableStateOf<Bitmap?>(null) }
+    var loading by remember(file, imageVersion, retry) { mutableStateOf(true) }
     var scale by remember { mutableFloatStateOf(1f) }
     var offsetX by remember { mutableFloatStateOf(0f) }
     var offsetY by remember { mutableFloatStateOf(0f) }
 
-    LaunchedEffect(file.path, imageVersion) {
+    val dm = androidx.compose.ui.platform.LocalResources.current.displayMetrics
+    LaunchedEffect(file, imageVersion, retry) {
         bitmap = withContext(Dispatchers.IO) {
-            val dm = context.resources.displayMetrics
             decodeSampledBitmap(
                 context = context,
                 file = file,
@@ -275,6 +279,7 @@ private fun ZoomableImageContent(file: FileItem, imageVersion: Int = 0) {
                 reqHeight = dm.heightPixels.coerceIn(720, 2048)
             )
         }
+        loading = false
     }
 
     Surface(
@@ -313,7 +318,14 @@ private fun ZoomableImageContent(file: FileItem, imageVersion: Int = 0) {
             )
         } else {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("Loading image…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (loading) {
+                    Text("Loading image…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("Couldn’t open this image. Check the file and storage access.")
+                        androidx.compose.material3.TextButton(onClick = { retry++ }) { Text("Try again") }
+                    }
+                }
             }
         }
     }
@@ -343,8 +355,10 @@ private fun decodeSampledBitmap(
         val physical = File(file.path)
         VaultCryptoDelegate.decodeSampledBitmapFromStream(
             openStream = {
-                if (physical.exists()) physical.inputStream()
-                else file.contentUri?.let { context.contentResolver.openInputStream(Uri.parse(it)) }
+                runCatching { physical.takeIf { it.isFile }?.inputStream() }.getOrNull()
+                    ?: (file.contentUri ?: file.path.takeIf { it.startsWith("content://") })?.let {
+                        context.contentResolver.openInputStream(it.toUri())
+                    }
             },
             reqWidth = reqWidth,
             reqHeight = reqHeight

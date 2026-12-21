@@ -1,5 +1,7 @@
 package com.expressive.files.ui.components
 
+import androidx.core.graphics.createBitmap
+import androidx.core.net.toUri
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -54,7 +56,7 @@ class FilePreviewFetcher(
             try {
                 val isContentUri = key.path.startsWith("content://")
                 val bitmap: Bitmap? = if (isContentUri) {
-                    val uri = Uri.parse(key.path)
+                    val uri = key.path.toUri()
                     when {
                         key.extension == "pdf" -> renderPdfFirstPageFromUri(uri)
                         key.extension == "apk" -> extractApkIconFromUri(uri)
@@ -117,7 +119,7 @@ class FilePreviewFetcher(
         PdfRenderer(pfd).use { renderer ->
             if (renderer.pageCount <= 0) return null
             renderer.openPage(0).use { page ->
-                val bmp = Bitmap.createBitmap(200, 260, Bitmap.Config.ARGB_8888)
+                val bmp = createBitmap(200, 260, Bitmap.Config.ARGB_8888)
                 bmp.eraseColor(android.graphics.Color.WHITE)
                 page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
                 bmp
@@ -184,7 +186,7 @@ class FilePreviewFetcher(
         }
         val w = drawable.intrinsicWidth.takeIf { it > 0 } ?: 128
         val h = drawable.intrinsicHeight.takeIf { it > 0 } ?: 128
-        val bmp = Bitmap.createBitmap(w.coerceAtMost(192), h.coerceAtMost(192), Bitmap.Config.ARGB_8888)
+        val bmp = createBitmap(w.coerceAtMost(192), h.coerceAtMost(192), Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
         drawable.setBounds(0, 0, canvas.width, canvas.height)
         drawable.draw(canvas)

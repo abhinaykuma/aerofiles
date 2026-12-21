@@ -1,5 +1,6 @@
 package com.expressive.files.ui.components
 
+import androidx.core.net.toUri
 import android.content.ComponentName
 import android.net.Uri
 import androidx.core.content.ContextCompat
@@ -77,12 +78,12 @@ fun Media3AudioPlayer(file: FileItem) {
     var isPlaying by remember { mutableStateOf(false) }
     var durationMs by remember { mutableLongStateOf(1L) }
     var positionMs by remember { mutableLongStateOf(0L) }
-    var wavePhase by remember { mutableStateOf(0f) }
+    var wavePhase by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
 
     LaunchedEffect(file.path, file.contentUri) {
         resolvedUri = withContext(Dispatchers.IO) {
             FileOpener.resolveContentUri(context, file)
-                ?: if (file.path.startsWith("content://")) Uri.parse(file.path) else Uri.fromFile(File(file.path))
+                ?: if (file.path.startsWith("content://")) file.path.toUri() else Uri.fromFile(File(file.path))
         }
     }
 

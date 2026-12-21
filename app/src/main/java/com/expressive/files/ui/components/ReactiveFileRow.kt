@@ -46,16 +46,16 @@ import com.expressive.files.ui.reactive.rememberReactiveGestureState
 @Composable
 fun ReactiveFileRow(
     enabled: Boolean,
+    modifier: Modifier = Modifier,
     isTrashMode: Boolean = false,
     isVaultMode: Boolean = false,
     baseCorner: Dp = 22.dp,
     rightActionLabel: String = if (isTrashMode) "Recover" else if (isVaultMode) "Pin" else "Vault",
     rightActionIcon: ImageVector = if (isTrashMode) Icons.Rounded.RestoreFromTrash else if (isVaultMode) Icons.Rounded.Bookmark else Icons.Rounded.Lock,
-    leftActionLabel: String = if (isTrashMode) "Delete" else "Bin",
+    leftActionLabel: String = if (isTrashMode || isVaultMode) "Delete" else "Bin",
     leftActionIcon: ImageVector = Icons.Rounded.DeleteOutline,
     onSwipeRightCommit: () -> Unit,
     onSwipeLeftCommit: () -> Unit,
-    modifier: Modifier = Modifier,
     content: @Composable (Modifier) -> Unit
 ) {
     if (!enabled) {
@@ -68,7 +68,7 @@ fun ReactiveFileRow(
     val maxDragPx = with(density) { 128.dp.toPx() }
     val gestureState = rememberReactiveGestureState(
         maxDragPx = maxDragPx,
-        triggerThresholdFraction = 0.45f,
+        triggerThresholdFraction = 0.65f,
         hapticFeedback = haptic
     )
 

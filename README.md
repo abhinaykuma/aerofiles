@@ -51,6 +51,16 @@ On a trusted Wi-Fi network, open **Settings → Wi-Fi PC Transfer**. Turn on **R
 
 [See the network settings](docs/screenshots/08_settings_network_security.jpg) · For shared folders, AeroFiles also supports SMB, FTP and WebDAV.
 
+## Preview v3.1 on this branch
+
+The download buttons still point to the published v3.0 release while v3.1 is in review.
+
+- **Move files between folders.** Turn on dual pane in Files. Tap either folder name to pick a location, long-press a file, choose Copy or Move, then tap Paste in the other pane.
+- **Find your exports.** In Tools, tap Change to set the folder for new files. AeroFiles remembers your choice and lists completed exports in Recent Files. The default is `Documents/AeroFiles`.
+- **Pick up a video where you stopped.** AeroFiles remembers your playback position and caches thumbnails for repeat visits.
+- **Connect when you choose.** Android 17 asks for nearby device access when you start Wi-Fi transfer or connect to a network share. You can decline and keep working with local files. Wi-Fi transfer uses HTTP and plain FTP is unencrypted. Use a trusted network.
+- **Support AeroFiles** is optional. All features remain free.
+
 ## What changed in 3.0
 
 - **Edit a private PDF in place.** Open it in the Vault, choose **Edit PDF** and save. AeroFiles encrypts the changes back into the Vault. External opening and sharing stay disabled there.
@@ -94,16 +104,19 @@ The Vault uses Google Tink streaming encryption and Android Keystore. Keep a sep
 
 ## Build from source
 
-AeroFiles uses Kotlin, Jetpack Compose and Material 3. With the Android SDK and JDK configured, run the following commands from a terminal.
+AeroFiles uses Kotlin, Jetpack Compose and Material 3. For this branch, install Android SDK Platform 37.2 and JDK 21. The Gradle wrapper downloads the pinned Gradle version.
 
 ```sh
-git clone https://github.com/abhinaykuma/aerofiles.git
+git clone --branch release/v3.1 https://github.com/abhinaykuma/aerofiles.git
 cd aerofiles
-sh gradlew assembleFossDebug assembleFullDebug
-sh gradlew testFossDebugUnitTest testFullDebugUnitTest lintFullDebug
+./gradlew assembleFossDebug assembleFullDebug
+./gradlew testFossDebugUnitTest testFullDebugUnitTest lintFullDebug lintFossDebug
+python scripts/verify_apk_dependencies.py app/build/outputs/apk/full/debug/app-full-debug.apk app/build/outputs/apk/foss/debug/app-foss-debug.apk
 ```
 
-On Windows, replace `sh gradlew` with `.\gradlew.bat`. Release builds use the debug signing configuration when `keystore.properties` is absent. A locally signed build cannot update the official APK.
+The Python check reads the compiled APKs to verify that required FTP, PDF and Office classes are present and the unused permissive TLS helpers are absent.
+
+On Windows, replace `./gradlew` with `.\gradlew.bat`. Release builds use the debug signing configuration when `keystore.properties` is absent. A locally signed build cannot update the official APK.
 
 ## Help shape the next release
 

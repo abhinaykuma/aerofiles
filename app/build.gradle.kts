@@ -2,7 +2,6 @@ import java.util.Properties
 
 plugins {
     alias(libs.plugins.android.application)
-    alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
 }
@@ -16,15 +15,16 @@ val keystoreProps = Properties().apply {
 
 android {
     namespace = "com.expressive.files"
-    compileSdk = 35
+    compileSdk {
+        version = release(37) { minorApiLevel = 2 }
+    }
 
     defaultConfig {
         applicationId = "com.expressive.files"
         minSdk = 26
-        targetSdk = 35
-        versionCode = 23
-        versionName = "3.0"
-        multiDexEnabled = true
+        targetSdk = 37
+        versionCode = 24
+        versionName = "3.1"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -87,24 +87,9 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = "17"
-    }
-
     buildFeatures {
         compose = true
         buildConfig = true
-    }
-
-    lint {
-        // Offline builds do not cache androidTest transitive deps; disable Compose 1.7 UAST detector crash on Kotlin 2.0 extensions.
-        checkTestSources = false
-        ignoreTestSources = true
-        disable += setOf(
-            "ModifierFactoryExtensionFunction",
-            "ModifierFactoryReturnType",
-            "ModifierFactoryUnreferencedReceiver"
-        )
     }
 
     packaging {
@@ -137,12 +122,49 @@ android {
     }
 }
 
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    }
+}
+
 configurations.all {
     // Replace pdfbox-android's older jdk15to18 BouncyCastle artifacts with the unified jdk18on artifacts below.
     exclude(group = "org.bouncycastle", module = "bcprov-jdk15to18")
     exclude(group = "org.bouncycastle", module = "bcpkix-jdk15to18")
     exclude(group = "org.bouncycastle", module = "bcutil-jdk15to18")
 }
+
+// Package only the modules used by AeroFiles. These optional protocol implementations
+// contain permissive certificate managers. Remove their callers as well, before DEX.
+// Keep each artifact separate so service descriptors and resource paths are preserved.
+fun androidSubset(name: String, library: Provider<MinimalExternalModuleDependency>, vararg unused: String): FileCollection {
+    val source = configurations.create(name + "Original") {
+        isCanBeConsumed = false
+        isTransitive = false
+    }
+    dependencies.add(source.name, library)
+    val subset = tasks.register<Jar>("package" + name.replaceFirstChar { it.uppercase() }) {
+        archiveFileName.set("$name.jar")
+        destinationDirectory.set(layout.buildDirectory.dir("android-libs/$name"))
+        from(source.elements.map { zipTree(it.single().asFile) })
+        exclude(*unused)
+        // A subset cannot carry the original JAR signature or Java module descriptor.
+        exclude("META-INF/MANIFEST.MF", "META-INF/*.SF", "META-INF/*.RSA", "META-INF/*.DSA",
+            "module-info.class", "META-INF/versions/*/module-info.class")
+        isPreserveFileTimestamps = false
+        isReproducibleFileOrder = true
+    }
+    return files(subset)
+}
+
+val ftpLibrary = androidSubset("ftpLibrary", libs.commons.net,
+    "org/apache/commons/net/ftp/FTPS*.class", "org/apache/commons/net/util/TrustManagerUtils*.class")
+val pdfPkix = androidSubset("pdfPkix", libs.bcpkix, "org/bouncycastle/est/**")
+val officeLibrary = androidSubset("officeLibrary", libs.poi.ooxml,
+    "org/apache/poi/poifs/crypt/dsig/**",
+    "org/apache/poi/xssf/usermodel/XSSFSignatureLine*.class",
+    "org/apache/poi/xwpf/usermodel/XWPFSignatureLine*.class")
 
 dependencies {
     implementation(libs.androidx.core.ktx)
@@ -177,12 +199,14 @@ dependencies {
     implementation(libs.commons.compress)
     implementation(libs.tukaani.xz)
     implementation(libs.pdfbox.android)
-    // Provide full jdk18on BouncyCastle suite so PDFBox Standard/PublicKey security handlers work in both full and foss flavors
-    implementation("org.bouncycastle:bcprov-jdk18on:1.77")
-    implementation("org.bouncycastle:bcpkix-jdk18on:1.77")
-    implementation("org.bouncycastle:bcutil-jdk18on:1.77")
+    implementation(libs.bcprov)
+    implementation(pdfPkix)
+    implementation(libs.bcutil)
     implementation(libs.poi.core)
-    implementation(libs.poi.ooxml)
+    implementation(officeLibrary)
+    // Remaining OOXML dependencies arrive via poi-core, poi-schemas and commons-compress.
+    implementation(libs.poi.schemas)
+    implementation(libs.curvesapi)
     implementation(libs.poi.scratchpad)
     implementation(libs.stax.api)
     implementation(libs.aalto.xml)
@@ -194,13 +218,13 @@ dependencies {
         exclude(group = "org.slf4j", module = "slf4j-api")
     }
     implementation(libs.slf4j.android)
-    implementation(libs.commons.net)
+    implementation(ftpLibrary)
     implementation(libs.sardine.android) {
         exclude(group = "xpp3", module = "xpp3")
     }
     implementation(libs.kotlinx.serialization.json)
 
     debugImplementation(libs.androidx.ui.tooling)
-    testImplementation("junit:junit:4.13.2")
-    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.1")
+    testImplementation(libs.junit)
+    testImplementation(libs.coroutines.test)
 }

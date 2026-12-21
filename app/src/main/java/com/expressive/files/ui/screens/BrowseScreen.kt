@@ -41,6 +41,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GridView
@@ -101,6 +102,7 @@ import com.expressive.files.ui.theme.LocalExpressiveCornerRadius
 @Composable
 fun BrowseScreen(
     state: FileManagerUiState,
+    modifier: Modifier = Modifier,
     pagedFiles: LazyPagingItems<FileItem>? = null,
     onRequestStoragePermission: () -> Unit,
     onSelectVolume: (StorageVolumeInfo) -> Unit,
@@ -108,6 +110,7 @@ fun BrowseScreen(
     onSelectColorTagFilter: (ColorTag?) -> Unit,
     onSearchQueryChange: (String) -> Unit,
     onTogglePdfContentSearch: () -> Unit,
+    onOpenSettings: () -> Unit,
     onOpenSortSheet: () -> Unit,
     onToggleGridView: () -> Unit,
     onToggleDualPane: () -> Unit,
@@ -118,6 +121,11 @@ fun BrowseScreen(
     onSelectionChange: (Set<String>) -> Unit,
     onToggleFileSelection: (String) -> Unit,
     onPasteClipboard: () -> Unit,
+    onPasteRight: () -> Unit,
+    onOpenRight: (String) -> Unit,
+    onOpenLeft: (String) -> Unit,
+    onRightFile: (FileItem) -> Unit,
+    onStageRight: (List<FileItem>, com.expressive.files.data.ClipboardMode) -> Unit,
     onUnlockVault: () -> Unit,
     onPlayAudioQueue: (List<FileItem>, Int) -> Unit,
     onShuffleAudioQueue: (List<FileItem>) -> Unit,
@@ -131,7 +139,6 @@ fun BrowseScreen(
     onSwipeLeftFile: (FileItem) -> Unit = {},
     onChangeVaultLock: () -> Unit = {},
     onLockVault: () -> Unit = {},
-    modifier: Modifier = Modifier
 ) {
     val corner = LocalExpressiveCornerRadius.current
     val scrollController = rememberReactiveScrollController(maxCollapsePx = 180f)
@@ -208,7 +215,7 @@ fun BrowseScreen(
     }
 
     val currentPlayingPath = state.audioState.currentTrack?.path
-    val isPagedCandidate = !isAudioMode && state.searchQuery.isBlank() && pagedFiles != null
+    val isPagedCandidate = !state.isDualPane && !isAudioMode && state.searchQuery.isBlank() && pagedFiles != null
     val isPagedLoading = isPagedCandidate && pagedFiles?.loadState?.refresh is LoadState.Loading
     val usePagedSource = isPagedCandidate &&
         (pagedFiles?.itemCount ?: 0) > 0 &&
@@ -281,119 +288,124 @@ fun BrowseScreen(
 
         // Multi-Tab Strip (Copy/Cut in one tab, switch tab, Paste in another)
         if (state.browserTabs.isNotEmpty()) {
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                itemsIndexed(
-                    items = state.browserTabs,
-                    key = { _, tab -> tab.id },
-                    contentType = { _, _ -> "browser_tab" }
-                ) { idx, tab ->
-                    val isActive = idx == state.activeBrowserTabIndex
-                    Surface(
-                        shape = CircleShape,
-                        color = if (isActive) {
-                            MaterialTheme.colorScheme.primaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainerLow
-                        },
-                        contentColor = if (isActive) {
-                            MaterialTheme.colorScheme.onPrimaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        modifier = Modifier
-                            .defaultMinSize(minWidth = 136.dp)
-                            .clip(CircleShape)
-                            .bouncyClick(pressedScale = 0.94f) { onSelectTab(idx) }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(
-                                start = 12.dp,
-                                end = if (state.browserTabs.size > 1) 10.dp else 16.dp,
-                                top = 10.dp,
-                                bottom = 10.dp
-                            ),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            Row(Modifier.fillMaxWidth().padding(end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                LazyRow(
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    itemsIndexed(
+                        items = state.browserTabs,
+                        key = { _, tab -> tab.id },
+                        contentType = { _, _ -> "browser_tab" }
+                    ) { idx, tab ->
+                        val isActive = idx == state.activeBrowserTabIndex
+                        Surface(
+                            shape = CircleShape,
+                            color = if (isActive) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerLow
+                            },
+                            contentColor = if (isActive) {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 136.dp)
+                                .clip(CircleShape)
+                                .bouncyClick(pressedScale = 0.94f) { onSelectTab(idx) }
                         ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = if (isActive) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceContainerHighest
-                                },
-                                contentColor = if (isActive) {
-                                    MaterialTheme.colorScheme.onPrimary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                                modifier = Modifier.size(22.dp)
+                            Row(
+                                modifier = Modifier.padding(
+                                    start = 12.dp,
+                                    end = if (state.browserTabs.size > 1) 10.dp else 16.dp,
+                                    top = 10.dp,
+                                    bottom = 10.dp
+                                ),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Text(
-                                        text = idx.toString(),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                            }
-                            Text(
-                                text = tab.title,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false)
-                            )
-                            if (state.browserTabs.size > 1) {
-                                Spacer(modifier = Modifier.width(4.dp))
                                 Surface(
                                     shape = CircleShape,
                                     color = if (isActive) {
-                                        MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.14f)
+                                        MaterialTheme.colorScheme.primary
                                     } else {
                                         MaterialTheme.colorScheme.surfaceContainerHighest
                                     },
-                                    modifier = Modifier
-                                        .size(24.dp)
-                                        .clip(CircleShape)
-                                        .bouncyClick(pressedScale = 0.85f) { onCloseTab(idx) }
+                                    contentColor = if (isActive) {
+                                        MaterialTheme.colorScheme.onPrimary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.size(22.dp)
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            Icons.Rounded.Close,
-                                            contentDescription = "Close tab",
-                                            modifier = Modifier.size(14.dp)
+                                        Text(
+                                            text = (idx + 1).toString(),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold
                                         )
+                                    }
+                                }
+                                Text(
+                                    text = tab.title,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                if (state.browserTabs.size > 1) {
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = if (isActive) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.14f)
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceContainerHighest
+                                        },
+                                        modifier = Modifier
+                                            .size(24.dp)
+                                            .clip(CircleShape)
+                                            .bouncyClick(pressedScale = 0.85f) { onCloseTab(idx) }
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                Icons.Rounded.Close,
+                                                contentDescription = "Close tab",
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
                     }
-                }
-                item(key = "add_browser_tab") {
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.secondaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .bouncyClick(pressedScale = 0.92f, onClick = onAddTab)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    item(key = "add_browser_tab") {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .bouncyClick(pressedScale = 0.92f, onClick = onAddTab)
                         ) {
-                            Icon(Icons.Rounded.Add, contentDescription = "New tab", modifier = Modifier.size(18.dp))
-                            Text("Tab", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                            Row(
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(Icons.Rounded.Add, contentDescription = "New tab", modifier = Modifier.size(18.dp))
+                                Text("Tab", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                            }
                         }
                     }
                 }
+                BouncyIconButton(onClick = onOpenSettings, icon = Icons.Rounded.Settings,
+                    contentDescription = "Settings", size = 38.dp)
             }
         }
 
@@ -654,26 +666,26 @@ fun BrowseScreen(
             ) {
                 Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "${visibleItems.size} item(s) in Bin",
+                        text = if (visibleItems.size == 1) "1 item in Bin" else "${visibleItems.size} items in Bin",
                         style = MaterialTheme.typography.labelLarge
                     )
-                    Row(
+                    Column(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         BouncyButton(
                             onClick = onRecoverAllFromBin,
                             leadingIcon = Icons.Rounded.RestoreFromTrash,
-                            text = "Recover All",
-                            modifier = Modifier.weight(1f)
+                            text = "Restore all",
+                            modifier = Modifier.fillMaxWidth()
                         )
                         BouncyButton(
                             onClick = { showEmptyBinDialog = true },
                             leadingIcon = Icons.Rounded.DeleteForever,
-                            text = "Delete All",
+                            text = "Delete all permanently",
                             containerColor = MaterialTheme.colorScheme.errorContainer,
                             contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.fillMaxWidth()
                         )
                     }
                 }
@@ -682,7 +694,7 @@ fun BrowseScreen(
 
         // Paste clipboard banner
         AnimatedVisibility(
-            visible = state.canPasteHere && state.clipboard != null && !state.isSelectionMode,
+            visible = !state.isDualPane && state.canPasteHere && state.clipboard != null && !state.isSelectionMode,
             enter = MotionSpecs.BouncyEnter,
             exit = MotionSpecs.BouncyExit
         ) {
@@ -762,31 +774,9 @@ fun BrowseScreen(
                     }
                 }
             }
-        } else if (state.isDualPane) {
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 16.dp)
-                    .bouncyContentSize(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                PaneColumn(
-                    title = state.pathBreadcrumbs.lastOrNull()?.label ?: "Primary",
-                    files = state.directoryItems,
-                    selectedPaths = state.selectedPaths,
-                    onClickFile = onOpenFileOrFolder,
-                    onLongPressFile = { onToggleFileSelection(it.path) },
-                    modifier = Modifier.weight(1f)
-                )
-                PaneColumn(
-                    title = "Downloads",
-                    files = state.secondaryPaneItems,
-                    selectedPaths = state.selectedPaths,
-                    onClickFile = onOpenFileOrFolder,
-                    onLongPressFile = { onToggleFileSelection(it.path) },
-                    modifier = Modifier.weight(1f)
-                )
-            }
+        } else if (state.isDualPane && state.canPasteHere) {
+            DualBrowser(state, onOpenFileOrFolder, onToggleFileSelection, onRightFile,
+                onOpenLeft, onOpenRight, onStageRight, onPasteClipboard, onPasteRight)
         } else if ((state.isLoading && state.directoryItems.isEmpty()) ||
             (isPagedLoading && visibleItems.isEmpty() && !usePagedSource)
         ) {

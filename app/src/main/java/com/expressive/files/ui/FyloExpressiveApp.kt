@@ -1,11 +1,13 @@
 package com.expressive.files.ui
 
+import androidx.core.net.toUri
 import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import androidx.core.content.edit
 import android.os.Environment
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -85,12 +87,12 @@ import com.expressive.files.ui.screens.BrowseScreen
 import com.expressive.files.ui.screens.DocsToolEntry
 import com.expressive.files.ui.screens.GlobalSearchOverlay
 import com.expressive.files.ui.screens.HomeScreen
+import com.expressive.files.ui.screens.SupportScreen
 import com.expressive.files.ui.screens.SettingsScreen
 import com.expressive.files.ui.screens.ToolsScreen
 import com.expressive.files.BuildConfig
 import com.expressive.files.platform.DocumentScanPlatform
 import com.expressive.files.ui.theme.BouncyFileManagerTheme
-import com.expressive.files.ui.theme.ThemeMode
 import com.expressive.files.ui.viewmodel.FileManagerViewModel
 import kotlinx.coroutines.delay
 
@@ -178,7 +180,7 @@ fun FyloExpressiveApp(
     val requestStorageAccess: () -> Unit = {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val appIntent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
-                data = Uri.parse("package:${context.packageName}")
+                data = "package:${context.packageName}".toUri()
             }
             runCatching { settingsLauncher.launch(appIntent) }
                 .onFailure { settingsLauncher.launch(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) }
@@ -237,6 +239,26 @@ fun FyloExpressiveApp(
         }
     }
 
+    state.pendingRemoval?.let { request ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = viewModel::cancelRemoval,
+            title = { Text(if (request.permanent) "Delete permanently?" else "Move to Bin?") },
+            text = {
+                Text(if (request.permanent)
+                    "Delete ${request.subject} from ${request.kind.label}? This cannot be undone."
+                else "Move ${request.subject} to the Bin? You can restore it from Overview → Bin.")
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = viewModel::cancelRemoval) { Text("Cancel") }
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = viewModel::confirmRemoval) {
+                    Text(if (request.permanent) "Delete permanently" else "Move to Bin")
+                }
+            }
+        )
+    }
+
     if (state.showVaultReset) {
         androidx.compose.material3.AlertDialog(
             onDismissRequest = viewModel::dismissVaultReset,
@@ -277,7 +299,16 @@ fun FyloExpressiveApp(
         }
     }
 
+    val guidance = remember(context) {
+        context.getSharedPreferences("permission_guidance", android.content.Context.MODE_PRIVATE)
+    }
     LaunchedEffect(Unit) {
+        if (externalOpenUri == null && !openUpdateFromNotification && state.activeSheet is ActiveSheet.None &&
+            !guidance.getBoolean("shown", false) && !StoragePermissionHelper.hasAllFilesAccess(context)) {
+            viewModel.openSheet(ActiveSheet.PermissionOnboarding)
+        }
+    }
+    val requestMediaAccess: () -> Unit = {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val needed = buildList {
                 if (!StoragePermissionHelper.hasMediaAccess(context)) {
@@ -292,14 +323,9 @@ fun FyloExpressiveApp(
             }
             if (needed.isNotEmpty()) {
                 mediaPermissionLauncher.launch(needed.toTypedArray())
-            }
-        } else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R && !state.hasAllFilesAccess) {
-            mediaPermissionLauncher.launch(
-                arrayOf(
-                    Manifest.permission.READ_EXTERNAL_STORAGE,
-                    Manifest.permission.WRITE_EXTERNAL_STORAGE
-                )
-            )
+            } else viewModel.refreshAll()
+        } else {
+            mediaPermissionLauncher.launch(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE))
         }
     }
 
@@ -317,7 +343,7 @@ fun FyloExpressiveApp(
 
     LaunchedEffect(state.statusBanner) {
         if (state.statusBanner != null) {
-            delay(3200L)
+            delay(if (state.binNotice == state.statusBanner) 7000L else 3200L)
             viewModel.dismissBanner()
         }
     }
@@ -428,7 +454,7 @@ fun FyloExpressiveApp(
                                 viewModel.showStatus(it.message ?: "Unable to share")
                             }
                         },
-                        onDelete = viewModel::moveSelectedToTrash
+                        onDelete = viewModel::requestSelectionRemoval
                     )
                 }
             },
@@ -482,12 +508,13 @@ fun FyloExpressiveApp(
                             BrowseScreen(
                                 state = state,
                                 pagedFiles = pagedDirectoryFiles,
-                                onRequestStoragePermission = requestStorageAccess,
+                                onRequestStoragePermission = { viewModel.openSheet(ActiveSheet.PermissionOnboarding) },
                                 onSelectVolume = { vol -> viewModel.openVolume(vol, promptBiometricVault) },
                                 onSelectCategoryFilter = viewModel::setCategoryFilter,
                                 onSelectColorTagFilter = viewModel::setColorTagFilter,
                                 onSearchQueryChange = viewModel::updateSearchQuery,
                                 onTogglePdfContentSearch = viewModel::toggleSearchInsidePdf,
+                                onOpenSettings = viewModel::openSettings,
                                 onOpenSortSheet = { viewModel.openSheet(ActiveSheet.SortOptions) },
                                 onToggleGridView = viewModel::toggleGridView,
                                 onToggleDualPane = viewModel::toggleDualPane,
@@ -497,7 +524,12 @@ fun FyloExpressiveApp(
                                 onOpenFileDetails = { viewModel.openSheet(ActiveSheet.FileDetails(it)) },
                                 onSelectionChange = viewModel::setSelectionPaths,
                                 onToggleFileSelection = viewModel::toggleFileSelection,
-                                onPasteClipboard = viewModel::pasteClipboard,
+                                onPasteClipboard = { viewModel.pasteClipboard() },
+                                onPasteRight = { viewModel.pasteClipboard(true) },
+                                onOpenRight = viewModel::openSecondary,
+                                onOpenLeft = viewModel::openPathInBrowser,
+                                onStageRight = viewModel::stageSecondary,
+                                onRightFile = viewModel::openFileViewer,
                                 onUnlockVault = promptBiometricVault,
                                 onChangeVaultLock = viewModel::openVaultLockEditor,
                                 onLockVault = viewModel::lockVault,
@@ -519,17 +551,12 @@ fun FyloExpressiveApp(
                                         else -> viewModel.encryptSingleToVault(file)
                                     }
                                 },
-                                onSwipeLeftFile = { file ->
-                                    if (state.currentVolumeKind == StorageVolumeKind.TRASH) {
-                                        viewModel.shredSingle(file)
-                                    } else {
-                                        viewModel.moveSingleToTrash(file)
-                                    }
-                                }
+                                onSwipeLeftFile = viewModel::requestRemoval
                             )
                         }
 
                         AppDestination.TOOLS -> ToolsScreen(
+                            volumes = state.volumes,
                             onLaunchDocumentScanner = launchDocumentScanner,
                             onOpenImageTool = { mode -> viewModel.openSheet(ActiveSheet.ImageStudioTool(mode)) },
                             onOpenDocsTool = { entry ->
@@ -561,6 +588,7 @@ fun FyloExpressiveApp(
                                     DocsToolEntry.PRINT_PDF -> printPdfPicker.launch(arrayOf("application/pdf"))
                                 }
                             },
+                            onOpenSupport = viewModel::openSupport,
                             onOpenPrivacyPolicy = { viewModel.openSheet(ActiveSheet.PrivacyPolicy) }
                         )
                     }
@@ -590,7 +618,13 @@ fun FyloExpressiveApp(
                             modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(state.statusBanner.orEmpty(), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                            Text(state.statusBanner.orEmpty(), style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f), maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                            if (state.binNotice != null && state.statusBanner == state.binNotice) {
+                                androidx.compose.material3.TextButton(onClick = viewModel::viewBin) {
+                                    Text("View Bin", color = MaterialTheme.colorScheme.inversePrimary)
+                                }
+                            }
                             Spacer(modifier = Modifier.width(8.dp))
                             Icon(Icons.Rounded.Close, contentDescription = "Dismiss")
                         }
@@ -642,18 +676,7 @@ fun FyloExpressiveApp(
                 SettingsScreen(
                     state = state,
                     onBack = viewModel::closeSettings,
-                    onRefreshStorage = {
-                        viewModel.refreshAll()
-                        viewModel.showStatus("Refreshing storage & files…")
-                    },
-                    onCycleDarkMode = { systemDark ->
-                        val next = when (state.appearance.themeMode) {
-                            ThemeMode.SYSTEM -> if (systemDark) ThemeMode.LIGHT else ThemeMode.DARK
-                            ThemeMode.DARK -> ThemeMode.LIGHT
-                            ThemeMode.LIGHT -> ThemeMode.DARK
-                        }
-                        viewModel.setThemeMode(next)
-                    },
+                    onRefreshStorage = { viewModel.refreshAll() },
                     onOpenAutomation = viewModel::openAutomationOverlay,
                     onOpenApkInspector = viewModel::openApkInspector,
                     onOpenCompressDocs = {
@@ -679,6 +702,7 @@ fun FyloExpressiveApp(
                     onSetNavBarFloating = viewModel::setNavBarFloating,
                     onSetShowNavBarLabels = viewModel::setShowNavBarLabels,
                     onSetUiDensity = viewModel::setUiDensity,
+                    onSetStartInFiles = viewModel::setStartInFiles,
                     onSetMotionFeel = viewModel::setMotionFeel,
                     onSetGridColumns = viewModel::setGridColumns,
                     onSetShowFileExtensions = viewModel::setShowFileExtensions,
@@ -687,8 +711,17 @@ fun FyloExpressiveApp(
                     onLockVault = viewModel::lockVault,
                     onCheckForUpdates = { viewModel.checkForUpdates(userInitiated = true) },
                     onOpenUpdateSheet = { viewModel.openSheet(ActiveSheet.AppUpdate) },
+                    onOpenSupport = viewModel::openSupport,
                     onOpenPrivacyPolicy = { viewModel.openSheet(ActiveSheet.PrivacyPolicy) }
                 )
+            }
+
+            AnimatedVisibility(
+                visible = state.showSupport,
+                enter = MotionSpecs.ExpressivePlayerEnter,
+                exit = MotionSpecs.ExpressivePlayerExit
+            ) {
+                SupportScreen(onBack = viewModel::closeSupport)
             }
 
             AnimatedVisibility(
@@ -777,10 +810,17 @@ fun FyloExpressiveApp(
             recentImages = recentImages,
             wifiServerRunning = state.wifiServerRunning,
             wifiServerUrl = state.wifiServerUrl,
+            wifiServerError = state.wifiServerError,
             updateState = state.updateState,
             vaultSettings = state.vaultSettings,
-            onDismiss = viewModel::dismissSheet,
+            onDismiss = {
+                if (state.activeSheet is ActiveSheet.PermissionOnboarding) {
+                    guidance.edit { putBoolean("shown", true) }
+                }
+                viewModel.dismissSheet()
+            },
             onRequestAllFilesAccess = requestStorageAccess,
+            onRequestMediaAccess = requestMediaAccess,
             onSelectSortOrder = viewModel::setSortOrder,
             onCreateFolder = viewModel::createFolder,
             onRenameFile = viewModel::renameFile,
@@ -790,8 +830,8 @@ fun FyloExpressiveApp(
             onOpenColorTagPicker = { paths -> viewModel.openSheet(ActiveSheet.ColorTagPicker(paths)) },
             onOpenImageTools = { files -> viewModel.openSheet(ActiveSheet.ImageTools(files)) },
             onMoveToVault = viewModel::encryptSingleToVault,
-            onMoveToTrash = viewModel::moveSingleToTrash,
-            onShredTrash = viewModel::shredSingle,
+            onMoveToTrash = viewModel::requestRemoval,
+            onShredTrash = viewModel::requestRemoval,
             onRestoreFromTrash = viewModel::restoreItem,
             onRequestRename = { file -> viewModel.openSheet(ActiveSheet.RenameItem(file)) },
             onRequestCompressSingle = { file -> viewModel.openSheet(ActiveSheet.CompressArchive(listOf(file))) },

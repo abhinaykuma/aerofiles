@@ -162,6 +162,7 @@ data class MessagingClutterGroup(
     val sizeLabel: String,
     val itemCount: Int,
     val items: List<MessagingClutterItem>,
+    val scannedPaths: List<String> = items.map { it.path },
     val selected: Boolean = true
 )
 
@@ -181,7 +182,7 @@ data class InstalledAppInfo(
 
 enum class NetworkProtocol(val label: String) {
     SMB("SMB 2/3"),
-    FTP("FTP / FTPS"),
+    FTP("FTP"),
     WEBDAV("WebDAV")
 }
 
@@ -310,6 +311,7 @@ data class AppearanceSettings(
     val navBarFloating: Boolean = true,
     val showNavBarLabels: Boolean = true,
     val uiDensity: UiDensity = UiDensity.STANDARD,
+    val startInFiles: Boolean = false,
     val motionFeel: MotionFeel = MotionFeel.EXPRESSIVE,
     val gridColumns: Int = 2,
     val showFileExtensions: Boolean = true,
@@ -523,12 +525,15 @@ data class FileManagerUiState(
     val hasBackHistory: Boolean = false,
     val cleanupSuggestions: List<CleanupSuggestion> = emptyList(),
     val duplicateGroups: List<DuplicateGroup> = emptyList(),
+    val messagingCleaning: Boolean = false,
+    val messagingStatus: String? = null,
     val messagingClutter: List<MessagingClutterGroup> = emptyList(),
     val installedApps: List<InstalledAppInfo> = emptyList(),
     val janitorRules: List<JanitorRule> = emptyList(),
     val janitorLogs: List<JanitorLogEntry> = emptyList(),
     val transferState: TransferTaskState? = null,
     val wifiServerRunning: Boolean = false,
+    val wifiServerError: String? = null,
     val wifiServerUrl: String = "",
     val isStorageCardExpanded: Boolean = false,
     val isVaultUnlocked: Boolean = false,
@@ -538,6 +543,7 @@ data class FileManagerUiState(
     val browserTabs: List<BrowserTabState> = emptyList(),
     val activeBrowserTabIndex: Int = 0,
     val showSettings: Boolean = false,
+    val showSupport: Boolean = false,
     val showAutomationOverlay: Boolean = false,
     val showGlobalSearch: Boolean = false,
     val globalSearchQuery: String = "",
@@ -548,6 +554,8 @@ data class FileManagerUiState(
     val activeViewer: ActiveViewer = ActiveViewer.None,
     val audioState: AudioPlaybackState = AudioPlaybackState(),
     val updateState: AppUpdateUiState = AppUpdateUiState(),
+    val pendingRemoval: RemovalRequest? = null,
+    val binNotice: String? = null,
     val statusBanner: String? = null
 ) {
     val isSelectionMode: Boolean get() = selectedPaths.isNotEmpty()
@@ -580,3 +588,14 @@ fun formatFileSize(bytes: Long): String {
 
 val FileManagerUiState.canPasteHere: Boolean
     get() = currentVolumeKind != StorageVolumeKind.VAULT && currentVolumeKind != StorageVolumeKind.TRASH
+
+internal fun initialDestination(startInFiles: Boolean, restored: AppDestination?): AppDestination =
+    restored ?: if (startInFiles) AppDestination.BROWSE else AppDestination.HOME
+
+internal val StorageVolumeKind.deletesPermanently: Boolean
+    get() = this == StorageVolumeKind.TRASH || this == StorageVolumeKind.VAULT
+
+data class RemovalRequest(val paths: List<String>, val kind: StorageVolumeKind, val name: String? = null) {
+    val permanent: Boolean get() = kind.deletesPermanently
+    val subject: String get() = name ?: if (paths.size == 1) "1 item" else "${paths.size} items"
+}

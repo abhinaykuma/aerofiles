@@ -84,11 +84,11 @@ fun AutomationScreen(
     onBack: () -> Unit,
     onToggleRule: (String) -> Unit,
     onEditRule: (JanitorRule?) -> Unit,
+    modifier: Modifier = Modifier,
     onSaveRule: (JanitorRule) -> Unit = {},
     onDeleteRule: (String) -> Unit,
     onRunJanitorNow: (String?) -> Unit,
     onUndoLog: (JanitorLogEntry) -> Unit = {},
-    modifier: Modifier = Modifier
 ) {
     val storageRoot = state.primaryVolume?.rootPath ?: "/storage/emulated/0"
     // Open the AI Assistant chatbox automatically when there are no rules configured

@@ -1,5 +1,6 @@
 package com.expressive.files.ui.viewmodel
 
+import androidx.core.content.edit
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.sync.withLock
@@ -22,6 +23,8 @@ import com.expressive.files.data.ActiveSheet
 import com.expressive.files.data.ActiveViewer
 import com.expressive.files.data.AccentPreset
 import com.expressive.files.data.ApkToolsRepository
+import com.expressive.files.data.RemovalRequest
+import com.expressive.files.data.initialDestination
 import com.expressive.files.data.AppDestination
 import com.expressive.files.data.AppUpdateUiState
 import com.expressive.files.data.BreadcrumbItem
@@ -262,10 +265,22 @@ class FileManagerViewModel(application: Application, private val savedState: and
         val tabs: List<BrowserTabState>,
         val index: Int,
         val clipboard: FileClipboard?,
-        val history: Map<String, List<NavSnapshot>>
+        val history: Map<String, List<NavSnapshot>>,
+        val destination: AppDestination? = null
     )
 
     init {
+        viewModelScope.launch(safeHandler) {
+            com.expressive.files.data.ToolOutputs.changes.collect { revision ->
+                if (revision > 0) {
+                    val state = _uiState.value
+                    val recent = repository.mergeRecentOutputs(state.recentFiles, state.bookmarks, state.colorTags)
+                    categoryLruCache.evictAll()
+                    _uiState.update { it.copy(recentFiles = recent) }
+                    if (state.currentDestination == AppDestination.BROWSE) refreshActiveListingLight()
+                }
+            }
+        }
         savedState.setSavedStateProvider("browser") {
             val state = _uiState.value.syncActiveTab()
             val tabs = state.browserTabs.map {
@@ -274,7 +289,7 @@ class FileManagerViewModel(application: Application, private val savedState: and
             }
             val clip = state.clipboard?.takeIf { it.items.size <= 100 && it.items.none { item -> item.isEncrypted } }
             val history = tabHistory.mapValues { entry -> entry.value.filter { it.volumeKind != StorageVolumeKind.VAULT } }
-            val snapshot = BrowserSession(tabs, state.activeBrowserTabIndex, clip, history)
+            val snapshot = BrowserSession(tabs, state.activeBrowserTabIndex, clip, history, state.currentDestination)
             val json = kotlinx.serialization.json.Json.encodeToString(BrowserSession.serializer(), snapshot)
             android.os.Bundle().apply { if (json.length <= 100_000) putString("tabs", json) }
         }
@@ -339,6 +354,7 @@ class FileManagerViewModel(application: Application, private val savedState: and
             cachedInternalRoot = rootPath
             cachedDownloadsPath = dlPath
             val initialCrumbs = buildBreadcrumbs(rootPath, rootPath)
+            val start = initialDestination(dataStore.appearanceFlow.first().startInFiles, restored?.destination)
 
             val cached = runCatching { storageCache.loadCachedSnapshot() }.getOrNull()
             _uiState.update { state ->
@@ -353,11 +369,12 @@ class FileManagerViewModel(application: Application, private val savedState: and
                     state.browserTabs
                 }
                 state.copy(
+                    currentDestination = if (state.currentDestination == AppDestination.HOME &&
+                        (needsInitialPaths || restored != null)) start else state.currentDestination,
                     hasAllFilesAccess = env.allAccess,
                     hasMediaAccess = env.mediaAccess,
                     currentPath = if (needsInitialPaths) rootPath else state.currentPath,
                     pathBreadcrumbs = if (needsInitialPaths) initialCrumbs else state.pathBreadcrumbs,
-                    secondaryPath = state.secondaryPath.ifBlank { dlPath },
                     browserTabs = updatedTabs,
                     volumes = if (cached != null && state.volumes.isEmpty() && cached.volumes.isNotEmpty()) {
                         cached.volumes
@@ -417,6 +434,7 @@ class FileManagerViewModel(application: Application, private val savedState: and
                     )
                 }
                 if (hiddenChanged) {
+                    if (_uiState.value.isDualPane) reloadSecondaryPane()
                     pagingGeneration.update { it + 1L }
                     reloadCurrentList()
                 }
@@ -639,6 +657,7 @@ class FileManagerViewModel(application: Application, private val savedState: and
             s.showVaultUnlock ||
             s.activeSheet !is ActiveSheet.None ||
             s.showAutomationOverlay ||
+            s.showSupport ||
             s.showSettings ||
             s.showGlobalSearch ||
             s.isSelectionMode ||
@@ -668,6 +687,10 @@ class FileManagerViewModel(application: Application, private val savedState: and
         }
         if (s.showAutomationOverlay) {
             closeAutomationOverlay()
+            return true
+        }
+        if (s.showSupport) {
+            closeSupport()
             return true
         }
         if (s.showSettings) {
@@ -1258,6 +1281,7 @@ class FileManagerViewModel(application: Application, private val savedState: and
         }
         pagingGeneration.update { it + 1L }
         reloadCurrentList()
+        if (_uiState.value.isDualPane) reloadSecondaryPane()
     }
 
     fun toggleGridView() {
@@ -1380,10 +1404,22 @@ class FileManagerViewModel(application: Application, private val savedState: and
         }
     }
 
-    fun pasteClipboard() {
+    fun stageSecondary(items: List<FileItem>, mode: ClipboardMode) {
+        val state = _uiState.value
+        if (!state.isDualPane || !state.canPasteHere || items.isEmpty() ||
+            items.any { it !in state.secondaryPaneItems || it.isEncrypted }) return
+        _uiState.update { it.copy(clipboard = FileClipboard(mode, items), selectedPaths = emptySet()) }
+    }
+
+    fun pasteClipboard(secondary: Boolean = false) {
         if (!_uiState.value.canPasteHere) return
         val clip = _uiState.value.clipboard ?: return
-        val destPath = _uiState.value.currentPath
+        val state = _uiState.value
+        val destPath = if (secondary && state.isDualPane) state.secondaryPath else state.currentPath
+        if (destPath.isBlank() || clip.items.any { it.isDirectory && File(destPath).startsWith(File(it.path)) }) {
+            showStatus("Choose a folder outside the selected items")
+            return
+        }
         val isMove = clip.mode == ClipboardMode.MOVE
         TransferQueueManager.enqueueCopyOrMove(
             context = getApplication(),
@@ -1528,69 +1564,56 @@ class FileManagerViewModel(application: Application, private val savedState: and
         }
     }
 
-    fun moveSelectedToTrash() {
+    fun requestSelectionRemoval() {
         val state = _uiState.value
-        val paths = state.selectedPaths.toList()
-        if (paths.isEmpty()) return
-        viewModelScope.launch {
+        if (state.selectedPaths.isEmpty()) return
+        val request = RemovalRequest(state.selectedPaths.toList(), state.currentVolumeKind)
+        _uiState.update { it.copy(pendingRemoval = request) }
+    }
+
+    fun requestRemoval(file: FileItem) {
+        val request = RemovalRequest(listOf(file.path), file.volumeKind, file.name)
+        _uiState.update { it.copy(pendingRemoval = request, activeSheet = ActiveSheet.None) }
+    }
+
+    fun cancelRemoval() {
+        _uiState.update { it.copy(pendingRemoval = null) }
+    }
+
+    fun confirmRemoval() {
+        val request = _uiState.value.pendingRemoval ?: return
+        cancelRemoval()
+        if (request.kind == StorageVolumeKind.VAULT && !_uiState.value.isVaultUnlocked) return
+        viewModelScope.launch(safeHandler) {
             markSelfMediaWrite()
-            val res = if (state.currentVolumeKind == StorageVolumeKind.TRASH ||
-                state.currentVolumeKind == StorageVolumeKind.VAULT
-            ) {
-                repository.shredPermanently(paths)
-            } else {
-                repository.moveToTrash(paths)
-            }
+            val result = if (request.permanent) repository.shredPermanently(request.paths)
+                else repository.moveToTrash(request.paths)
+            val message = result.fold(
+                onSuccess = { count ->
+                    val subject = if (count == request.paths.size) request.subject else "$count of ${request.paths.size} items"
+                    when {
+                        count == 0 -> "No items changed. Check file access."
+                        request.permanent -> "Permanently deleted $subject"
+                        else -> "Moved $subject to Bin"
+                    }
+                },
+                onFailure = { "Could not finish. ${it.message.orEmpty()}" }
+            )
             _uiState.update {
                 it.copy(
                     selectedPaths = emptySet(),
-                    statusBanner = res.fold(
-                        onSuccess = { n ->
-                            if (state.currentVolumeKind == StorageVolumeKind.TRASH) "Shredded $n item(s)"
-                            else "Moved $n item(s) to Bin"
-                        },
-                        onFailure = { e -> "Delete failed: ${e.message}" }
-                    )
+                    statusBanner = message,
+                    binNotice = message.takeIf { !request.permanent && (result.getOrNull() ?: 0) > 0 }
                 )
             }
             refreshAll()
         }
     }
 
-    fun moveSingleToTrash(file: FileItem) {
-        viewModelScope.launch {
-            markSelfMediaWrite()
-            val res = repository.moveToTrash(listOf(file.path))
-            _uiState.update {
-                it.copy(
-                    activeSheet = ActiveSheet.None,
-                    activeViewer = ActiveViewer.None,
-                    statusBanner = res.fold(
-                        onSuccess = { "Moved \"${file.name}\" to Bin" },
-                        onFailure = { e -> "Trash failed: ${e.message}" }
-                    )
-                )
-            }
-            refreshAll()
-        }
-    }
-
-    fun shredSingle(file: FileItem) {
-        viewModelScope.launch {
-            markSelfMediaWrite()
-            val res = repository.shredPermanently(listOf(file.path))
-            _uiState.update {
-                it.copy(
-                    activeSheet = ActiveSheet.None,
-                    activeViewer = ActiveViewer.None,
-                    statusBanner = res.fold(
-                        onSuccess = { "Shredded \"${file.name}\"" },
-                        onFailure = { e -> "Shred failed: ${e.message}" }
-                    )
-                )
-            }
-            refreshAll()
-        }
+    fun viewBin() {
+        val bin = _uiState.value.volumes.firstOrNull { it.kind == StorageVolumeKind.TRASH } ?: return
+        dismissBanner()
+        openVolume(bin) {}
     }
 
     fun restoreItem(file: FileItem) {
@@ -1825,6 +1848,7 @@ class FileManagerViewModel(application: Application, private val savedState: and
                 activeViewer = ActiveViewer.None,
                 activeSheet = ActiveSheet.None,
                 selectedPaths = emptySet(),
+                pendingRemoval = null,
                 directoryItems = if (shouldClearDir) emptyList() else s.directoryItems,
                 browserTabs = sanitizedTabs,
                 statusBanner = if (silent) s.statusBanner else "Vault locked"
@@ -1955,8 +1979,10 @@ class FileManagerViewModel(application: Application, private val savedState: and
     }
 
     fun toggleMessagingGroup(id: String) {
+        if (_uiState.value.messagingCleaning) return
         _uiState.update { state ->
             state.copy(
+                messagingStatus = null,
                 messagingClutter = state.messagingClutter.map { g ->
                     if (g.id == id) g.copy(selected = !g.selected) else g
                 }
@@ -1965,36 +1991,40 @@ class FileManagerViewModel(application: Application, private val savedState: and
     }
 
     fun cleanSelectedMessagingClutter() {
-        val selected = _uiState.value.messagingClutter.filter { it.selected }
+        val state = _uiState.value
+        if (state.messagingCleaning) return
+        val selected = state.messagingClutter.filter { it.selected }
         if (selected.isEmpty()) return
-        val bytes = selected.sumOf { it.totalBytes }
+        _uiState.update { it.copy(messagingCleaning = true,
+            messagingStatus = "Preparing ${selected.sumOf { group -> group.itemCount }} files for the Bin…") }
         viewModelScope.launch(safeHandler) {
-            markSelfMediaWrite()
-            val allPaths = withContext(Dispatchers.IO) {
-                selected.flatMap { grp ->
-                    val dirs = grp.folderPaths.ifEmpty { listOf(grp.folderPath) }
-                    val scanned = dirs.flatMap { path ->
-                        val dir = File(path)
-                        if (dir.exists()) {
-                            dir.walkTopDown()
-                                .filter { it.isFile && !it.name.equals(".nomedia", true) }
-                                .map { it.absolutePath }
-                                .toList()
-                        } else emptyList()
+            var message = "Cleaning interrupted. Check the Bin before retrying."
+            try {
+                markSelfMediaWrite()
+                val paths = withContext(Dispatchers.IO) { selected.flatMap { it.scannedPaths }.distinct() }
+                var lastUpdate = 0L
+                val result = repository.moveToTrash(paths, filesOnly = true) { processed, moved ->
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    if (processed == paths.size || now - lastUpdate >= 100) {
+                        lastUpdate = now
+                        _uiState.update { it.copy(messagingStatus = "Checked $processed of ${paths.size} • $moved moved to Bin") }
                     }
-                    scanned.ifEmpty { grp.items.map { it.path } }.distinct()
                 }
-            }
-            val res = repository.moveToTrash(allPaths)
-            _uiState.update {
-                it.copy(
-                    statusBanner = res.fold(
-                        onSuccess = { n -> "Cleaned $n WhatsApp/Telegram files (${formatFileSize(bytes)})" },
-                        onFailure = { e -> "Clean failed: ${e.message}" }
-                    )
+                message = result.fold(
+                    onSuccess = { moved ->
+                        "Moved $moved files to Bin" + if (moved < paths.size) " • ${paths.size - moved} skipped" else ""
+                    },
+                    onFailure = { "Cleaning stopped. ${it.message.orEmpty()}" }
                 )
+                if (result.getOrNull() == paths.size) {
+                    _uiState.update { s -> s.copy(messagingClutter = s.messagingClutter.filterNot { group ->
+                        selected.any { it.id == group.id }
+                    }) }
+                }
+            } finally {
+                _uiState.update { it.copy(messagingCleaning = false, messagingStatus = message, statusBanner = message) }
+                refreshAll()
             }
-            refreshAll()
         }
     }
 
@@ -2143,7 +2173,7 @@ class FileManagerViewModel(application: Application, private val savedState: and
     fun exportApk(app: InstalledAppInfo) {
         viewModelScope.launch {
             apkTools.exportApkToDownloads(app)
-                .onSuccess { file -> showStatus("Exported ${file.name} to Downloads/ExportedAPKs") }
+                .onSuccess { file -> showStatus("Exported ${file.name} to ${file.parent}") }
                 .onFailure { err -> showStatus("Export failed: ${err.message}") }
         }
     }
@@ -2164,8 +2194,19 @@ class FileManagerViewModel(application: Application, private val savedState: and
                     wifiServer = null
                     _uiState.update { it.copy(wifiServerRunning = false, wifiServerUrl = "", statusBanner = "Wi-Fi server stopped") }
                 } else {
+                    _uiState.update { it.copy(wifiServerError = null) }
                     val ip = WifiTransferServer.resolveDeviceIpAddress(getApplication())
-                    val srv = WifiTransferServer(File(resolveInternalRootFallback()), password = password)
+                    if (ip == null) {
+                        _uiState.update { it.copy(wifiServerError = "Connect to Wi-Fi with an IPv4 address and try again.") }
+                        return@withLock
+                    }
+                    val root = File(resolveInternalRootFallback())
+                    if (!root.canRead() || !_uiState.value.hasAllFilesAccess) {
+                        _uiState.update { it.copy(wifiServerError = "Allow storage access before sharing files.") }
+                        return@withLock
+                    }
+                    // Use an available port and only accept connections on the Wi-Fi interface.
+                    val srv = WifiTransferServer(root, port = 0, password = password, bindAddress = ip)
                     try {
                         srv.start()
                         wifiServer = srv
@@ -2174,10 +2215,10 @@ class FileManagerViewModel(application: Application, private val savedState: and
                             wifiServer = null
                             return@withLock
                         }
-                        _uiState.update { it.copy(wifiServerRunning = true, wifiServerUrl = "http://$ip:8080") }
+                        _uiState.update { it.copy(wifiServerRunning = true, wifiServerUrl = "http://$ip:${srv.listeningPort}/") }
                     } catch (error: Exception) {
                         srv.stop()
-                        showStatus("Could not start Wi-Fi server: ${error.message}")
+                        _uiState.update { it.copy(wifiServerError = "Could not start Wi-Fi transfer. ${error.message.orEmpty()}") }
                     }
                 }
             }
@@ -2210,6 +2251,10 @@ class FileManagerViewModel(application: Application, private val savedState: and
 
     fun setUiDensity(density: UiDensity) {
         viewModelScope.launch { dataStore.setUiDensity(density) }
+    }
+
+    fun setStartInFiles(enabled: Boolean) {
+        viewModelScope.launch { dataStore.setStartInFiles(enabled) }
     }
 
     fun setMotionFeel(feel: MotionFeel) {
@@ -2245,7 +2290,7 @@ class FileManagerViewModel(application: Application, private val savedState: and
     }
 
     fun dismissBanner() {
-        _uiState.update { it.copy(statusBanner = null) }
+        _uiState.update { it.copy(statusBanner = null, binNotice = null) }
     }
 
     fun checkForUpdates(userInitiated: Boolean) {
@@ -2317,6 +2362,14 @@ class FileManagerViewModel(application: Application, private val savedState: and
                 activeSheet = if (it.activeSheet is ActiveSheet.AppUpdate) ActiveSheet.None else it.activeSheet
             )
         }
+    }
+
+    fun openSupport() {
+        _uiState.update { it.copy(showSupport = true) }
+    }
+
+    fun closeSupport() {
+        _uiState.update { it.copy(showSupport = false) }
     }
 
     fun openSettings() {
@@ -2541,7 +2594,7 @@ class FileManagerViewModel(application: Application, private val savedState: and
                             pdfFile = scannedItem,
                             extractedText = ocrText
                         ),
-                        statusBanner = "Saved OCR PDF to Documents/AeroFiles/${pdfFile.name}"
+                        statusBanner = "Saved OCR PDF to ${pdfFile.absolutePath}"
                     )
                 }
                 refreshAll()
@@ -2882,17 +2935,33 @@ class FileManagerViewModel(application: Application, private val savedState: and
         }
     }
 
+    private var secondaryJob: Job? = null
+
+    fun openSecondary(path: String) {
+        _uiState.update { it.copy(secondaryPath = path, secondaryPaneItems = emptyList()) }
+        reloadSecondaryPane()
+    }
+
     private fun reloadSecondaryPane() {
-        viewModelScope.launch {
+        secondaryJob?.cancel()
+        secondaryJob = viewModelScope.launch(safeHandler) {
             val state = _uiState.value
-            val items = repository.listDirectory(
-                dirPath = state.secondaryPath,
-                volumeKind = StorageVolumeKind.INTERNAL,
-                sortOrder = state.sortOrder,
-                bookmarks = state.bookmarks,
-                colorTags = state.colorTags
-            )
-            _uiState.update { it.copy(secondaryPaneItems = items) }
+            val prefs = getApplication<Application>().getSharedPreferences("browser_panes", 0)
+            val (path, kind) = withContext(Dispatchers.IO) {
+                val requested = state.secondaryPath.ifBlank { prefs.getString("right", null).orEmpty() }
+                val dir = File(requested)
+                val volume = state.volumes.firstOrNull {
+                    (it.kind == StorageVolumeKind.INTERNAL || it.kind == StorageVolumeKind.REMOVABLE) &&
+                        dir.canonicalFile.startsWith(File(it.rootPath).canonicalFile)
+                }
+                if (volume != null && dir.isDirectory && dir.canRead()) {
+                    prefs.edit { putString("right", requested) }
+                    requested to volume.kind
+                } else resolveInternalRootFallback() to StorageVolumeKind.INTERNAL
+            }
+            val items = repository.listDirectory(path, kind, state.sortOrder, state.bookmarks,
+                state.colorTags, state.showHiddenFiles)
+            _uiState.update { it.copy(secondaryPath = path, secondaryPaneItems = items) }
         }
     }
 
@@ -2903,7 +2972,8 @@ class FileManagerViewModel(application: Application, private val savedState: and
         } else {
             rootPath.substringAfterLast('/').ifBlank { "Storage" }
         }
-        if (currentPath == rootPath || !currentPath.startsWith(rootPath)) {
+        if (currentPath == rootPath) return listOf(BreadcrumbItem(rootPath, rootLabel))
+        if (!currentPath.startsWith(rootPath)) {
             return listOf(BreadcrumbItem(currentPath, currentPath.substringAfterLast('/').ifBlank { rootLabel }))
         }
         val relative = currentPath.removePrefix(rootPath).trim('/')
@@ -2958,6 +3028,5 @@ class FileManagerViewModel(application: Application, private val savedState: and
         runCatching { wifiServer?.stop() }
         val app = getApplication<Application>()
         Thread { runCatching { VaultCryptoDelegate.wipePreviewCache(app) } }.start()
-        super.onCleared()
     }
 }

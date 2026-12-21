@@ -1,7 +1,8 @@
 package com.expressive.files.service
 
 import android.content.Context
-import android.net.wifi.WifiManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Environment
 import com.expressive.files.data.FileOpener
 import com.expressive.files.data.formatFileSize
@@ -9,7 +10,7 @@ import fi.iki.elonen.NanoHTTPD
 import java.io.File
 import java.io.FileInputStream
 import java.net.Inet4Address
-import java.net.NetworkInterface
+import java.net.InetAddress
 import com.expressive.files.domain.fileops.AtomicFileOperations
 import java.net.URLEncoder
 
@@ -20,8 +21,9 @@ import java.net.URLEncoder
 class WifiTransferServer(
     private val rootDir: File = Environment.getExternalStorageDirectory(),
     port: Int = 8080,
-    password: String? = null
-) : NanoHTTPD(port) {
+    password: String? = null,
+    bindAddress: String? = null
+) : NanoHTTPD(bindAddress, port) {
 
     private val auth = password?.let {
         require(it.isNotBlank())
@@ -40,7 +42,7 @@ class WifiTransferServer(
             session.method == Method.POST && uriPath == "/upload" -> handleUpload(session)
             uriPath == "/download" -> handleDownload(session)
             else -> handleBrowse(session)
-        }
+        }.apply { addHeader("Cache-Control", "no-store") }
     }
 
     private fun safeResolve(relative: String): File? {
@@ -192,28 +194,21 @@ class WifiTransferServer(
             .replace("'", "&#39;")
 
     companion object {
+        internal fun lanAddress(addresses: List<InetAddress>): String? =
+            addresses.filterIsInstance<Inet4Address>().firstOrNull {
+                !it.isLoopbackAddress && !it.isAnyLocalAddress && !it.isLinkLocalAddress && !it.isMulticastAddress
+            }?.hostAddress
+
         @Suppress("DEPRECATION")
-        fun resolveDeviceIpAddress(context: Context): String {
-            runCatching {
-                val interfaces = NetworkInterface.getNetworkInterfaces()
-                while (interfaces.hasMoreElements()) {
-                    val ni = interfaces.nextElement()
-                    if (!ni.isUp || ni.isLoopback) continue
-                    val addrs = ni.inetAddresses
-                    while (addrs.hasMoreElements()) {
-                        val addr = addrs.nextElement()
-                        if (addr is Inet4Address && !addr.isLoopbackAddress) {
-                            return addr.hostAddress ?: continue
-                        }
-                    }
-                }
-            }
-            val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-            val ip = wm?.connectionInfo?.ipAddress ?: 0
-            return if (ip != 0) {
-                "${ip and 0xff}.${ip shr 8 and 0xff}.${ip shr 16 and 0xff}.${ip shr 24 and 0xff}"
-            } else {
-                "127.0.0.1"
+        fun resolveDeviceIpAddress(context: Context): String? {
+            val cm = context.getSystemService(ConnectivityManager::class.java) ?: return null
+            // The default network may be a VPN or mobile data, even with a working local Wi-Fi.
+            val active = cm.activeNetwork
+            return (listOfNotNull(active) + cm.allNetworks).distinct().firstNotNullOfOrNull { network ->
+                val caps = cm.getNetworkCapabilities(network) ?: return@firstNotNullOfOrNull null
+                if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return@firstNotNullOfOrNull null
+                lanAddress(cm.getLinkProperties(network)?.linkAddresses.orEmpty().map { it.address })
             }
         }
     }

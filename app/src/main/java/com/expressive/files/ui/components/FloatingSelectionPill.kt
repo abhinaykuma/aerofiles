@@ -56,6 +56,7 @@ fun FloatingSelectionPill(
     visible: Boolean,
     selectedCount: Int,
     allSelected: Boolean,
+    modifier: Modifier = Modifier,
     isTrashOrVaultMode: Boolean = false,
     onToggleSelectAll: () -> Unit,
     onClearSelection: () -> Unit,
@@ -68,7 +69,6 @@ fun FloatingSelectionPill(
     onColorTag: () -> Unit,
     onShare: () -> Unit,
     onDelete: () -> Unit,
-    modifier: Modifier = Modifier
 ) {
     AnimatedVisibility(
         visible = visible && selectedCount > 0,

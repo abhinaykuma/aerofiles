@@ -1,8 +1,8 @@
 package com.expressive.files.ui.components
 
+import androidx.core.net.toUri
 import android.content.Context
 import android.graphics.Typeface
-import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -463,9 +463,9 @@ private fun resolveOfficeWorkingFile(context: Context, file: FileItem): StagedOf
         }
     }
     val uri = if (file.path.startsWith("content://")) {
-        Uri.parse(file.path)
+        file.path.toUri()
     } else {
-        file.contentUri?.let { Uri.parse(it) }
+        file.contentUri?.let { it.toUri() }
             ?: throw IllegalStateException("File cannot be accessed: ${file.name}")
     }
     val rootStaging = File(context.cacheDir, "office_staging").apply { mkdirs() }

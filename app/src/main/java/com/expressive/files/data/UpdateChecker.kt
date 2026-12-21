@@ -1,5 +1,6 @@
 package com.expressive.files.data
 
+import androidx.core.net.toUri
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.NotificationChannel
@@ -8,7 +9,6 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.compose.runtime.Immutable
@@ -279,7 +279,7 @@ object UpdateChecker {
     fun buildInstallPermissionIntent(context: Context): Intent {
         return Intent(
             Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-            Uri.parse("package:${context.packageName}")
+            "package:${context.packageName}".toUri()
         )
     }
 

@@ -1,10 +1,11 @@
 package com.expressive.files.ui.components
 
+import androidx.core.graphics.createBitmap
+import androidx.core.net.toUri
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.pdf.PdfRenderer
-import android.media.MediaScannerConnection
-import android.net.Uri
+import com.expressive.files.data.ToolOutputs
 import android.os.Environment
 import android.os.ParcelFileDescriptor
 import androidx.compose.animation.AnimatedVisibility
@@ -108,7 +109,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.ui.platform.LocalDensity
 import java.io.File
-import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 
@@ -149,7 +149,6 @@ private data class ResolvedPdfSource(
     val workingFile: File,
     val isStaged: Boolean,
     val deleteOnDispose: Boolean,
-    val sourceUri: Uri?,
     val displayName: String,
     val encryptedTarget: File? = null
 )
@@ -325,7 +324,7 @@ fun PdfViewerAndAnnotator(
                         if (session.closed.get()) return@synchronized
                         runCatching {
                             session.renderer.openPage(i).use { page ->
-                                val bmp = Bitmap.createBitmap(120, 160, Bitmap.Config.ARGB_8888)
+                                val bmp = createBitmap(120, 160, Bitmap.Config.ARGB_8888)
                                 bmp.eraseColor(android.graphics.Color.WHITE)
                                 page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
                                 thumbs += bmp
@@ -358,9 +357,9 @@ fun PdfViewerAndAnnotator(
                         val targetW = (page.width * 2).coerceAtMost(1800).coerceAtLeast(1)
                         val targetH = (page.height * 2).coerceAtMost(2600).coerceAtLeast(1)
                         val bmp = try {
-                            Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+                            createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
                         } catch (_: OutOfMemoryError) {
-                            Bitmap.createBitmap(
+                            createBitmap(
                                 page.width.coerceAtLeast(1),
                                 page.height.coerceAtLeast(1),
                                 Bitmap.Config.RGB_565
@@ -1156,7 +1155,7 @@ private fun resolvePdfSource(context: Context, file: FileItem): ResolvedPdfSourc
         val target = File(file.path).canonicalFile
         require(preview.parentFile == File(context.cacheDir, "vault_preview").canonicalFile && preview.isFile)
         require(target.parentFile == File(context.filesDir, "vault").canonicalFile && target.isFile)
-        return ResolvedPdfSource(preview, false, true, null, file.name, target)
+        return ResolvedPdfSource(preview, false, true, file.name, target)
     }
     if (!file.path.startsWith("content://")) {
         val physical = File(file.path)
@@ -1165,21 +1164,20 @@ private fun resolvePdfSource(context: Context, file: FileItem): ResolvedPdfSourc
                 val cacheRoot = context.cacheDir.canonicalPath.trimEnd(File.separatorChar) + File.separator
                 physical.canonicalPath.startsWith(cacheRoot)
             }.getOrDefault(false)
-            val parsedUri = file.contentUri?.let { Uri.parse(it) }
+            val parsedUri = file.contentUri?.let { it.toUri() }
             val needsStageCommit = parsedUri != null && (inCache || !physical.canWrite())
             return ResolvedPdfSource(
                 workingFile = physical,
                 isStaged = needsStageCommit,
                 deleteOnDispose = false,
-                sourceUri = parsedUri,
                 displayName = file.name.ifBlank { physical.name }
             )
         }
     }
     val uri = if (file.path.startsWith("content://")) {
-        Uri.parse(file.path)
+        file.path.toUri()
     } else {
-        file.contentUri?.let { Uri.parse(it) }
+        file.contentUri?.let { it.toUri() }
             ?: throw IllegalStateException("PDF inaccessible")
     }
     val cacheDir = File(context.cacheDir, "pdf_viewer_cache").apply { mkdirs() }
@@ -1201,7 +1199,6 @@ private fun resolvePdfSource(context: Context, file: FileItem): ResolvedPdfSourc
         workingFile = tempFile,
         isStaged = true,
         deleteOnDispose = true,
-        sourceUri = uri,
         displayName = file.name.ifBlank { "document.pdf" }
     )
 }
@@ -1217,35 +1214,17 @@ private fun commitWorkingPdf(
         return "Saved encrypted PDF in Vault"
     }
     if (!source.isStaged) {
-        MediaScannerConnection.scanFile(context, arrayOf(source.workingFile.absolutePath), null, null)
+        ToolOutputs.record(context, source.workingFile)
         return successDefaultMessage
     }
 
-    val uri = source.sourceUri
-    if (uri != null) {
-        val writtenBack = runCatching {
-            val out = context.contentResolver.openOutputStream(uri, "wt")
-                ?: context.contentResolver.openOutputStream(uri, "w")
-                ?: throw IOException("Read-only content URI")
-            out.use { os ->
-                source.workingFile.inputStream().use { ins -> ins.copyTo(os) }
-                os.flush()
-            }
-            true
-        }.getOrDefault(false)
-        if (writtenBack) {
-            return successDefaultMessage
-        }
-    }
-
-    // Fallback for read-only content:// URIs: save copy to Documents/AeroFiles
-    val docsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
-    val outDir = File(docsDir, "AeroFiles").apply { mkdirs() }
+    // Picker sources are staged copies. Keep the provider original intact.
+    val outDir = ToolOutputs.directory(context)
     val base = source.displayName.substringBeforeLast('.').replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "document" }
-    val outCopy = File(outDir, "${base}_edited_${System.currentTimeMillis() % 100000}.pdf")
+    val outCopy = AtomicFileOperations.uniqueChild(outDir, "${base}_edited_${System.currentTimeMillis() % 100000}.pdf")
     AtomicFileOperations.atomicCopy(source.workingFile, outCopy)
-    MediaScannerConnection.scanFile(context, arrayOf(outCopy.absolutePath), null, null)
-    return "Read-only URI — saved copy to Documents/AeroFiles/${outCopy.name}"
+    ToolOutputs.record(context, outCopy)
+    return "Saved copy to ${outCopy.absolutePath}"
 }
 
 private fun sanitizeWinAnsi(input: String): String =

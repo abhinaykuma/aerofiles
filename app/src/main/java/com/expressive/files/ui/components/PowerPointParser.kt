@@ -1,9 +1,9 @@
 package com.expressive.files.ui.components
 
+import androidx.core.net.toUri
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.net.Uri
 import android.util.Xml
 import androidx.compose.runtime.Immutable
 import org.apache.poi.hslf.usermodel.HSLFPictureShape
@@ -79,7 +79,7 @@ object PowerPointParser {
         if (filePath.startsWith("content://")) {
             val ctx = context
                 ?: throw IllegalStateException("Context is required to read content:// presentation URIs")
-            val uri = Uri.parse(filePath)
+            val uri = filePath.toUri()
             val tempFile = File.createTempFile("aeroppt_", ".tmp", ctx.cacheDir)
             return try {
                 ctx.contentResolver.openInputStream(uri)?.use { input ->
@@ -92,7 +92,7 @@ object PowerPointParser {
         }
 
         val resolvedPath = if (filePath.startsWith("file://")) {
-            Uri.parse(filePath).path ?: filePath
+            filePath.toUri().path ?: filePath
         } else {
             filePath
         }

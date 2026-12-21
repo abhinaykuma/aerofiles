@@ -449,9 +449,9 @@ fun BouncySwitch(
 fun BouncyProgressBar(
     fraction: Float,
     color: Color,
+    modifier: Modifier = Modifier,
     trackColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
     height: Dp = 10.dp,
-    modifier: Modifier = Modifier
 ) {
     val animatedFraction by animateFloatAsState(
         targetValue = fraction.coerceIn(0f, 1f),
@@ -602,9 +602,9 @@ fun <T> ExpressiveNavigationBar(
     destinations: List<ExpressiveNavDestination<T>>,
     currentRoute: T,
     floating: Boolean,
+    modifier: Modifier = Modifier,
     showLabels: Boolean = true,
     onSelect: (T) -> Unit,
-    modifier: Modifier = Modifier
 ) {
     val selectedIndex = destinations.indexOfFirst { it.route == currentRoute }.coerceAtLeast(0)
     val rtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl

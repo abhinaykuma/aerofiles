@@ -1,5 +1,8 @@
 package com.expressive.files.service
 
+import androidx.core.graphics.get
+import androidx.core.graphics.scale
+import androidx.core.net.toUri
 import android.content.ComponentName
 import android.content.Context
 import android.graphics.Bitmap
@@ -310,9 +313,9 @@ class AudioPlaybackManager(
 
     private fun buildMediaItem(track: FileItem): MediaItem {
         val uri = FileOpener.resolveContentUri(context, track)
-            ?: track.contentUri?.takeIf { it.isNotBlank() }?.let { Uri.parse(it) }
+            ?: track.contentUri?.takeIf { it.isNotBlank() }?.let { it.toUri() }
             ?: if (track.path.startsWith("content://") || track.path.startsWith("file://")) {
-                Uri.parse(track.path)
+                track.path.toUri()
             } else {
                 Uri.fromFile(File(track.path))
             }
@@ -407,8 +410,8 @@ class AudioPlaybackManager(
 
         val isContentPath = track.path.startsWith("content://")
         val contentUri = when {
-            isContentPath -> Uri.parse(track.path)
-            !track.contentUri.isNullOrBlank() -> Uri.parse(track.contentUri)
+            isContentPath -> track.path.toUri()
+            !track.contentUri.isNullOrBlank() -> track.contentUri.toUri()
             else -> null
         }
         val physicalFile = if (!isContentPath) File(track.path).takeIf { it.exists() && it.canRead() } else null
@@ -474,7 +477,7 @@ class AudioPlaybackManager(
     }
 
     private fun extractTonalPalette(bitmap: Bitmap): AudioPaletteColors {
-        val tiny = Bitmap.createScaledBitmap(bitmap, 24, 24, true)
+        val tiny = bitmap.scale(24, 24, true)
         var bestHue = 330f
         var bestSat = 0.48f
         var bestScore = -1f
@@ -482,7 +485,7 @@ class AudioPlaybackManager(
 
         for (y in 0 until tiny.height) {
             for (x in 0 until tiny.width) {
-                val px = tiny.getPixel(x, y)
+                val px = tiny[x, y]
                 android.graphics.Color.colorToHSV(px, hsv)
                 val sat = hsv[1]
                 val v = hsv[2]

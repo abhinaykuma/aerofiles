@@ -1,5 +1,6 @@
 package com.expressive.files.ui.components
 
+import androidx.core.graphics.toColorInt
 import android.app.Activity
 import android.content.pm.ActivityInfo
 import androidx.compose.animation.AnimatedVisibility
@@ -304,7 +305,7 @@ fun PptViewerScreen(
                         val isMatchedSlide = idx in matchingSlides
                         val defaultPaper = Color(0xFFFFFFFF)
                         val parsedBg = slide.bgColorHex?.let {
-                            runCatching { Color(android.graphics.Color.parseColor("#$it")) }.getOrNull()
+                            runCatching { Color("#$it".toColorInt()) }.getOrNull()
                         } ?: defaultPaper
                         val bgLuminance = ColorUtils.calculateLuminance(parsedBg.toArgb())
                         val slideTitleColor = if (bgLuminance > 0.45) Color(0xFF15171F) else Color(0xFFF6F7FB)
@@ -352,7 +353,7 @@ fun PptViewerScreen(
                                     }
                                     slide.bodyBlocks.forEach { block ->
                                         val parsedColor = block.colorHex?.let {
-                                            runCatching { Color(android.graphics.Color.parseColor("#$it")) }.getOrNull()
+                                            runCatching { Color("#$it".toColorInt()) }.getOrNull()
                                         }
                                         val blockColor = if (parsedColor != null && kotlin.math.abs(ColorUtils.calculateLuminance(parsedColor.toArgb()) - bgLuminance) > 0.18) {
                                             parsedColor
@@ -441,7 +442,7 @@ fun PptViewerScreen(
                     val selected = idx == pagerState.currentPage
                     val highlighted = idx in matchingSlides
                     val thumbBg = slide.bgColorHex?.let {
-                        runCatching { Color(android.graphics.Color.parseColor("#$it")) }.getOrNull()
+                        runCatching { Color("#$it".toColorInt()) }.getOrNull()
                     } ?: MaterialTheme.colorScheme.surfaceContainerLow
                     val thumbTextColor = if (ColorUtils.calculateLuminance(thumbBg.toArgb()) > 0.45) {
                         Color(0xFF1A1B23)

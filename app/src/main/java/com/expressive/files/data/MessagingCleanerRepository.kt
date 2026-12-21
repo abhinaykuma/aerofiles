@@ -67,49 +67,30 @@ class MessagingCleanerRepository {
             )
         )
 
-        val groups = mutableListOf<MessagingClutterGroup>()
+        targets.mapNotNull { (id, labels, paths) -> scanGroup(id, labels, paths) }
+            .sortedByDescending { it.totalBytes }
+    }
 
-        for ((id, appAndTitle, candidateDirs) in targets) {
-            val foundFiles = mutableListOf<File>()
-            val existingDirs = mutableListOf<String>()
-            var primaryFolder = candidateDirs.first()
-            for (path in candidateDirs) {
-                val dir = File(path)
-                if (dir.exists() && dir.isDirectory) {
-                    if (existingDirs.isEmpty()) primaryFolder = path
-                    existingDirs += path
-                    collectFilesRecursive(dir, foundFiles)
-                }
-            }
-            if (foundFiles.isNotEmpty()) {
-                val totalBytes = foundFiles.sumOf { it.length() }
-                val items = foundFiles
-                    .sortedByDescending { it.length() }
-                    .take(50)
-                    .map { f ->
-                        MessagingClutterItem(
-                            name = f.name,
-                            path = f.absolutePath,
-                            sizeBytes = f.length(),
-                            sizeLabel = formatFileSize(f.length()),
-                            modifiedLabel = DateFormatUtils.formatDayMonth(f.lastModified())
-                        )
-                    }
-                groups += MessagingClutterGroup(
-                    id = id,
-                    appName = appAndTitle.first,
-                    bucketTitle = appAndTitle.second,
-                    folderPath = primaryFolder,
-                    folderPaths = existingDirs,
-                    totalBytes = totalBytes,
-                    sizeLabel = formatFileSize(totalBytes),
-                    itemCount = foundFiles.size,
-                    items = items,
-                    selected = id.startsWith("wa_sent") || id == "wa_gifs" || id == "tg_media"
-                )
-            }
+    internal fun scanGroup(id: String, labels: Pair<String, String>, paths: List<String>): MessagingClutterGroup? {
+        val dirs = paths.distinct().filter { File(it).isDirectory }
+        val files = mutableListOf<File>()
+        dirs.forEach { collectFilesRecursive(File(it), files) }
+        if (files.isEmpty()) return null
+        // Fetch each size once. A comparator that calls File.length() repeatedly is slow on shared storage.
+        val sizes = files.map { it to it.length() }
+        val total = sizes.sumOf { it.second }
+        val preview = sizes.sortedByDescending { it.second }.take(50).map { (file, bytes) ->
+            MessagingClutterItem(
+                name = file.name, path = file.absolutePath, sizeBytes = bytes,
+                sizeLabel = formatFileSize(bytes), modifiedLabel = DateFormatUtils.formatDayMonth(file.lastModified())
+            )
         }
-        groups.sortedByDescending { it.totalBytes }
+        return MessagingClutterGroup(
+            id = id, appName = labels.first, bucketTitle = labels.second,
+            folderPath = dirs.first(), folderPaths = dirs, totalBytes = total, sizeLabel = formatFileSize(total),
+            itemCount = files.size, items = preview, scannedPaths = files.map { it.absolutePath },
+            selected = id.startsWith("wa_sent") || id == "wa_gifs" || id == "tg_media"
+        )
     }
 
     private fun collectFilesRecursive(dir: File, out: MutableList<File>) {

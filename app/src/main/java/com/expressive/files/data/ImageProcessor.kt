@@ -1,5 +1,8 @@
 package com.expressive.files.data
 
+import androidx.core.graphics.createBitmap
+import androidx.core.graphics.scale
+import androidx.core.net.toUri
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -10,10 +13,8 @@ import android.graphics.ColorMatrixColorFilter
 import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.graphics.Paint
-import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
-import android.os.Environment
 import android.provider.OpenableColumns
 import androidx.exifinterface.media.ExifInterface
 import com.expressive.files.domain.fileops.AtomicFileOperations
@@ -70,7 +71,7 @@ data class CompressedImageResult(
  */
 object ImageProcessor {
 
-    suspend fun stripExifMetadata(filePath: String): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun stripExifMetadata(context: Context, filePath: String): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             val exif = ExifInterface(filePath)
             val tagsToClear = listOf(
@@ -91,10 +92,12 @@ object ImageProcessor {
             )
             tagsToClear.forEach { exif.setAttribute(it, null) }
             exif.saveAttributes()
+            ToolOutputs.record(context, File(filePath))
         }
     }
 
     suspend fun processAndSave(
+        context: Context,
         sourcePath: String,
         maxDimension: Int,
         squareCrop: Boolean,
@@ -138,7 +141,7 @@ object ImageProcessor {
                     val scale = maxDimension.toFloat() / maxOf(cur.width, cur.height).toFloat()
                     val targetW = (cur.width * scale).toInt().coerceAtLeast(1)
                     val targetH = (cur.height * scale).toInt().coerceAtLeast(1)
-                    val scaled = Bitmap.createScaledBitmap(cur, targetW, targetH, true)
+                    val scaled = cur.scale(targetW, targetH, true)
                     if (scaled !== cur) cur.recycle()
                     cur = scaled
                     working = cur
@@ -165,11 +168,10 @@ object ImageProcessor {
                 }
 
                 val outName = "${srcFile.nameWithoutExtension}_edited.${outputFormat.ext}"
-                val parentDir = srcFile.parentFile?.takeIf { isDirectoryWritable(it) }
-                    ?: File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "AeroFiles").apply { mkdirs() }
-                val outFile = File(parentDir, outName)
+                val outFile = AtomicFileOperations.uniqueChild(ToolOutputs.directory(context), outName)
 
                 writeFormattedToFile(cur, outputFormat, 92, outFile)
+                ToolOutputs.record(context, outFile)
                 outFile
             } finally {
                 if (!working.isRecycled) working.recycle()
@@ -178,7 +180,7 @@ object ImageProcessor {
     }
 
     private fun writeIcoFile(bitmap: Bitmap, outFile: File) {
-        val iconBmp = Bitmap.createScaledBitmap(bitmap, 256, 256, true)
+        val iconBmp = bitmap.scale(256, 256, true)
         val pngBytes = try {
             encodeBitmap(iconBmp, Bitmap.CompressFormat.PNG, 100)
         } finally {
@@ -205,13 +207,15 @@ object ImageProcessor {
     }
 
     suspend fun batchPatternRename(
+        context: Context,
         filePaths: List<String>,
         patternPrefix: String,
         startIndex: Int = 1
     ): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
             val cleanPrefix = patternPrefix.trim().ifBlank { "Item" }
-            var renamed = 0
+            require(File(cleanPrefix).name == cleanPrefix) { "Enter a name without folders" }
+            val renamed = mutableListOf<File>()
             filePaths.forEachIndexed { idx, path ->
                 val src = File(path)
                 val parent = src.parentFile ?: return@forEachIndexed
@@ -219,10 +223,11 @@ object ImageProcessor {
                 val ext = src.extension.let { if (it.isBlank()) "" else ".$it" }
                 val dest = File(parent, "${cleanPrefix}_${startIndex + idx}$ext")
                 if (!dest.exists() && src.renameTo(dest)) {
-                    renamed++
+                    renamed += dest
                 }
             }
-            renamed
+            ToolOutputs.record(context, *renamed.toTypedArray())
+            renamed.size
         }
     }
 
@@ -291,7 +296,7 @@ object ImageProcessor {
                         }
                         val nextW = (cur.width * 0.80f).toInt().coerceAtLeast(96)
                         val nextH = (cur.height * 0.80f).toInt().coerceAtLeast(96)
-                        val scaled = Bitmap.createScaledBitmap(cur, nextW, nextH, true)
+                        val scaled = cur.scale(nextW, nextH, true)
                         if (scaled !== cur) cur.recycle()
                         cur = scaled
                         working = cur
@@ -339,13 +344,13 @@ object ImageProcessor {
                     scaled = if (targetW == original.width && targetH == original.height) {
                         original
                     } else {
-                        Bitmap.createScaledBitmap(original, targetW, targetH, true).also {
+                        original.scale(targetW, targetH, true).also {
                             if (!original.isRecycled) original.recycle()
                         }
                     }
                     val outFile = createOutputImageFile(context, "${baseName}_${scalePercent}pct", outputFormat.ext)
                     writeFormattedToFile(scaled, outputFormat, quality.coerceIn(10, 100), outFile)
-                    MediaScannerConnection.scanFile(context, arrayOf(outFile.absolutePath), null, null)
+                    ToolOutputs.record(context, outFile)
                     CompressedImageResult(
                         outputFile = outFile,
                         originalBytes = originalBytes,
@@ -382,11 +387,11 @@ object ImageProcessor {
                 try {
                     val safeW = targetWidth.coerceIn(16, 8192)
                     val safeH = targetHeight.coerceIn(16, 8192)
-                    resized = Bitmap.createScaledBitmap(original, safeW, safeH, true)
+                    resized = original.scale(safeW, safeH, true)
                     if (resized !== original && !original.isRecycled) original.recycle()
                     val outFile = createOutputImageFile(context, "${baseName}_${safeW}x${safeH}", outputFormat.ext)
                     writeFormattedToFile(resized, outputFormat, quality.coerceIn(10, 100), outFile)
-                    MediaScannerConnection.scanFile(context, arrayOf(outFile.absolutePath), null, null)
+                    ToolOutputs.record(context, outFile)
                     CompressedImageResult(
                         outputFile = outFile,
                         originalBytes = originalBytes,
@@ -420,7 +425,7 @@ object ImageProcessor {
                 try {
                     val outFile = createOutputImageFile(context, "${baseName}_converted", outputFormat.ext)
                     writeFormattedToFile(original, outputFormat, quality.coerceIn(15, 100), outFile)
-                    MediaScannerConnection.scanFile(context, arrayOf(outFile.absolutePath), null, null)
+                    ToolOutputs.record(context, outFile)
                     CompressedImageResult(
                         outputFile = outFile,
                         originalBytes = originalBytes,
@@ -563,7 +568,7 @@ object ImageProcessor {
                 val hasColorChange = brightness != 0f || contrast != 1f || saturation != 1f || preset != PhotoFilterPreset.ORIGINAL
                 val hasWatermark = watermarkText.isNotBlank()
                 if (hasColorChange || hasWatermark) {
-                    val outBmp = Bitmap.createBitmap(cur.width, cur.height, Bitmap.Config.ARGB_8888)
+                    val outBmp = createBitmap(cur.width, cur.height, Bitmap.Config.ARGB_8888)
                     val canvas = Canvas(outBmp)
                     val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
                     if (hasColorChange) {
@@ -592,14 +597,13 @@ object ImageProcessor {
                 } else null
                 val outFile = if (overwriteOriginal && srcFile != null && srcFile.exists() && srcFile.canWrite()) {
                     writeFormattedToFile(cur, outputFormat, 94, srcFile)
-                    MediaScannerConnection.scanFile(context, arrayOf(srcFile.absolutePath), null, null)
+                    ToolOutputs.record(context, srcFile)
                     srcFile
                 } else {
-                    val parentDir = srcFile?.parentFile?.takeIf { isDirectoryWritable(it) }
-                        ?: resolveWritablePublicOrAppDir(context, Environment.DIRECTORY_PICTURES, "AeroFiles")
+                    val parentDir = ToolOutputs.directory(context)
                     val candidate = uniquePhotoFile(parentDir, "${baseName}_edited.${outputFormat.ext}")
                     writeFormattedToFile(cur, outputFormat, 94, candidate)
-                    MediaScannerConnection.scanFile(context, arrayOf(candidate.absolutePath), null, null)
+                    ToolOutputs.record(context, candidate)
                     candidate
                 }
                 outFile
@@ -645,20 +649,6 @@ object ImageProcessor {
         }
     }
 
-    internal fun resolveWritablePublicOrAppDir(
-        context: Context,
-        publicDirType: String,
-        subDirName: String = "AeroFiles"
-    ): File {
-        val candidates = buildList {
-            Environment.getExternalStoragePublicDirectory(publicDirType)?.let { add(File(it, subDirName)) }
-            context.getExternalFilesDir(publicDirType)?.let { add(File(it, subDirName)) }
-            add(File(context.filesDir, subDirName))
-        }
-        return selectWritableDir(candidates)
-            ?: File(context.cacheDir, subDirName).apply { mkdirs() }
-    }
-
     internal fun selectWritableDir(candidates: List<File>): File? =
         candidates.firstOrNull { isDirectoryWritable(it) }
 
@@ -681,7 +671,7 @@ object ImageProcessor {
     private fun stageImageSource(context: Context, sourceUriOrPath: String): StagedImageSource {
         if (!sourceUriOrPath.startsWith("content://")) {
             val path = if (sourceUriOrPath.startsWith("file://")) {
-                Uri.parse(sourceUriOrPath).path ?: sourceUriOrPath
+                sourceUriOrPath.toUri().path ?: sourceUriOrPath
             } else {
                 sourceUriOrPath
             }
@@ -697,7 +687,7 @@ object ImageProcessor {
             )
         }
 
-        val uri = Uri.parse(sourceUriOrPath)
+        val uri = sourceUriOrPath.toUri()
         var displayName: String? = null
         var queriedSize = -1L
         runCatching {
@@ -875,7 +865,7 @@ object ImageProcessor {
     }
 
     private fun ensureSoftwareArgb8888(bitmap: Bitmap): Bitmap {
-        val needsCopy = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && bitmap.config == Bitmap.Config.HARDWARE) ||
+        val needsCopy = bitmap.config == Bitmap.Config.HARDWARE ||
             bitmap.config == null
         if (!needsCopy) return bitmap
         val copy = bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return bitmap
@@ -1045,14 +1035,14 @@ object ImageProcessor {
     }
 
     private fun createOutputImageFile(context: Context, base: String, ext: String): File {
-        val outDir = resolveWritablePublicOrAppDir(context, Environment.DIRECTORY_PICTURES, "AeroFiles")
+        val outDir = ToolOutputs.directory(context)
         return uniquePhotoFile(outDir, "${base}_${System.currentTimeMillis() % 100000}.$ext")
     }
 
     private fun writeOutputImage(context: Context, base: String, ext: String, bytes: ByteArray): File {
         val outFile = createOutputImageFile(context, base, ext)
         AtomicFileOperations.atomicWriteBytes(outFile, bytes)
-        MediaScannerConnection.scanFile(context, arrayOf(outFile.absolutePath), null, null)
+        ToolOutputs.record(context, outFile)
         return outFile
     }
 }

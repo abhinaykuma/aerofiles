@@ -39,7 +39,7 @@ import coil3.request.ImageRequest
 import coil3.request.Options
 import coil3.request.crossfade
 import coil3.video.VideoFrameDecoder
-import coil3.video.videoFramePercent
+import com.expressive.files.data.videoPreviewKey
 import com.expressive.files.data.FileCategory
 import com.expressive.files.data.FileItem
 import com.expressive.files.ui.screens.categoryAccent
@@ -59,6 +59,7 @@ object ThumbnailLoader {
                 .components {
                     add(FilePreviewKeyer())
                     add(VideoFrameDecoder.Factory())
+                    add(VideoPreviewFactory())
                     add(FilePreviewFetcher.Factory(context.applicationContext))
                 }
                 .memoryCache {
@@ -90,9 +91,9 @@ private class FilePreviewKeyer : Keyer<FilePreviewKey> {
 @Composable
 fun FileThumbnailBox(
     file: FileItem,
+    modifier: Modifier = Modifier,
     size: Dp = 46.dp,
     decodeSizePx: Int = 256,
-    modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val imageLoader = remember(context) { ThumbnailLoader.get(context) }
@@ -111,7 +112,7 @@ fun FileThumbnailBox(
         categoryAccent(file.category).copy(alpha = 0.14f)
     }
 
-    var showFallback by remember(file.path) { mutableStateOf(!supportsPreview) }
+    var showFallback by remember(file.path, file.modifiedMillis, file.sizeBytes, file.thumbnailUri, supportsPreview) { mutableStateOf(!supportsPreview) }
 
     Box(
         modifier = modifier
@@ -122,7 +123,11 @@ fun FileThumbnailBox(
     ) {
         if (supportsPreview && !showFallback) {
             val dataModel: Any = when {
-                file.category == FileCategory.IMAGES || file.category == FileCategory.VIDEOS ->
+                file.category == FileCategory.VIDEOS -> VideoPreview(
+                    file.path, file.thumbnailUri, decodeSizePx,
+                    videoPreviewKey(file.path, file.modifiedMillis, file.sizeBytes, decodeSizePx)
+                )
+                file.category == FileCategory.IMAGES ->
                     file.thumbnailUri ?: file.path
                 else -> FilePreviewKey(
                     path = file.path,
@@ -131,15 +136,13 @@ fun FileThumbnailBox(
                 )
             }
 
-            val request = remember(file.path, decodeSizePx) {
+            val request = remember(dataModel, decodeSizePx) {
                 ImageRequest.Builder(context)
                     .data(dataModel)
                     .size(decodeSizePx, decodeSizePx)
                     .crossfade(false)
                     .apply {
-                        if (file.category == FileCategory.VIDEOS) {
-                            videoFramePercent(0.15)
-                        }
+                        if (dataModel is VideoPreview) memoryCacheKey(dataModel.key)
                     }
                     .build()
             }

@@ -14,7 +14,7 @@ import com.expressive.files.ui.FyloExpressiveApp
 class MainActivity : FragmentActivity() {
     private val openUpdateSignal = mutableStateOf(false)
     private val externalOpenUri = mutableStateOf<Uri?>(null)
-    private val externalOpenToken = mutableStateOf(0L)
+    private val externalOpenToken = androidx.compose.runtime.mutableLongStateOf(0L)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -25,7 +25,7 @@ class MainActivity : FragmentActivity() {
                 openUpdateFromNotification = openUpdateSignal.value,
                 onConsumedUpdateNotification = { openUpdateSignal.value = false },
                 externalOpenUri = externalOpenUri.value,
-                externalOpenToken = externalOpenToken.value,
+                externalOpenToken = externalOpenToken.longValue,
                 onConsumedExternalUri = { externalOpenUri.value = null }
             )
         }
@@ -56,7 +56,7 @@ class MainActivity : FragmentActivity() {
         }
         if (targetUri != null) {
             externalOpenUri.value = targetUri
-            externalOpenToken.value = System.nanoTime()
+            externalOpenToken.longValue = System.nanoTime()
         }
     }
 }

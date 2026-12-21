@@ -1,5 +1,6 @@
 package com.expressive.files.data.security
 
+import androidx.core.content.edit
 import android.content.Context
 import android.content.SharedPreferences
 import android.security.keystore.KeyPermanentlyInvalidatedException
@@ -81,7 +82,7 @@ internal object LegacyCredentialReader {
     fun deleteLegacyNetworkCredentials(context: Context) {
         runCatching {
             val prefs = openLegacyEncryptedPrefs(context)
-            prefs.edit().clear().commit()
+            prefs.edit(commit = true) { clear() }
         }
         runCatching { context.deleteSharedPreferences(LEGACY_NETWORK_PREFS_NAME) }
         runCatching {

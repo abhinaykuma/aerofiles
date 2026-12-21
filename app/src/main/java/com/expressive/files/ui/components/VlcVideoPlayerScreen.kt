@@ -1,6 +1,15 @@
 package com.expressive.files.ui.components
 
+import androidx.core.net.toUri
+import com.expressive.files.data.VideoBookmarks
+import com.expressive.files.data.videoBookmarkKey
+import com.expressive.files.data.videoCheckpoint
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import android.app.Activity
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInWindow
 import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.pm.ActivityInfo
@@ -161,6 +170,7 @@ private data class TrackOption(
 @Composable
 fun VlcVideoPlayerScreen(
     file: FileItem,
+    identity: String,
     onDismiss: () -> Unit,
     onStatusMessage: (String) -> Unit
 ) {
@@ -170,19 +180,48 @@ fun VlcVideoPlayerScreen(
     val batteryManager = remember { context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager }
     val maxVolume = remember { audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1) }
 
-    val exoPlayer = remember(file.path, file.contentUri) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val bookmarks = remember(context) { VideoBookmarks(context) }
+    val key = remember(identity, file.sizeBytes) { videoBookmarkKey(identity, file.sizeBytes) }
+    val exoPlayer = remember(file.path, file.contentUri, key) {
         ExoPlayer.Builder(context).build()
     }
 
-    var isPlaying by remember { mutableStateOf(true) }
+    var isPlaying by remember(exoPlayer) { mutableStateOf(false) }
+    val hostView = androidx.compose.ui.platform.LocalView.current
+    val videoBounds = remember { android.graphics.Rect() }
+    if (isPlaying) {
+        DisposableEffect(hostView) {
+            val original = hostView.keepScreenOn
+            hostView.keepScreenOn = true
+            onDispose { hostView.keepScreenOn = original }
+        }
+    }
     var durationMs by remember { mutableLongStateOf(1L) }
     var positionMs by remember { mutableLongStateOf(0L) }
     var bufferedFraction by remember { mutableFloatStateOf(0f) }
 
+    fun checkpoint() {
+        if (exoPlayer.playbackState == Player.STATE_IDLE) return
+        videoCheckpoint(exoPlayer.currentPosition, exoPlayer.duration, exoPlayer.playbackState == Player.STATE_ENDED)
+            ?.let { bookmarks.save(key, it) }
+    }
+
+    DisposableEffect(lifecycle, exoPlayer) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                exoPlayer.pause()
+                checkpoint()
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+
     LaunchedEffect(exoPlayer, file.path, file.contentUri) {
         val (videoUri, subtitleConfigs) = withContext(Dispatchers.IO) {
             val uri = FileOpener.resolveContentUri(context, file)
-                ?: if (file.path.startsWith("content://")) Uri.parse(file.path) else Uri.fromFile(File(file.path))
+                ?: if (file.path.startsWith("content://")) file.path.toUri() else Uri.fromFile(File(file.path))
             val subs = findMatchingSubtitles(file.path)
             uri to subs
         }
@@ -190,14 +229,16 @@ fun VlcVideoPlayerScreen(
             .setUri(videoUri)
             .setSubtitleConfigurations(subtitleConfigs)
             .build()
-        exoPlayer.setMediaItem(mediaItem)
+        val start = withContext(Dispatchers.IO) { bookmarks.read(key) }
+        exoPlayer.setMediaItem(mediaItem, start)
         exoPlayer.prepare()
-        exoPlayer.playWhenReady = true
+        exoPlayer.playWhenReady = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
     }
 
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
+                if (!playing) checkpoint()
                 isPlaying = playing
                 val dur = exoPlayer.duration.coerceAtLeast(1L)
                 durationMs = dur
@@ -206,6 +247,7 @@ fun VlcVideoPlayerScreen(
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_ENDED) checkpoint()
                 isPlaying = exoPlayer.isPlaying
                 val dur = exoPlayer.duration.coerceAtLeast(1L)
                 durationMs = dur
@@ -265,6 +307,7 @@ fun VlcVideoPlayerScreen(
         }
 
         onDispose {
+            checkpoint()
             runCatching { exoPlayer.release() }
             runCatching { activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
             if (window != null) {
@@ -301,6 +344,13 @@ fun VlcVideoPlayerScreen(
     LaunchedEffect(selectedSpeed, isLongPress2x) {
         val activeSpeed = if (isLongPress2x) 2.0f else selectedSpeed
         exoPlayer.playbackParameters = PlaybackParameters(activeSpeed)
+    }
+
+    LaunchedEffect(exoPlayer, isPlaying) {
+        while (isPlaying && isActive) {
+            delay(5000L)
+            checkpoint()
+        }
     }
 
     // Poll playback progress ONLY while actively playing
@@ -511,7 +561,10 @@ fun VlcVideoPlayerScreen(
                     pv.requestLayout()
                 }
             },
-            modifier = surfaceModifier
+            modifier = surfaceModifier.onGloballyPositioned { coordinates ->
+                val bounds = coordinates.boundsInWindow()
+                videoBounds.set(bounds.left.toInt(), bounds.top.toInt(), bounds.right.toInt(), bounds.bottom.toInt())
+            }
         )
 
         if (!isInPip) {
@@ -721,6 +774,11 @@ fun VlcVideoPlayerScreen(
                         onClick = {
                             val params = PictureInPictureParams.Builder()
                                 .setAspectRatio(Rational(16, 9))
+                                .apply {
+                                    if (!videoBounds.isEmpty) setSourceRectHint(videoBounds)
+                                    // PiP remains an explicit action, including when the user presses Home.
+                                    if (Build.VERSION.SDK_INT >= 31) setAutoEnterEnabled(false)
+                                }
                                 .build()
                             val ok = runCatching { activity?.enterPictureInPictureMode(params) == true }
                                 .getOrDefault(false)

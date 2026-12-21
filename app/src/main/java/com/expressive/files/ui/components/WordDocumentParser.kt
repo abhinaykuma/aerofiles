@@ -1,9 +1,10 @@
 package com.expressive.files.ui.components
 
+import androidx.core.graphics.scale
+import androidx.core.net.toUri
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.net.Uri
 import android.util.Base64
 import android.util.Xml
 import org.apache.poi.hwpf.HWPFDocument
@@ -42,9 +43,9 @@ object WordDocumentParser {
             File(filePath)
         } else {
             val uri = if (filePath.startsWith("content://")) {
-                Uri.parse(filePath)
+                filePath.toUri()
             } else {
-                contentUri?.let { Uri.parse(it) }
+                contentUri?.let { it.toUri() }
                     ?: throw IllegalStateException("File cannot be read")
             }
             val ctx = context ?: throw IllegalStateException("Context required to open content URI")
@@ -529,7 +530,7 @@ object WordDocumentParser {
                 val ratio = maxDimPx.toFloat() / maxOf(decoded.width, decoded.height).toFloat()
                 val targetW = (decoded.width * ratio).toInt().coerceAtLeast(1)
                 val targetH = (decoded.height * ratio).toInt().coerceAtLeast(1)
-                Bitmap.createScaledBitmap(decoded, targetW, targetH, true).also { scaled = it }
+                decoded.scale(targetW, targetH, true).also { scaled = it }
             } else {
                 decoded
             }

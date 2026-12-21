@@ -63,6 +63,7 @@ import com.expressive.files.ui.theme.ExpressiveRadius
 @Composable
 fun TransferProgressAndConflictOverlay(
     transferState: TransferTaskState?,
+    modifier: Modifier = Modifier,
     queueTasks: List<TransferTask> = emptyList(),
     onTogglePause: () -> Unit,
     onCancel: () -> Unit,
@@ -71,7 +72,6 @@ fun TransferProgressAndConflictOverlay(
     onCancelTask: (String) -> Unit = {},
     onClearCompletedTasks: () -> Unit = {},
     onResolveConflict: (TransferConflictAction, Boolean) -> Unit,
-    modifier: Modifier = Modifier
 ) {
     var showQueueSheet by remember { mutableStateOf(false) }
     val batchSummary by TransferQueueManager.batchSummary.collectAsStateWithLifecycle()

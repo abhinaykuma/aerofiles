@@ -1,5 +1,6 @@
 package com.expressive.files.data
 
+import androidx.core.net.toUri
 import android.net.Uri
 import com.expressive.files.domain.fileops.AtomicFileOperations
 import kotlinx.coroutines.CancellationException
@@ -88,7 +89,7 @@ internal class ArchiveRepositoryDelegate(
     suspend fun listArchiveEntries(archivePath: String): List<ArchiveEntryInfo> = withContext(Dispatchers.IO) {
         val isContentUri = archivePath.startsWith("content://")
         val displayName = if (isContentUri) {
-            resolveContentDisplayName(Uri.parse(archivePath)) ?: ""
+            resolveContentDisplayName(archivePath.toUri()) ?: ""
         } else {
             File(archivePath).name
         }
@@ -157,7 +158,7 @@ internal class ArchiveRepositoryDelegate(
         try {
             val isContentUri = archivePath.startsWith("content://")
             val displayName = if (isContentUri) {
-                resolveContentDisplayName(Uri.parse(archivePath)) ?: "Archive"
+                resolveContentDisplayName(archivePath.toUri()) ?: "Archive"
             } else {
                 File(archivePath).name
             }

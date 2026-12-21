@@ -113,6 +113,7 @@ private fun FileItem.displayName(showFileExtensions: Boolean): String =
 internal fun FileListRowCard(
     file: FileItem,
     corner: Dp,
+    modifier: Modifier = Modifier,
     showFileExtensions: Boolean = true,
     selectionMode: Boolean,
     selected: Boolean,
@@ -121,7 +122,6 @@ internal fun FileListRowCard(
     onDetails: () -> Unit,
     onRecover: () -> Unit = {},
     onLongClick: () -> Unit,
-    modifier: Modifier = Modifier
 ) {
     val uiDensity = LocalUiDensity.current
     val verticalPadding = when (uiDensity) {
@@ -241,13 +241,13 @@ internal fun FileListRowCard(
 internal fun FileGridCard(
     file: FileItem,
     corner: Dp,
+    modifier: Modifier = Modifier,
     showFileExtensions: Boolean = true,
     selectionMode: Boolean,
     selected: Boolean,
     isPlaying: Boolean = false,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
-    modifier: Modifier = Modifier
 ) {
     val bg by animateColorAsState(
         targetValue = when {
@@ -331,7 +331,7 @@ internal fun SquircleCheckbox(checked: Boolean) {
 
 @Composable
 internal fun PaneColumn(
-    title: String,
+    header: @Composable () -> Unit,
     files: List<FileItem>,
     selectedPaths: Set<String>,
     onClickFile: (FileItem) -> Unit,
@@ -344,32 +344,32 @@ internal fun PaneColumn(
         shape = RoundedCornerShape(topStart = corner, topEnd = corner),
         color = MaterialTheme.colorScheme.surfaceContainerLow
     ) {
-        LazyColumn(
-            contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 12.dp, bottom = 128.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            item(key = "pane_hdr_$title", contentType = "header") {
-                Text(title, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp))
-            }
-            items(
-                files,
-                key = { "pane_${title}_${it.path}" },
-                contentType = { if (it.isDirectory) "folder" else it.mimeCategory }
-            ) { file ->
-                val selected = file.path in selectedPaths
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .bouncyClick(pressedScale = 0.95f, onLongClick = { onLongPressFile(file) }, onClick = { onClickFile(file) })
-                ) {
-                    Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(if (file.isDirectory) Icons.Rounded.Folder else categoryIcon(file.category), contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Column {
-                            Text(file.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(file.sizeLabel, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Column {
+            header()
+            LazyColumn(
+                contentPadding = PaddingValues(start = 8.dp, end = 8.dp, bottom = 128.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(
+                    files,
+                    key = { it.path },
+                    contentType = { if (it.isDirectory) "folder" else it.mimeCategory }
+                ) { file ->
+                    val selected = file.path in selectedPaths
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .bouncyClick(pressedScale = 0.95f, onLongClick = { onLongPressFile(file) }, onClick = { onClickFile(file) })
+                    ) {
+                        Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(if (file.isDirectory) Icons.Rounded.Folder else categoryIcon(file.category), contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column {
+                                Text(file.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(file.sizeLabel, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         }
                     }
                 }
@@ -381,9 +381,9 @@ internal fun PaneColumn(
 @Composable
 internal fun CategorySkeletonShimmer(
     isGridView: Boolean,
+    modifier: Modifier = Modifier,
     gridColumns: Int = 2,
     corner: Dp,
-    modifier: Modifier = Modifier
 ) {
     var pulseHigh by remember { mutableStateOf(true) }
     LaunchedEffect(Unit) {

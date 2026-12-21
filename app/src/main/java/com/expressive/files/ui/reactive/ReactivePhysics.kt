@@ -111,10 +111,10 @@ class ReactiveGestureState(
         lastVelocityPxPerSec = velX
 
         val progress = normalizedProgress
-        val fastFlingCommit = abs(velX) > 1400f && abs(offsetAnim.value) > (maxDragPx * 0.18f)
+        val committed = swipeCommits(progress, triggerThresholdFraction, velX)
         val committedDir = when {
-            (progress >= triggerThresholdFraction || fastFlingCommit) && offsetAnim.value > 0f -> 1
-            (progress >= triggerThresholdFraction || fastFlingCommit) && offsetAnim.value < 0f -> -1
+            committed && offsetAnim.value > 0f -> 1
+            committed && offsetAnim.value < 0f -> -1
             else -> 0
         }
 
@@ -195,3 +195,6 @@ fun Modifier.reactiveTransform(
     rotationZ = (dx / state.maxDragPx.coerceAtLeast(1f)) * rotationDegreesAtMax
     alpha = (1f - norm * fadeAtMax).coerceIn(0.6f, 1f)
 }
+
+internal fun swipeCommits(progress: Float, threshold: Float, velocity: Float): Boolean =
+    progress >= threshold && velocity.isFinite()

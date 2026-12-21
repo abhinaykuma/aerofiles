@@ -275,12 +275,12 @@ internal class VaultCryptoDelegate(
             val safeW = reqWidth.coerceIn(480, 2048)
             val safeH = reqHeight.coerceIn(480, 2048)
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            openStream()?.use { BitmapFactory.decodeStream(it, null, bounds) } ?: return null
+            if (!readImageBounds(openStream) { BitmapFactory.decodeStream(it, null, bounds) }) return null
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
             var sample = 1
             val halfH = bounds.outHeight / 2
             val halfW = bounds.outWidth / 2
-            while (halfH / sample >= safeH && halfW / sample >= safeW) {
+            while (halfH / sample >= safeH || halfW / sample >= safeW) {
                 sample *= 2
             }
             val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
@@ -304,3 +304,7 @@ internal class VaultCryptoDelegate(
         }
     }
 }
+
+internal fun readImageBounds(open: () -> InputStream?, probe: (InputStream) -> Any?): Boolean =
+    // A bounds-only BitmapFactory decode fills Options but returns null even on success.
+    open()?.use { probe(it); true } ?: false

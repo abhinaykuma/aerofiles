@@ -639,16 +639,22 @@ fun PrivacyPolicySheetContent(onClose: () -> Unit) {
     ) {
         Text("Privacy Policy", style = MaterialTheme.typography.titleLarge)
         Text(
-            text = "All your files and personal data stay 100% on your device.",
+            text = "AeroFiles works locally by default. It has no ads or analytics.",
             style = MaterialTheme.typography.titleSmall,
             color = MaterialTheme.colorScheme.primary
         )
 
         listOf(
-            "Local-Only Storage & Indexing" to "All directory browsing, smart categorisation, deep document search (PDF, Word, PPT, Excel, text), image compression, and automation rules run strictly on your device. Zero files or filenames are ever uploaded.",
-            "Encrypted Private Vault" to "Vault files use local AES256-GCM streaming encryption (Tink StreamingAead with Android Keystore key wrapping) and salted SHA-256 / hardware-backed verification with allowBackup=\"false\". Your PIN, Password, Pattern, and biometric flags never leave your phone.",
-            "Optional Network Features Only" to "Network connections happen only when you start Wi-Fi PC Transfer on your local Wi-Fi, connect to your own SMB/FTP/WebDAV server, or check GitHub Releases for AeroFiles updates.",
-            "Zero Ads, Trackers, or Telemetry" to "AeroFiles contains zero analytics SDKs, zero ad networks, and zero background data harvesting."
+            "Files and permissions" to "All files access lets you browse, edit and delete files in shared storage. Media access covers the photos, videos and audio Android allows. APK Inspector reads installed app names and versions locally so you can inspect or export APKs. You can change storage and media permissions in Android settings.",
+            "Local history" to "Search indexes, preferences, bookmarks and automation history stay on this device. To resume videos, AeroFiles keeps up to 100 playback positions under hashed identifiers. Finishing a video removes its position.",
+            "Bin and cleaners" to "The messaging cleaner scans selected media folders. Cleaning moves files to the local Bin and records their original paths for restoration. Emptying the Bin permanently deletes those copies.",
+            "Private Vault" to "Vault files and metadata are encrypted with keys protected by Android Keystore. Failed unlock attempts trigger a cooldown. PDF edits save back into the Vault. Sharing and external opening are blocked in the Vault. Resetting the Vault, losing keys, clearing app data or uninstalling may permanently remove access. Keep separate backups.",
+            "Wi-Fi PC Transfer" to "Starting the server makes shared files available to a browser on your Wi-Fi. The optional password limits access but HTTP does not encrypt files or credentials. Without a password, anyone who can connect can browse, download and upload files. Stop the server when finished.",
+            "Remote connections" to "Android 17 and later ask for nearby device access when you start Wi-Fi transfer or connect to a network share. SMB, FTP and WebDAV send connection details and selected files to the server you choose. FTP and plain HTTP are unencrypted. Saved connection passwords are protected locally. Opening or sharing a file in another app gives that app access to the file.",
+            "Optional support" to "Share AeroFiles sends a public download link to the app you choose. UPI opens a payment app with the recipient and amount. Buy Me a Coffee and GitHub open external services with their own privacy policies. AeroFiles does not store payment details, track contributions or unlock features in exchange for money.",
+            "Edition features" to if (com.expressive.files.BuildConfig.HAS_GMS_SCANNER)
+                "Full uses Google Play services for scanning and text recognition. Components may be downloaded. Update checks contact GitHub, which receives network information such as your IP address."
+            else "FOSS omits the Google scanner and built-in GitHub update checks. Image to PDF works on your device."
         ).forEach { (heading, body) ->
             Surface(
                 shape = RoundedCornerShape(16.dp),

@@ -1,5 +1,6 @@
 package com.expressive.files.data
 
+import androidx.core.net.toUri
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.first
 import android.content.ContentUris
@@ -233,7 +234,7 @@ class RealFileRepository(
         colorTags: Map<String, ColorTag>
     ): DeviceInventory = withContext(Dispatchers.IO) {
         if (!hasAnyReadableAccess()) {
-            return@withContext DeviceInventory(emptyList(), emptyList())
+            return@withContext DeviceInventory(emptyList(), mergeRecentOutputs(emptyList(), bookmarks, colorTags))
         }
 
         val allIndexed = queryAllMediaStoreFiles(bookmarks, colorTags)
@@ -248,7 +249,7 @@ class RealFileRepository(
             emptyList()
         }
 
-        val recents = allIndexed.sortedByDescending { it.modifiedMillis }.take(30)
+        val recents = mergeRecentOutputs(allIndexed, bookmarks, colorTags)
         val bookmarked = bookmarks.mapNotNull { path ->
             val f = File(path)
             if (f.exists() && !AtomicFileOperations.isSameOrDescendant(vaultDir, f)) fileToItem(f, StorageVolumeKind.INTERNAL, bookmarks, colorTags) else null
@@ -301,6 +302,17 @@ class RealFileRepository(
         DeviceInventory(buckets = buckets, recentFiles = recents)
     }
 
+    suspend fun mergeRecentOutputs(
+        indexed: List<FileItem>, bookmarks: Set<String>, colorTags: Map<String, ColorTag>
+    ): List<FileItem> = withContext(Dispatchers.IO) {
+        val outputs = ToolOutputs.recent(context).mapNotNull { path ->
+            val file = File(path)
+            if (!file.isFile || !file.canRead() || AtomicFileOperations.isSameOrDescendant(vaultDir, file)) null
+            else fileToItem(file, StorageVolumeKind.INTERNAL, bookmarks, colorTags)
+        }
+        (outputs + indexed).distinctBy { it.path }.sortedByDescending { it.modifiedMillis }.take(30)
+    }
+
     suspend fun listDirectory(
         dirPath: String,
         volumeKind: StorageVolumeKind,
@@ -335,7 +347,11 @@ class RealFileRepository(
         bookmarks: Set<String>,
         colorTags: Map<String, ColorTag>
     ): List<FileItem> = withContext(Dispatchers.IO) {
-        if (!hasAnyReadableAccess() && category != FileCategory.BOOKMARKS) return@withContext emptyList()
+        if (!hasAnyReadableAccess() && category != FileCategory.BOOKMARKS) {
+            return@withContext if (category == FileCategory.RECENTS) {
+                mergeRecentOutputs(emptyList(), bookmarks, colorTags)
+            } else emptyList()
+        }
         val hasAllAccess = hasAllFilesAccess()
         val items = when (category) {
             FileCategory.ALL -> emptyList()
@@ -361,7 +377,7 @@ class RealFileRepository(
                     colorTags = colorTags
                 ).forEach { map.putIfAbsent(it.path, it) }
                 if (hasAllAccess) {
-                    supplementPublicDirs(map, bookmarks, colorTags) { it.category == FileCategory.VIDEOS }
+                    supplementPublicDirs(map, bookmarks, colorTags, videosOnly = true) { it.category == FileCategory.VIDEOS }
                 }
                 map.values.toList()
             }
@@ -390,12 +406,10 @@ class RealFileRepository(
                 val f = File(path)
                 if (f.exists() && !AtomicFileOperations.isSameOrDescendant(vaultDir, f)) fileToItem(f, StorageVolumeKind.INTERNAL, bookmarks, colorTags) else null
             }
-            FileCategory.RECENTS -> queryAllMediaStoreFiles(bookmarks, colorTags)
-                .sortedByDescending { it.modifiedMillis }
-                .take(30)
+            FileCategory.RECENTS -> mergeRecentOutputs(queryAllMediaStoreFiles(bookmarks, colorTags), bookmarks, colorTags)
             else -> queryIndexedDocumentOrPackageCategory(category, bookmarks, colorTags)
         }
-        sortItems(items.distinctBy { it.path }, sortOrder)
+        if (category == FileCategory.RECENTS) items else sortItems(items.distinctBy { it.path }, sortOrder)
     }
 
     private fun extensionsForCategory(category: FileCategory): Set<String> = when (category) {
@@ -776,7 +790,7 @@ class RealFileRepository(
                 "pdf" -> {
                     ensurePdfBox()
                     if (isContentUri) {
-                        context.contentResolver.openInputStream(Uri.parse(pathOrUri))?.use { ins ->
+                        context.contentResolver.openInputStream(pathOrUri.toUri())?.use { ins ->
                             PDDocument.load(ins, MemoryUsageSetting.setupTempFileOnly()).use { doc ->
                                 PDFTextStripper().apply {
                                     startPage = 1
@@ -837,7 +851,7 @@ class RealFileRepository(
 
     private fun openStreamForPathOrUri(pathOrUri: String): InputStream? {
         return if (pathOrUri.startsWith("content://")) {
-            context.contentResolver.openInputStream(Uri.parse(pathOrUri))
+            context.contentResolver.openInputStream(pathOrUri.toUri())
         } else {
             val file = File(pathOrUri)
             if (file.exists() && file.canRead()) FileInputStream(file) else null
@@ -854,7 +868,7 @@ class RealFileRepository(
         }
         val tmp = File.createTempFile("search_", ".$ext", context.cacheDir)
         return try {
-            context.contentResolver.openInputStream(Uri.parse(pathOrUri))?.use { ins ->
+            context.contentResolver.openInputStream(pathOrUri.toUri())?.use { ins ->
                 FileOutputStream(tmp).use { out -> ins.copyTo(out, bufferSize = 16 * 1024) }
             }
             block(tmp.absolutePath)
@@ -1099,6 +1113,7 @@ class RealFileRepository(
         collected: MutableMap<String, FileItem>,
         bookmarks: Set<String>,
         colorTags: Map<String, ColorTag>,
+        videosOnly: Boolean = false,
         predicate: (FileItem) -> Boolean
     ) {
         val dirs = listOf(
@@ -1114,7 +1129,8 @@ class RealFileRepository(
                 curr.listFiles().orEmpty().forEach { child ->
                     if (child.isDirectory) {
                         if (depth < 2 && !child.name.startsWith(".")) queue.addLast(child to depth + 1)
-                    } else if (!child.name.startsWith(".") && child.length() > 0L && !collected.containsKey(child.absolutePath)) {
+                    } else if (!child.name.startsWith(".") && !collected.containsKey(child.absolutePath) &&
+                        (!videosOnly || inferCategory(child.name) == FileCategory.VIDEOS) && child.length() > 0L) {
                         val item = fileToItem(child, StorageVolumeKind.INTERNAL, bookmarks, colorTags)
                         if (item.category != FileCategory.ALL && predicate(item)) {
                             collected[child.absolutePath] = item
@@ -1439,7 +1455,7 @@ class RealFileRepository(
             for (srcPath in sourcePaths) {
                 if (srcPath.startsWith("content://")) {
                     if (move) continue
-                    val uri = Uri.parse(srcPath)
+                    val uri = srcPath.toUri()
                     val displayName = com.expressive.files.domain.fileops.AtomicFileOperations.sanitizeExternalFileName(
                         resolveContentDisplayName(uri),
                         fallback = "file_${System.currentTimeMillis()}"
@@ -1507,32 +1523,52 @@ class RealFileRepository(
     }
 
     // Managed Recycle Bin
-    suspend fun moveToTrash(paths: List<String>): Result<Int> = withContext(Dispatchers.IO) {
+    suspend fun moveToTrash(
+        paths: List<String>,
+        filesOnly: Boolean = false,
+        onProgress: (Int, Int) -> Unit = { _, _ -> }
+    ): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
             var count = 0
+            var processed = 0
+            val bin = trashDir
             val scanPaths = mutableListOf<String>()
             try {
-                for (path in paths) {
-                    val src = File(path)
-                    if (!src.exists()) continue
-                    collectMediaScanPaths(src, scanPaths)
-                    val size = directorySize(src)
+                for (batch in paths.chunked(32)) {
                     trashMutex.withLock {
-                        val dest = uniqueChild(trashDir, src.name)
-                        val metadata = TrashMetadata(dest.absolutePath, path, src.name, System.currentTimeMillis(), size)
-                        var moved = false
+                        val changes = mutableMapOf<String, TrashMetadata>()
                         try {
-                            moved = AtomicFileOperations.atomicMove(src, dest)
-                            if (moved) count++
-                        } catch (_: IOException) {
-                            // Continue with the remaining items. Partial directory moves still need metadata.
+                            for (path in batch) {
+                                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                                val src = File(path)
+                                processed++
+                                if (if (filesOnly) !src.isFile else !src.exists()) continue
+                                val size = if (filesOnly) src.length() else directorySize(src)
+                                if (!filesOnly) collectMediaScanPaths(src, scanPaths)
+                                val dest = uniqueChild(bin, src.name)
+                                var moved = false
+                                try {
+                                    moved = AtomicFileOperations.atomicMove(src, dest)
+                                    if (moved) {
+                                        count++
+                                        if (filesOnly) scanPaths += path
+                                    }
+                                } catch (_: IOException) {
+                                    // Preserve partial directory moves and continue with the remaining files.
+                                } finally {
+                                    if (moved || dest.exists()) changes[dest.absolutePath] =
+                                        TrashMetadata(dest.absolutePath, path, src.name, System.currentTimeMillis(), size)
+                                }
+                                onProgress(processed, count)
+                            }
                         } finally {
-                            if (moved || dest.exists()) dataStore.updateTrashMetadata(dest.absolutePath, metadata)
+                            // Flush completed moves even when the coroutine was cancelled.
+                            dataStore.updateTrashBatch(changes)
                         }
                     }
                 }
             } finally {
-                if (scanPaths.isNotEmpty()) scanMedia(scanPaths)
+                scanPaths.chunked(500).forEach { scanMedia(it) }
             }
             count
         }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }

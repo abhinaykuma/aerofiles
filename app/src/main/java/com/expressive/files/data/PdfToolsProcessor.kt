@@ -1,5 +1,9 @@
 package com.expressive.files.data
 
+import androidx.core.graphics.createBitmap
+import androidx.core.graphics.toColorInt
+import androidx.core.graphics.withTranslation
+import androidx.core.net.toUri
 import android.app.Activity
 import android.content.Context
 import android.graphics.Bitmap
@@ -7,7 +11,6 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.pdf.PdfDocument
 import android.graphics.pdf.PdfRenderer
-import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Bundle
 import android.os.CancellationSignal
@@ -155,7 +158,7 @@ object PdfToolsProcessor {
                 AtomicFileOperations.atomicWrite(outFile) { out -> pdfDoc.save(out) }
             }
 
-            MediaScannerConnection.scanFile(context, arrayOf(outFile.absolutePath), null, null)
+            ToolOutputs.record(context, outFile)
             outFile
         }
     }
@@ -187,7 +190,7 @@ object PdfToolsProcessor {
                 renderHtmlFallbackToPdf(html = htmlContent, outFile = outFile)
             }
 
-            MediaScannerConnection.scanFile(context, arrayOf(outFile.absolutePath), null, null)
+            ToolOutputs.record(context, outFile)
             outFile
         }
     }
@@ -287,12 +290,7 @@ object PdfToolsProcessor {
             }
 
             if (createdFiles.isNotEmpty()) {
-                MediaScannerConnection.scanFile(
-                    context,
-                    createdFiles.map { it.absolutePath }.toTypedArray(),
-                    null,
-                    null
-                )
+                ToolOutputs.record(context, *createdFiles.toTypedArray())
             }
             createdFiles.toList()
         }
@@ -343,7 +341,7 @@ object PdfToolsProcessor {
                     throw IllegalStateException(PASSWORD_PROTECTED_MSG)
                 }
 
-                MediaScannerConnection.scanFile(context, arrayOf(outFile.absolutePath), null, null)
+                ToolOutputs.record(context, outFile)
                 outFile
             } finally {
                 resolvedSources.forEach { if (it.isTemp) it.file.delete() }
@@ -612,13 +610,12 @@ object PdfToolsProcessor {
                     try {
                         val canvas = pdfPage.canvas
                         canvas.drawColor(Color.WHITE)
-                        canvas.save()
-                        canvas.translate(marginPt, marginPt)
-                        canvas.scale(scale, scale)
-                        canvas.translate(0f, -sliceTop.toFloat())
-                        canvas.clipRect(0, sliceTop, renderWidthPx, sliceBottom)
-                        activeWebView.draw(canvas)
-                        canvas.restore()
+                        canvas.withTranslation(marginPt, marginPt) {
+                            canvas.scale(scale, scale)
+                            canvas.translate(0f, -sliceTop.toFloat())
+                            canvas.clipRect(0, sliceTop, renderWidthPx, sliceBottom)
+                            activeWebView.draw(canvas)
+                        }
                     } finally {
                         pdfDoc.finishPage(pdfPage)
                     }
@@ -654,7 +651,7 @@ object PdfToolsProcessor {
     private fun hasNonWhiteContent(webView: WebView, widthPx: Int, heightPx: Int): Boolean {
         val probeW = (widthPx / 4).coerceAtLeast(64)
         val probeH = (heightPx / 4).coerceAtLeast(64)
-        val bmp = Bitmap.createBitmap(probeW, probeH, Bitmap.Config.ARGB_8888)
+        val bmp = createBitmap(probeW, probeH, Bitmap.Config.ARGB_8888)
         return try {
             val c = Canvas(bmp)
             c.drawColor(Color.WHITE)
@@ -681,7 +678,7 @@ object PdfToolsProcessor {
         val margin = 40f
         val contentWidth = (pageWidth - margin * 2).toInt()
         val paint = TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#1D222B")
+            color = "#1D222B".toColorInt()
             textSize = 11.5f
         }
 
@@ -712,11 +709,10 @@ object PdfToolsProcessor {
                         endLine++
                     }
                     val sliceHeight = (layout.getLineBottom(endLine - 1) - startTop).toFloat()
-                    canvas.save()
-                    canvas.translate(margin, margin - startTop)
-                    canvas.clipRect(0f, startTop.toFloat(), contentWidth.toFloat(), startTop + sliceHeight)
-                    layout.draw(canvas)
-                    canvas.restore()
+                    canvas.withTranslation(margin, margin - startTop) {
+                        canvas.clipRect(0f, startTop.toFloat(), contentWidth.toFloat(), startTop + sliceHeight)
+                        layout.draw(canvas)
+                    }
                     doc.finishPage(page)
                     lineIdx = endLine
                 }
@@ -774,7 +770,7 @@ object PdfToolsProcessor {
             return ResolvedDocSource(f, f.name, f.extension.lowercase(), false)
         }
 
-        val uri = Uri.parse(sourceUriOrPath)
+        val uri = sourceUriOrPath.toUri()
         val uriFilePath = uri.path
         if (uri.scheme == "file" && !uriFilePath.isNullOrBlank()) {
             val f = File(uriFilePath)
@@ -898,7 +894,7 @@ object PdfToolsProcessor {
     }
 
     private fun aeroFilesDir(context: Context): File =
-        ImageProcessor.resolveWritablePublicOrAppDir(context, Environment.DIRECTORY_DOCUMENTS, "AeroFiles")
+        ToolOutputs.directory(context)
 
     private fun sanitizeBaseName(raw: String, fallback: String): String {
         val stripped = raw.trim().replace(Regex("\\.pdf$", RegexOption.IGNORE_CASE), "")

@@ -1,5 +1,10 @@
 package com.expressive.files.data
 
+import androidx.core.graphics.createBitmap
+import androidx.core.graphics.scale
+import androidx.core.graphics.toColorInt
+import androidx.core.graphics.withClip
+import androidx.core.graphics.withTranslation
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -9,7 +14,6 @@ import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
 import android.graphics.pdf.PdfRenderer
-import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Environment
 import android.os.ParcelFileDescriptor
@@ -196,7 +200,7 @@ object DocsProcessor {
                     DocFormat.PPTX -> writePptx(sections, outFile)
                     DocFormat.XLSX -> writeXlsx(sections, outFile)
                 }
-                MediaScannerConnection.scanFile(context, arrayOf(outFile.absolutePath), null, null)
+                ToolOutputs.record(context, outFile)
                 DocProcessResult(
                     outputFile = outFile,
                     originalBytes = origBytes,
@@ -238,7 +242,7 @@ object DocsProcessor {
                     "pptx", "xlsx" -> compressOoxmlZipToTarget(context, srcFile, outFile, targetBytes)
                 }
 
-                MediaScannerConnection.scanFile(context, arrayOf(outFile.absolutePath), null, null)
+                ToolOutputs.record(context, outFile)
                 DocProcessResult(
                     outputFile = outFile,
                     originalBytes = origBytes,
@@ -283,7 +287,7 @@ object DocsProcessor {
                     pdf.protect(policy)
                     AtomicFileOperations.atomicWrite(outFile) { out -> pdf.save(out) }
                 }
-                MediaScannerConnection.scanFile(context, arrayOf(outFile.absolutePath), null, null)
+                ToolOutputs.record(context, outFile)
                 DocProcessResult(
                     outputFile = outFile,
                     originalBytes = origBytes,
@@ -326,7 +330,7 @@ object DocsProcessor {
                     pdf.isAllSecurityToBeRemoved = true
                     AtomicFileOperations.atomicWrite(outFile) { out -> pdf.save(out) }
                 }
-                MediaScannerConnection.scanFile(context, arrayOf(outFile.absolutePath), null, null)
+                ToolOutputs.record(context, outFile)
                 DocProcessResult(
                     outputFile = outFile,
                     originalBytes = origBytes,
@@ -354,7 +358,7 @@ object DocsProcessor {
             val stamp = System.currentTimeMillis()
             val outPdf = createOutputDocFile(context, "Scan_OCR_${stamp % 100000}", "pdf")
             val outDir = outPdf.parentFile
-                ?: ImageProcessor.resolveWritablePublicOrAppDir(context, Environment.DIRECTORY_DOCUMENTS, "AeroFiles")
+                ?: ToolOutputs.directory(context)
 
             val recognizer = runCatching { DocumentScanPlatform.createOcrRecognizer() }.getOrNull()
             val ocrTextBuilder = StringBuilder()
@@ -423,7 +427,7 @@ object DocsProcessor {
                                     renderer.openPage(i).use { p ->
                                         val targetW = (p.width * 2).coerceIn(1, 1800)
                                         val targetH = (p.height * 2).coerceIn(1, 2400)
-                                        val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+                                        val bmp = createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
                                         try {
                                             bmp.eraseColor(Color.WHITE)
                                             p.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
@@ -449,11 +453,11 @@ object DocsProcessor {
 
             val fullText = ocrTextBuilder.toString().trim()
             if (fullText.isNotEmpty()) {
-                val txtOut = File(outDir, "${outPdf.nameWithoutExtension}.txt")
+                val txtOut = AtomicFileOperations.uniqueChild(outDir, "${outPdf.nameWithoutExtension}.txt")
                 AtomicFileOperations.atomicWriteBytes(txtOut, fullText.toByteArray(Charsets.UTF_8))
-                MediaScannerConnection.scanFile(context, arrayOf(outPdf.absolutePath, txtOut.absolutePath), null, null)
+                ToolOutputs.record(context, outPdf, txtOut)
             } else {
-                MediaScannerConnection.scanFile(context, arrayOf(outPdf.absolutePath), null, null)
+                ToolOutputs.record(context, outPdf)
             }
 
             outPdf to fullText
@@ -518,7 +522,7 @@ object DocsProcessor {
                                         val ptH = page.height.toFloat().coerceAtLeast(72f)
                                         val w = (ptW * scale).toInt().coerceIn(220, 1400)
                                         val h = (ptH * scale).toInt().coerceIn(280, 1900)
-                                        val rawBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                                        val rawBmp = createBitmap(w, h, Bitmap.Config.ARGB_8888)
                                         val jpegBytes = try {
                                             rawBmp.eraseColor(Color.WHITE)
                                             page.render(rawBmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
@@ -651,7 +655,7 @@ object DocsProcessor {
             val targetW = (bmp.width * scale).toInt().coerceAtLeast(48)
             val targetH = (bmp.height * scale).toInt().coerceAtLeast(48)
             if (targetW < bmp.width || targetH < bmp.height) {
-                val scaled = Bitmap.createScaledBitmap(bmp, targetW, targetH, true)
+                val scaled = bmp.scale(targetW, targetH, true)
                 if (scaled !== bmp) bmp.recycle()
                 working = scaled
             }
@@ -1142,38 +1146,38 @@ object DocsProcessor {
 
     private fun writePdf(sections: List<DocSection>, outFile: File) {
         val headingPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#182032")
+            color = "#182032".toColorInt()
             textSize = 15f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
         val bodyPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#242936")
+            color = "#242936".toColorInt()
             textSize = 11f
         }
         val tableHeaderPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#132033")
+            color = "#132033".toColorInt()
             textSize = 9.5f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
         val tableCellPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#1F2937")
+            color = "#1F2937".toColorInt()
             textSize = 9f
         }
         val headerBgPaint = Paint().apply {
-            color = Color.parseColor("#E8EEF8")
+            color = "#E8EEF8".toColorInt()
             style = Paint.Style.FILL
         }
         val zebraBgPaint = Paint().apply {
-            color = Color.parseColor("#F8FAFC")
+            color = "#F8FAFC".toColorInt()
             style = Paint.Style.FILL
         }
         val borderPaint = Paint().apply {
-            color = Color.parseColor("#CBD5E1")
+            color = "#CBD5E1".toColorInt()
             style = Paint.Style.STROKE
             strokeWidth = 0.7f
         }
         val accentRulePaint = Paint().apply {
-            color = Color.parseColor("#3B82F6")
+            color = "#3B82F6".toColorInt()
             style = Paint.Style.FILL
         }
 
@@ -1253,11 +1257,10 @@ object DocsProcessor {
                         endLine++
                     }
                     val sliceHeight = (layout.getLineBottom(endLine - 1) - startTop).toFloat()
-                    canvas.save()
-                    canvas.translate(margin, y - startTop)
-                    canvas.clipRect(0f, startTop.toFloat(), contentWidth.toFloat(), startTop + sliceHeight)
-                    layout.draw(canvas)
-                    canvas.restore()
+                    canvas.withTranslation(margin, y - startTop) {
+                        canvas.clipRect(0f, startTop.toFloat(), contentWidth.toFloat(), startTop + sliceHeight)
+                        layout.draw(canvas)
+                    }
 
                     y += sliceHeight
                     lineIdx = endLine
@@ -1323,11 +1326,10 @@ object DocsProcessor {
                         canvas.drawRect(cx, y, cx + cw, y + rowHeight, borderPaint)
 
                         val layout = rowLayouts[localIdx]
-                        canvas.save()
-                        canvas.clipRect(cx + 1f, y + 1f, cx + cw - 1f, y + rowHeight - 1f)
-                        canvas.translate(cx + padX, y + padY)
-                        layout.draw(canvas)
-                        canvas.restore()
+                        canvas.withClip(cx + 1f, y + 1f, cx + cw - 1f, y + rowHeight - 1f) {
+                            canvas.translate(cx + padX, y + padY)
+                            layout.draw(canvas)
+                        }
                         cx += cw
                     }
                     y += rowHeight
@@ -1653,7 +1655,7 @@ object DocsProcessor {
         PdfToolsProcessor.resolveUriToReadableFile(context, sourceUriOrPath, "aerodocs_")
 
     private fun createOutputDocFile(context: Context, base: String, ext: String): File {
-        val outDir = ImageProcessor.resolveWritablePublicOrAppDir(context, Environment.DIRECTORY_DOCUMENTS, "AeroFiles")
+        val outDir = ToolOutputs.directory(context)
         var candidate = File(outDir, "$base.$ext")
         var idx = 1
         while (candidate.exists()) {

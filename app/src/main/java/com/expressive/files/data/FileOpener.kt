@@ -1,5 +1,6 @@
 package com.expressive.files.data
 
+import androidx.core.net.toUri
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
@@ -163,7 +164,7 @@ object FileOpener {
                 )
             }.getOrNull()
         }
-        return file.contentUri?.let { Uri.parse(it) }
+        return file.contentUri?.let { it.toUri() }
     }
 
     fun openExternally(context: Context, file: FileItem): Result<Unit> {

@@ -34,6 +34,7 @@ class PreferencesDataStore(private val context: Context) {
         val NAV_BAR_FLOATING = booleanPreferencesKey("nav_bar_floating")
         val SHOW_NAV_LABELS = booleanPreferencesKey("show_nav_bar_labels")
         val UI_DENSITY = stringPreferencesKey("ui_density")
+        val START_IN_FILES = booleanPreferencesKey("start_in_files")
         val MOTION_FEEL = stringPreferencesKey("motion_feel")
         val GRID_COLUMNS = intPreferencesKey("grid_columns")
         val SHOW_FILE_EXTENSIONS = booleanPreferencesKey("show_file_extensions")
@@ -78,6 +79,7 @@ class PreferencesDataStore(private val context: Context) {
             navBarFloating = prefs[Keys.NAV_BAR_FLOATING] ?: true,
             showNavBarLabels = prefs[Keys.SHOW_NAV_LABELS] ?: true,
             uiDensity = density,
+            startInFiles = prefs[Keys.START_IN_FILES] ?: false,
             motionFeel = motion,
             gridColumns = (prefs[Keys.GRID_COLUMNS] ?: 2).coerceIn(2, 4),
             showFileExtensions = prefs[Keys.SHOW_FILE_EXTENSIONS] ?: true,
@@ -290,6 +292,10 @@ class PreferencesDataStore(private val context: Context) {
         context.aeroDataStore.edit { it[Keys.UI_DENSITY] = density.name }
     }
 
+    suspend fun setStartInFiles(enabled: Boolean) {
+        context.aeroDataStore.edit { it[Keys.START_IN_FILES] = enabled }
+    }
+
     suspend fun setMotionFeel(feel: MotionFeel) {
         context.aeroDataStore.edit { it[Keys.MOTION_FEEL] = feel.name }
     }
@@ -368,13 +374,19 @@ class PreferencesDataStore(private val context: Context) {
         return runCatching { json.decodeFromString<Map<String, TrashMetadata>>(raw) }.getOrDefault(emptyMap())
     }
 
-    suspend fun updateTrashMetadata(path: String, entry: TrashMetadata? = null) {
+    suspend fun updateTrashMetadata(path: String, entry: TrashMetadata? = null) =
+        updateTrashBatch(mapOf(path to entry))
+
+    suspend fun updateTrashBatch(changes: Map<String, TrashMetadata?>) {
+        if (changes.isEmpty()) return
         kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
             context.aeroDataStore.edit { prefs ->
                 val map = prefs[Keys.TRASH_META]?.let {
                     json.decodeFromString<Map<String, TrashMetadata>>(it)
                 }.orEmpty().toMutableMap()
-                if (entry == null) map.remove(path) else map[path] = entry
+                changes.forEach { (path, entry) ->
+                    if (entry == null) map.remove(path) else map[path] = entry
+                }
                 prefs[Keys.TRASH_META] = json.encodeToString(map)
             }
         }

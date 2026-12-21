@@ -21,7 +21,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Article
 import androidx.compose.material.icons.automirrored.rounded.CallMerge
 import androidx.compose.material.icons.automirrored.rounded.CallSplit
-import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Compress
@@ -29,7 +28,6 @@ import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.Image
-import androidx.compose.material.icons.rounded.LocalCafe
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.PhotoSizeSelectLarge
@@ -50,7 +48,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -98,18 +95,19 @@ enum class DocsToolEntry(
  * - Convert from PDF (PDF -> Word, Excel, PPT)
  * - Security & organize (Lock, Unlock, Edit, Split, Merge, Print PDF)
  * - Image Edit Studio (Target KB Compressor, Pixel Compressor, Dimension Resizer)
- * - Privacy Policy & Support Footer (On-Device Privacy Policy + Buy Me a Coffee + Signature)
+ * - Privacy Policy & Support Footer (Privacy Policy + Support AeroFiles + Signature)
  */
 @Composable
 fun ToolsScreen(
+    volumes: List<com.expressive.files.data.StorageVolumeInfo>,
     onLaunchDocumentScanner: () -> Unit,
     onOpenImageTool: (ImageEditMode) -> Unit,
     onOpenDocsTool: (DocsToolEntry) -> Unit,
     onOpenPrivacyPolicy: () -> Unit,
+    onOpenSupport: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val corner = LocalExpressiveCornerRadius.current
-    val uriHandler = LocalUriHandler.current
     val scrollController = rememberReactiveScrollController()
 
     LazyColumn(
@@ -144,6 +142,8 @@ fun ToolsScreen(
         }
 
         // Category 1: PDF & Docs Studio (3 categorized 3-column grids)
+        item(key = "tool_folder") { ToolFolderRow(volumes) }
+
         DocsToolCategory.entries.forEach { category ->
             val entries = DocsToolEntry.entries.filter { it.category == category }
             item(key = "cat_${category.name}", contentType = "cat_header") {
@@ -241,9 +241,9 @@ fun ToolsScreen(
                     }
                     Spacer(modifier = Modifier.width(14.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Privacy Policy • 100% On-Device", style = MaterialTheme.typography.titleSmall)
+                        Text("Privacy Policy", style = MaterialTheme.typography.titleSmall)
                         Text(
-                            text = "Your entire files, indexing, and vault data remain strictly on your device. Tap to read our Privacy Policy.",
+                            text = "How AeroFiles handles local storage, permissions and network transfers.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -261,53 +261,7 @@ fun ToolsScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(20.dp))
-                        .bouncyClick(pressedScale = 0.96f) {
-                            runCatching {
-                                uriHandler.openUri("https://buymeacoffee.com/abhinaykumh")
-                            }
-                        }
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(42.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(MaterialTheme.colorScheme.tertiaryContainer),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.LocalCafe,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onTertiaryContainer
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(14.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(text = "Buy Me a Coffee", style = MaterialTheme.typography.titleSmall)
-                            Text(
-                                text = "Support AeroFiles development",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                            contentDescription = "Open link",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
+                SupportEntry(onOpenSupport)
 
                 Text(
                     text = "Made with time by Abhinay",

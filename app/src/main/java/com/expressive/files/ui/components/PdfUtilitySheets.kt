@@ -686,8 +686,8 @@ fun SplitPdfSheetContent(
 
                     SplitModeOption.ALL_SINGLE -> {
                         Text(
-                            text = pageCount?.let { "Creates $it single-page PDFs inside Documents/AeroFiles/$outputDirName." }
-                                ?: "Creates one single-page PDF per page inside Documents/AeroFiles.",
+                            text = pageCount?.let { "Creates $it single-page PDFs inside the selected output folder/$outputDirName." }
+                                ?: "Creates one single-page PDF per page inside the selected output folder.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -697,7 +697,7 @@ fun SplitPdfSheetContent(
                 OutlinedTextField(
                     value = outputDirName,
                     onValueChange = { outputDirName = it },
-                    label = { Text("Output folder inside Documents/AeroFiles") },
+                    label = { Text("Output folder inside the selected output folder") },
                     singleLine = true,
                     enabled = !isProcessing,
                     shape = RoundedCornerShape(16.dp),
@@ -1186,7 +1186,7 @@ private fun SinglePdfResultCard(
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Rounded.CheckCircle, contentDescription = null)
-                Text("Saved to Documents/AeroFiles", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                Text("Saved to ${file.parent}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
             }
             Text(
                 text = "${file.name}\n$subtitle",
@@ -1230,7 +1230,7 @@ private fun MultiPdfResultCard(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Rounded.CheckCircle, contentDescription = null)
                 Text(
-                    text = "Saved ${files.size} PDFs in Documents/AeroFiles/$folderLabel",
+                    text = "Saved ${files.size} PDFs in ${files.firstOrNull()?.parent ?: folderLabel}",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold
                 )

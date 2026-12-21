@@ -1,5 +1,7 @@
 package com.expressive.files.ui.components
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -85,10 +87,12 @@ fun FileActionSheets(
     recentImages: List<FileItem>,
     wifiServerRunning: Boolean,
     wifiServerUrl: String,
+    wifiServerError: String?,
     updateState: AppUpdateUiState,
     vaultSettings: VaultSecuritySettings,
     onDismiss: () -> Unit,
     onRequestAllFilesAccess: () -> Unit,
+    onRequestMediaAccess: () -> Unit,
     onSelectSortOrder: (SortOrder) -> Unit,
     onCreateFolder: (String) -> Unit,
     onRenameFile: (String, String) -> Unit,
@@ -156,6 +160,7 @@ fun FileActionSheets(
         ) {
             when (activeSheet) {
                 is ActiveSheet.PermissionOnboarding -> PermissionSheetContent(
+                    onMedia = { onDismiss(); onRequestMediaAccess() },
                     onGrant = {
                         onDismiss()
                         onRequestAllFilesAccess()
@@ -243,6 +248,7 @@ fun FileActionSheets(
                 is ActiveSheet.WifiTransfer -> WifiTransferSheetContent(
                     running = wifiServerRunning,
                     url = wifiServerUrl,
+                    error = wifiServerError,
                     onToggle = onToggleWifiServer
                 )
 
@@ -359,8 +365,9 @@ fun FileActionSheets(
 }
 
 @Composable
-private fun PermissionSheetContent(onGrant: () -> Unit, onDismiss: () -> Unit) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+private fun PermissionSheetContent(onGrant: () -> Unit, onMedia: () -> Unit, onDismiss: () -> Unit) {
+    val modern = android.os.Build.VERSION.SDK_INT >= 30
+    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
         Box(
             modifier = Modifier
                 .size(58.dp)
@@ -371,15 +378,26 @@ private fun PermissionSheetContent(onGrant: () -> Unit, onDismiss: () -> Unit) {
             Icon(Icons.Rounded.FolderOpen, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
         }
         Spacer(modifier = Modifier.height(14.dp))
-        Text("Enable All Files Access", style = MaterialTheme.typography.titleLarge)
+        Text("Choose your access", style = MaterialTheme.typography.titleLarge)
         Spacer(modifier = Modifier.height(8.dp))
         Text(
-            text = "Required on Android 11+ to browse directories, search inside PDFs, run automation rules, and manage documents/archives.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            if (modern) "All files access lets AeroFiles read, change and delete files across shared storage, including Downloads and messaging folders. Enable it for folder management, search, cleanup and file transfers."
+            else "Storage access lets AeroFiles read, move and delete shared files, including documents, downloads and messaging folders.",
+            style = MaterialTheme.typography.bodyMedium
         )
-        Spacer(modifier = Modifier.height(18.dp))
-        BouncyButton(onClick = onGrant, leadingIcon = Icons.Rounded.FolderOpen, text = "Open Storage Settings", modifier = Modifier.fillMaxWidth())
+        Spacer(modifier = Modifier.height(10.dp))
+        Text("Installed apps", style = MaterialTheme.typography.titleSmall)
+        Text("APK Inspector can list installed apps to show versions and export APKs. This list stays on your device. Android handles app visibility separately, without a permission prompt.",
+            style = MaterialTheme.typography.bodyMedium)
+        Spacer(modifier = Modifier.height(14.dp))
+        BouncyButton(onClick = onGrant, leadingIcon = Icons.Rounded.FolderOpen,
+            text = if (modern) "Open storage settings" else "Allow storage access", modifier = Modifier.fillMaxWidth())
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Text("For media browsing only, choose photos, videos or music instead. Notifications show transfer progress and can be declined.",
+                style = MaterialTheme.typography.bodyMedium)
+            BouncyButton(onClick = onMedia, text = "Choose media access", modifier = Modifier.fillMaxWidth())
+        }
         Spacer(modifier = Modifier.height(8.dp))
         BouncyButton(
             onClick = onDismiss,

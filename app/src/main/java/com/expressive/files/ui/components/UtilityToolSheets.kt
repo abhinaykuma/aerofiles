@@ -1,5 +1,13 @@
 package com.expressive.files.ui.components
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
+import com.expressive.files.NetworkPermissionGate
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -72,6 +80,7 @@ internal fun ImageToolsSheetContent(
     onDone: (String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    val context = androidx.compose.ui.platform.LocalContext.current
     val first = files.firstOrNull() ?: return
     var selectedFormat by remember { mutableStateOf(ImageOutputFormat.WEBP) }
     var maxDimension by remember { mutableIntStateOf(1600) }
@@ -87,7 +96,7 @@ internal fun ImageToolsSheetContent(
                 scope.launch {
                     var ok = 0
                     files.forEach { f ->
-                        if (ImageProcessor.stripExifMetadata(f.path).isSuccess) ok++
+                        if (ImageProcessor.stripExifMetadata(context, f.path).isSuccess) ok++
                     }
                     onDone("Stripped EXIF/GPS metadata from $ok image(s)")
                 }
@@ -137,7 +146,7 @@ internal fun ImageToolsSheetContent(
         BouncyButton(
             onClick = {
                 scope.launch {
-                    ImageProcessor.processAndSave(first.path, maxDimension, squareCrop, selectedFormat, watermark)
+                    ImageProcessor.processAndSave(context, first.path, maxDimension, squareCrop, selectedFormat, watermark)
                         .onSuccess { out -> onDone("Saved ${out.name}") }
                         .onFailure { err -> onDone("Image failed: ${err.message}") }
                 }
@@ -158,8 +167,9 @@ internal fun ImageToolsSheetContent(
             BouncyButton(
                 onClick = {
                     scope.launch {
-                        ImageProcessor.batchPatternRename(files.map { it.path }, batchPrefix)
+                        ImageProcessor.batchPatternRename(context, files.map { it.path }, batchPrefix)
                             .onSuccess { n -> onDone("Renamed $n files as ${batchPrefix}_1…") }
+                            .onFailure { onDone(it.message ?: "Rename failed") }
                     }
                 },
                 text = "Batch Rename ${files.size} Files",
@@ -333,6 +343,36 @@ internal fun ApkInspectorSheetContent(
 }
 
 @Composable
+private fun networkAction(): (() -> Unit) -> Unit {
+    val context = LocalContext.current
+    val gate = remember { NetworkPermissionGate() }
+    var denied by remember { mutableStateOf(false) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        denied = !granted
+        gate.finish(granted)
+    }
+    if (denied) {
+        Text("Allow nearby devices to connect over your local network, then try again.",
+            color = MaterialTheme.colorScheme.error)
+        androidx.compose.material3.TextButton(onClick = {
+            context.startActivity(android.content.Intent(
+                android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                "package:${context.packageName}".toUri()
+            ))
+        }) { Text("Open app permissions") }
+    }
+    return { action ->
+        denied = false
+        val granted = Build.VERSION.SDK_INT < 37 || ContextCompat.checkSelfPermission(
+            context, Manifest.permission.ACCESS_LOCAL_NETWORK
+        ) == PackageManager.PERMISSION_GRANTED
+        if (gate.request(Build.VERSION.SDK_INT, granted, action) && Build.VERSION.SDK_INT >= 37) {
+            launcher.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
+        }
+    }
+}
+
+@Composable
 internal fun NetworkBrowserSheetContent(onDownloaded: (String) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -357,6 +397,7 @@ internal fun NetworkBrowserSheetContent(onDownloaded: (String) -> Unit) {
     val active = activeConfig
     Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("SMB / FTP / WebDAV Clients", style = MaterialTheme.typography.titleLarge)
+        val withNetwork = networkAction()
         if (isLoading) {
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth().clip(CircleShape))
         }
@@ -367,18 +408,20 @@ internal fun NetworkBrowserSheetContent(onDownloaded: (String) -> Unit) {
                         BouncyFilterChip(
                             selected = false,
                             onClick = {
-                                activeConfig = cfg
-                                currentSubPath = ""
-                                statusMsg = null
-                                scope.launch {
-                                    isLoading = true
-                                    try {
-                                        val pwd = withContext(Dispatchers.IO) { repo.getPassword(cfg.id) }
-                                        repo.listRemoteDirectory(cfg, pwd, "")
-                                            .onSuccess { remoteEntries = it; statusMsg = null }
-                                            .onFailure { statusMsg = "Connect failed: ${it.message}" }
-                                    } finally {
-                                        isLoading = false
+                                withNetwork {
+                                    activeConfig = cfg
+                                    currentSubPath = ""
+                                    statusMsg = null
+                                    scope.launch {
+                                        isLoading = true
+                                        try {
+                                            val pwd = withContext(Dispatchers.IO) { repo.getPassword(cfg.id) }
+                                            repo.listRemoteDirectory(cfg, pwd, "")
+                                                .onSuccess { remoteEntries = it; statusMsg = null }
+                                                .onFailure { statusMsg = "Connect failed: ${it.message}" }
+                                        } finally {
+                                            isLoading = false
+                                        }
                                     }
                                 }
                             },
@@ -404,6 +447,10 @@ internal fun NetworkBrowserSheetContent(onDownloaded: (String) -> Unit) {
                     )
                 }
             }
+            if (protocol == NetworkProtocol.FTP) {
+                Text("FTP sends passwords and files without encryption. Use only on a trusted network.",
+                    style = MaterialTheme.typography.bodySmall)
+            }
             OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Display name") }, singleLine = true, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth())
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(value = host, onValueChange = { host = it }, label = { Text("Host / IP") }, singleLine = true, shape = RoundedCornerShape(16.dp), modifier = Modifier.weight(2f))
@@ -416,36 +463,38 @@ internal fun NetworkBrowserSheetContent(onDownloaded: (String) -> Unit) {
             }
             BouncyButton(
                 onClick = {
-                    val cfg = NetworkConnectionConfig(
-                        id = UUID.randomUUID().toString().take(8),
-                        name = name.ifBlank { host },
-                        protocol = protocol.name,
-                        host = host.trim(),
-                        port = portText.toIntOrNull() ?: 445,
-                        shareOrBasePath = sharePath.trim(),
-                        username = username.trim()
-                    )
-                    activeConfig = cfg
-                    currentSubPath = ""
-                    statusMsg = null
-                    scope.launch {
-                        isLoading = true
-                        try {
-                            val updatedSaved = withContext(Dispatchers.IO) {
-                                repo.saveConnection(cfg, password)
-                                repo.loadSavedConnections()
+                    withNetwork {
+                        val cfg = NetworkConnectionConfig(
+                            id = UUID.randomUUID().toString().take(8),
+                            name = name.ifBlank { host },
+                            protocol = protocol.name,
+                            host = host.trim(),
+                            port = portText.toIntOrNull() ?: 445,
+                            shareOrBasePath = sharePath.trim(),
+                            username = username.trim()
+                        )
+                        activeConfig = cfg
+                        currentSubPath = ""
+                        statusMsg = null
+                        scope.launch {
+                            isLoading = true
+                            try {
+                                val updatedSaved = withContext(Dispatchers.IO) {
+                                    repo.saveConnection(cfg, password)
+                                    repo.loadSavedConnections()
+                                }
+                                saved = updatedSaved
+                                repo.listRemoteDirectory(cfg, password, "")
+                                    .onSuccess { remoteEntries = it; statusMsg = null }
+                                    .onFailure { statusMsg = "Connection error: ${it.message}" }
+                            } finally {
+                                isLoading = false
                             }
-                            saved = updatedSaved
-                            repo.listRemoteDirectory(cfg, password, "")
-                                .onSuccess { remoteEntries = it; statusMsg = null }
-                                .onFailure { statusMsg = "Connection error: ${it.message}" }
-                        } finally {
-                            isLoading = false
                         }
                     }
                 },
                 leadingIcon = Icons.Rounded.Lan,
-                text = "Save & Connect (Encrypted)",
+                text = "Save & Connect",
                 modifier = Modifier.fillMaxWidth()
             )
             statusMsg?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
@@ -529,10 +578,11 @@ internal fun NetworkBrowserSheetContent(onDownloaded: (String) -> Unit) {
 }
 
 @Composable
-internal fun WifiTransferSheetContent(running: Boolean, url: String, onToggle: (String?) -> Unit) {
-    var protect by remember { mutableStateOf(false) }
+internal fun WifiTransferSheetContent(running: Boolean, url: String, error: String?, onToggle: (String?) -> Unit) {
+    var protect by remember { mutableStateOf(true) }
+    var acknowledged by remember(running) { mutableStateOf(false) }
     var password by remember { mutableStateOf("") }
-    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
         Box(
             modifier = Modifier.size(58.dp).clip(CircleShape).background(if (running) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh),
             contentAlignment = Alignment.Center
@@ -543,26 +593,46 @@ internal fun WifiTransferSheetContent(running: Boolean, url: String, onToggle: (
         Text("Manage on PC (Wi-Fi Web Server)", style = MaterialTheme.typography.titleLarge)
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-            text = if (running) "Open this address in any PC browser on the same Wi-Fi:\n$url" else "Host a local NanoHTTPD web server to upload, download, and browse phone files from your PC.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            text = if (running) "On the same Wi-Fi, type the full address into your PC browser. Include http:// and the port number. If prompted, use the name aero."
+                else "Anyone who connects can browse, download and upload files in shared storage. HTTP sends files and passwords without encryption. Use a private Wi-Fi network and a temporary password.",
+            style = MaterialTheme.typography.bodyMedium
         )
+        if (running) {
+            androidx.compose.foundation.text.selection.SelectionContainer {
+                Text(url, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+            }
+            Text("If it fails, check for HTTPS-only mode, VPN or guest network isolation. Restart the server after switching networks.",
+                style = MaterialTheme.typography.bodySmall)
+        } else if (error != null) {
+            Text(error, color = MaterialTheme.colorScheme.error)
+        }
         Spacer(modifier = Modifier.height(16.dp))
         if (!running) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Require password", Modifier.weight(1f))
-                BouncySwitch(checked = protect, onCheckedChange = { protect = it })
+                BouncySwitch(checked = protect, onCheckedChange = { protect = it; acknowledged = false })
             }
             if (protect) OutlinedTextField(
                 value = password, onValueChange = { password = it }, singleLine = true,
                 label = { Text("Session password (username aero)") },
                 visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation()
             )
-            Text("Use trusted Wi-Fi only. HTTP sends files and credentials without encryption.")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(if (protect) "I trust this network" else "Allow anyone on this Wi-Fi to access files without a password", Modifier.weight(1f))
+                BouncySwitch(checked = acknowledged, onCheckedChange = { acknowledged = it })
+            }
         }
+        val withNetwork = networkAction()
         BouncyButton(
-            enabled = running || !protect || password.isNotBlank(),
-            onClick = { onToggle(password.takeIf { protect && !running }) },
+            enabled = running || (acknowledged && (!protect || password.isNotBlank())),
+            onClick = {
+                if (running) {
+                    onToggle(null)
+                    password = ""
+                } else {
+                    withNetwork { onToggle(password.takeIf { protect }) }
+                }
+            },
             leadingIcon = Icons.Rounded.Wifi,
             text = if (running) "Stop Server" else "Start Wi-Fi Transfer Server",
             containerColor = if (running) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.primary,

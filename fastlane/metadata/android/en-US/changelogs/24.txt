@@ -1,0 +1,5 @@
+- Browse two folders independently and copy or move files between panes.
+- Choose a tool output folder and find new files in Recents.
+- Resume videos where you left off and reuse cached thumbnails.
+- On Android 17, grant nearby device access when starting Wi-Fi transfer or connecting to a network share.
+- Updated storage cleaners, settings, animations and optional ways to support AeroFiles. All features remain free.

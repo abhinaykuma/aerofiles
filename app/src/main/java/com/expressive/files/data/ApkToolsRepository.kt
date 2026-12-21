@@ -1,12 +1,12 @@
 package com.expressive.files.data
 
+import androidx.core.net.toUri
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import androidx.core.content.FileProvider
@@ -69,16 +69,12 @@ class ApkToolsRepository(private val context: Context) {
 
     suspend fun exportApkToDownloads(app: InstalledAppInfo): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
-            val outDir = ImageProcessor.resolveWritablePublicOrAppDir(
-                context = context,
-                publicDirType = Environment.DIRECTORY_DOWNLOADS,
-                subDirName = "ExportedAPKs"
-            )
+            val outDir = ToolOutputs.directory(context)
             val safeName = "${app.appName.replace(Regex("[^a-zA-Z0-9._-]"), "_")}_v${app.versionName}.apk"
-            val dest = File(outDir, safeName)
+            val dest = AtomicFileOperations.uniqueChild(outDir, safeName.replace('/', '_'))
 
             if (app.apkPath.startsWith("content://")) {
-                val uri = Uri.parse(app.apkPath)
+                val uri = app.apkPath.toUri()
                 context.contentResolver.openInputStream(uri)?.use { input ->
                     AtomicFileOperations.atomicWrite(dest) { output ->
                         input.copyTo(output, bufferSize = 32 * 1024)
@@ -89,7 +85,7 @@ class ApkToolsRepository(private val context: Context) {
                 if (!src.exists() || !src.canRead()) throw IllegalStateException("Source APK inaccessible")
                 AtomicFileOperations.atomicCopy(src, dest)
             }
-            android.media.MediaScannerConnection.scanFile(context, arrayOf(dest.absolutePath), null, null)
+            ToolOutputs.record(context, dest)
             dest
         }
     }
@@ -102,7 +98,7 @@ class ApkToolsRepository(private val context: Context) {
                 } else {
                     apkFile.path.replaceFirst("content:/", "content://")
                 }
-                Uri.parse(normalized)
+                normalized.toUri()
             } else {
                 FileProvider.getUriForFile(
                     context,

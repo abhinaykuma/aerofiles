@@ -692,7 +692,7 @@ private fun DocResultSummaryCard(
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Rounded.CheckCircle, contentDescription = null)
-                Text("Saved to Documents/AeroFiles", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                Text("Saved to ${res.outputFile.parent}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
             }
             Text(
                 text = "${res.outputFile.name}\n${res.detailLabel}\n${formatFileSize(res.originalBytes)} → ${formatFileSize(res.outputBytes)}",
@@ -769,7 +769,7 @@ fun OcrResultSheetContent(
     ) {
         Text("Searchable Scan + OCR", style = MaterialTheme.typography.titleLarge)
         Text(
-            text = "Saved as ${pdfFile.name} with searchable OCR text layer in Documents/AeroFiles.",
+            text = "Saved as ${pdfFile.name} with searchable OCR text layer in ${pdfFile.parentPath}.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )

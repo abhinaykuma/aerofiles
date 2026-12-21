@@ -118,6 +118,7 @@ fun HomeScreen(
     onOpenCategory: (FileCategory) -> Unit,
     onSwapCategories: (Int, Int) -> Unit,
     onResetCategoryOrder: () -> Unit,
+    modifier: Modifier = Modifier,
     onMoveHomeSection: (HomeSection, Int) -> Unit = { _, _ -> },
     onResetHomeSectionOrder: () -> Unit = {},
     onOpenAutoOrganize: () -> Unit,
@@ -126,7 +127,6 @@ fun HomeScreen(
     onOpenFileDetails: (FileItem) -> Unit,
     onToggleBookmark: (String) -> Unit,
     onQuickClean: () -> Unit,
-    modifier: Modifier = Modifier
 ) {
     val corner = LocalExpressiveCornerRadius.current
     val haptic = LocalHapticFeedback.current
@@ -437,11 +437,16 @@ fun HomeScreen(
 
                 HomeSection.VOLUMES -> {
                     item(key = "volumes_title", contentType = "section_title") {
-                        Text(
-                            text = "Storage Volumes",
-                            style = MaterialTheme.typography.titleMedium,
-                            modifier = Modifier.padding(top = 4.dp)
-                        )
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Storage Volumes", style = MaterialTheme.typography.titleMedium,
+                                modifier = Modifier.weight(1f))
+                            state.volumes.firstOrNull { it.kind == StorageVolumeKind.TRASH }?.let { bin ->
+                                androidx.compose.material3.TextButton(onClick = { onOpenVolume(bin) }) {
+                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = null)
+                                    Text("Bin (${bin.itemCount})")
+                                }
+                            }
+                        }
                     }
 
                     item(key = "volumes_row", contentType = "volumes") {
@@ -701,8 +706,8 @@ private fun VolumeCard(
                 Icon(icon, contentDescription = volume.label, modifier = Modifier.size(20.dp))
             }
             Spacer(modifier = Modifier.height(12.dp))
-            Text(volume.label, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = contentColor.copy(alpha = 0.72f), maxLines = 1)
+            Text(volume.label, style = MaterialTheme.typography.titleSmall)
+            Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = contentColor.copy(alpha = 0.72f))
         }
     }
 }
@@ -711,10 +716,10 @@ private fun VolumeCard(
 private fun CategoryBucketTile(
     bucket: CategoryBucket,
     corner: androidx.compose.ui.unit.Dp,
+    modifier: Modifier = Modifier,
     isDragged: Boolean = false,
     isDropTarget: Boolean = false,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
 ) {
     val shape = RoundedCornerShape(corner)
     val accent = categoryAccent(bucket.category)
@@ -779,11 +784,11 @@ private fun CategoryBucketTile(
 private fun HomeFileRow(
     file: FileItem,
     corner: androidx.compose.ui.unit.Dp,
+    modifier: Modifier = Modifier,
     showFileExtensions: Boolean = true,
     onClick: () -> Unit,
     onDetails: () -> Unit,
     onToggleBookmark: () -> Unit,
-    modifier: Modifier = Modifier
 ) {
     val uiDensity = LocalUiDensity.current
     val verticalPadding = when (uiDensity) {
