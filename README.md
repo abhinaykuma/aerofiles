@@ -16,6 +16,12 @@ Android 8.0+ · [What's new in 3.1](https://github.com/abhinaykuma/aerofiles/rel
 
 </div>
 
+## Featured on YouTube
+
+[TechReviewBD](https://www.youtube.com/@TechReviewBD) featured AeroFiles in [**7 Open-Source Android Apps You NEED to Try in 2026! 🔥 (Zero Ads!)**](https://youtu.be/71Nt24PYKdQ).
+
+Thanks for sharing AeroFiles! If you found us through the video, [choose your edition](#install-aerofiles) and follow the quick tour below.
+
 ## A quick tour
 
 <table>
