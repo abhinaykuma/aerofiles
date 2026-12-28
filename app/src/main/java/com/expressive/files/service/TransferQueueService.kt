@@ -197,9 +197,9 @@ class TransferQueueService : Service() {
     companion object {
         private const val CHANNEL_ID = "aerofiles_transfer_queue"
         private const val NOTIFICATION_ID = 7401
-        private const val ACTION_START = "com.expressive.files.action.QUEUE_START"
-        private const val ACTION_TOGGLE_PAUSE = "com.expressive.files.action.QUEUE_TOGGLE_PAUSE"
-        private const val ACTION_CANCEL = "com.expressive.files.action.QUEUE_CANCEL"
+        private const val ACTION_START = "${com.expressive.files.BuildConfig.APPLICATION_ID}.action.QUEUE_START"
+        private const val ACTION_TOGGLE_PAUSE = "${com.expressive.files.BuildConfig.APPLICATION_ID}.action.QUEUE_TOGGLE_PAUSE"
+        private const val ACTION_CANCEL = "${com.expressive.files.BuildConfig.APPLICATION_ID}.action.QUEUE_CANCEL"
 
         private val _serviceStatusMessage = MutableStateFlow<String?>(null)
         val serviceStatusMessage: StateFlow<String?> = _serviceStatusMessage.asStateFlow()

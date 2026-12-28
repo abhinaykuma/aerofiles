@@ -8,7 +8,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.mutableStateOf
 import androidx.core.content.IntentCompat
 import androidx.fragment.app.FragmentActivity
-import com.expressive.files.data.UpdateChecker
+import com.expressive.files.platform.DistributionUpdater
 import com.expressive.files.ui.FyloExpressiveApp
 
 class MainActivity : FragmentActivity() {
@@ -39,7 +39,7 @@ class MainActivity : FragmentActivity() {
 
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
-        if (intent.getBooleanExtra(UpdateChecker.EXTRA_OPEN_APP_UPDATE, false)) {
+        if (DistributionUpdater.shouldOpenUpdateFromIntent(intent)) {
             openUpdateSignal.value = true
         }
         val action = intent.action

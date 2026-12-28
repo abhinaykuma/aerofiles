@@ -1,6 +1,7 @@
 package com.expressive.files.ui.components
 
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.core.net.toUri
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -42,6 +43,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -60,6 +62,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.expressive.files.data.BatchImageConversionResult
 import com.expressive.files.data.CompressedImageResult
 import com.expressive.files.data.FileCategory
 import com.expressive.files.data.FileItem
@@ -105,15 +108,38 @@ fun ImageStudioToolSheetContent(
     var lockAspect by remember { mutableStateOf(true) }
 
     // Mode 4: Format Converter state
-    var convertQuality by remember { mutableFloatStateOf(94f) }
+    var convertQuality by remember { mutableFloatStateOf(90f) }
+    var webpLossless by remember { mutableStateOf(false) }
+    var preserveTransparency by remember { mutableStateOf(true) }
+    var resizeInConvert by remember { mutableStateOf(false) }
+    var convertMaxEdgePx by remember { mutableIntStateOf(1440) }
+    var batchSources by remember { mutableStateOf<List<String>>(emptyList()) }
+    var batchResult by remember { mutableStateOf<BatchImageConversionResult?>(null) }
+    var batchProgressText by remember { mutableStateOf<String?>(null) }
 
     val imagePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri ->
         if (uri != null) {
             selectedSource = uri.toString()
+            batchSources = emptyList()
+            batchResult = null
             sourceInfo = null
             resultInfo = null
+            errorMessage = null
+        }
+    }
+
+    val batchImagePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetMultipleContents()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            val list = uris.map { it.toString() }
+            batchSources = list
+            selectedSource = list.first()
+            sourceInfo = null
+            resultInfo = null
+            batchResult = null
             errorMessage = null
         }
     }
@@ -199,6 +225,20 @@ fun ImageStudioToolSheetContent(
                     contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                     modifier = Modifier.fillMaxWidth()
                 )
+                if (activeMode == ImageEditMode.CONVERT_FORMAT) {
+                    BouncyButton(
+                        onClick = { batchImagePicker.launch("image/*") },
+                        leadingIcon = Icons.Rounded.PhotoLibrary,
+                        text = if (batchSources.size > 1) {
+                            "Batch Queue: ${batchSources.size} photos (Change)"
+                        } else {
+                            "Pick Multiple Photos for Batch Convert"
+                        },
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
                 sourceInfo?.let { info ->
                     Surface(
                         shape = RoundedCornerShape(14.dp),
@@ -232,7 +272,8 @@ fun ImageStudioToolSheetContent(
                 ImageOutputFormat.JPEG,
                 ImageOutputFormat.PNG,
                 ImageOutputFormat.WEBP,
-                ImageOutputFormat.BMP
+                ImageOutputFormat.BMP,
+                ImageOutputFormat.ICO
             )
         }
         Surface(
@@ -267,6 +308,7 @@ fun ImageStudioToolSheetContent(
 
         when (activeMode) {
             ImageEditMode.TARGET_KB -> {
+                val targetKb = targetKbText.toIntOrNull()?.takeIf { it > 0 }
                 Surface(
                     shape = RoundedCornerShape(18.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -282,7 +324,7 @@ fun ImageStudioToolSheetContent(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            listOf(25, 50, 100, 200, 500).forEach { preset ->
+                            listOf(10, 25, 50, 100, 200, 500).forEach { preset ->
                                 BouncyFilterChip(
                                     selected = targetKbText == preset.toString(),
                                     onClick = { targetKbText = preset.toString() },
@@ -295,6 +337,11 @@ fun ImageStudioToolSheetContent(
                             onValueChange = { raw -> targetKbText = raw.filter { it.isDigit() }.take(6) },
                             label = { Text("Exact target size (KB)") },
                             suffix = { Text("KB") },
+                            isError = targetKb == null,
+                            supportingText = {
+                                Text(if (targetKb == null) "Enter at least 1 KB."
+                                    else "1 KB = 1,024 bytes. Extra space is filled with padding. It adds no image detail.")
+                            },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             singleLine = true,
                             shape = RoundedCornerShape(16.dp),
@@ -306,7 +353,7 @@ fun ImageStudioToolSheetContent(
                 BouncyButton(
                     onClick = {
                         val src = selectedSource ?: return@BouncyButton
-                        val kb = targetKbText.toIntOrNull()?.coerceAtLeast(5) ?: 100
+                        val kb = targetKb ?: return@BouncyButton
                         isProcessing = true
                         errorMessage = null
                         resultInfo = null
@@ -315,7 +362,7 @@ fun ImageStudioToolSheetContent(
                                 ImageProcessor.compressToTargetKb(context, src, kb, outputFormat)
                                     .onSuccess { res -> resultInfo = res }
                                     .onFailure { err ->
-                                        val msg = "Compress failed: ${err.message ?: "Unable to decode image"}"
+                                        val msg = "Sizing failed: ${err.message ?: "Unable to decode image"}"
                                         errorMessage = msg
                                         onStatusMessage(msg)
                                     }
@@ -324,8 +371,8 @@ fun ImageStudioToolSheetContent(
                             }
                         }
                     },
-                    enabled = selectedSource != null && !isProcessing,
-                    text = if (isProcessing) "Compressing…" else "Compress to ${targetKbText.ifBlank { "100" }} KB",
+                    enabled = selectedSource != null && !isProcessing && targetKb != null,
+                    text = if (isProcessing) "Sizing…" else if (targetKb == null) "Set file size" else "Save at $targetKb KB",
                     modifier = Modifier.fillMaxWidth()
                 )
             }
@@ -501,22 +548,59 @@ fun ImageStudioToolSheetContent(
             }
 
             ImageEditMode.CONVERT_FORMAT -> {
-                val supportsQuality = outputFormat in listOf(
-                    ImageOutputFormat.JPG,
-                    ImageOutputFormat.JPEG,
-                    ImageOutputFormat.WEBP
+                val isWebp = outputFormat == ImageOutputFormat.WEBP
+                val supportsAlpha = outputFormat in listOf(
+                    ImageOutputFormat.PNG,
+                    ImageOutputFormat.WEBP,
+                    ImageOutputFormat.ICO
                 )
+                val supportsQuality = outputFormat == ImageOutputFormat.JPG ||
+                    outputFormat == ImageOutputFormat.JPEG ||
+                    (isWebp && !webpLossless)
+
                 Surface(
                     shape = RoundedCornerShape(18.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
                             text = "3. Conversion Settings",
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.primary
                         )
+
+                        if (isWebp) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                BouncyFilterChip(
+                                    selected = !webpLossless,
+                                    onClick = { webpLossless = false },
+                                    label = "WebP Lossy"
+                                )
+                                BouncyFilterChip(
+                                    selected = webpLossless,
+                                    onClick = { webpLossless = true },
+                                    label = "WebP Lossless"
+                                )
+                            }
+                            Text(
+                                text = if (webpLossless) {
+                                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                                        "Uses Android 11+ WEBP_LOSSLESS with exact pixel fidelity."
+                                    } else {
+                                        "Uses legacy WebP lossless encoding (quality 100) for Android 10 compatibility."
+                                    }
+                                } else {
+                                    "WebP Lossy shrinks photos efficiently while optionally preserving alpha transparency."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
                         if (supportsQuality) {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text("Output Quality", style = MaterialTheme.typography.titleSmall)
@@ -527,9 +611,87 @@ fun ImageStudioToolSheetContent(
                                 onValueChange = { convertQuality = it },
                                 valueRange = 30f..100f
                             )
-                        } else {
+                        } else if (!isWebp) {
                             Text(
                                 text = "Lossless ${outputFormat.ext.uppercase()} conversion preserves full pixel detail.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        if (supportsAlpha) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Preserve Transparency", style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        text = "Keeps alpha channel; off fills transparent pixels white",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = preserveTransparency,
+                                    onCheckedChange = { preserveTransparency = it }
+                                )
+                            }
+                        } else {
+                            Text(
+                                text = "${outputFormat.ext.uppercase()} is opaque — transparent regions are matted onto white.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Resize Dimensions", style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    text = if (resizeInConvert) "Fit longest edge to $convertMaxEdgePx px" else "Original dimensions preserved",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = resizeInConvert,
+                                onCheckedChange = { resizeInConvert = it }
+                            )
+                        }
+
+                        if (resizeInConvert) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                listOf(2048, 1440, 1080, 720).forEach { edge ->
+                                    BouncyFilterChip(
+                                        selected = convertMaxEdgePx == edge,
+                                        onClick = { convertMaxEdgePx = edge },
+                                        label = "${edge}px"
+                                    )
+                                }
+                            }
+                        }
+
+                        sourceInfo?.let { info ->
+                            val estBytes = ImageProcessor.estimateConvertedSizeBytes(
+                                width = info.width,
+                                height = info.height,
+                                originalBytes = info.sizeBytes,
+                                fmt = outputFormat,
+                                quality = convertQuality.toInt(),
+                                webpLossless = webpLossless,
+                                maxResizeEdgePx = if (resizeInConvert) convertMaxEdgePx else null
+                            )
+                            Text(
+                                text = "Est. output ~${formatFileSize(estBytes)} • Creates a new copy (originals untouched). EXIF orientation is applied to pixels.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -537,32 +699,71 @@ fun ImageStudioToolSheetContent(
                     }
                 }
                 errorMessage?.let { msg -> ImageErrorBanner(msg) }
+                batchProgressText?.let { progress ->
+                    Text(
+                        text = progress,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
                 BouncyButton(
                     onClick = {
-                        val src = selectedSource ?: return@BouncyButton
+                        val queue = if (batchSources.size > 1) batchSources else listOfNotNull(selectedSource)
+                        if (queue.isEmpty()) return@BouncyButton
                         isProcessing = true
                         errorMessage = null
                         resultInfo = null
+                        batchResult = null
+                        batchProgressText = if (queue.size > 1) "Converting 0 of ${queue.size}…" else null
+                        val maxEdge = if (resizeInConvert) convertMaxEdgePx else null
                         scope.launch {
                             try {
-                                ImageProcessor.convertPhotoFormat(
-                                    context = context,
-                                    sourceUriOrPath = src,
-                                    outputFormat = outputFormat,
-                                    quality = convertQuality.toInt()
-                                ).onSuccess { res -> resultInfo = res }
-                                    .onFailure { err ->
-                                        val msg = "Format conversion failed: ${err.message ?: "Unable to decode image"}"
+                                if (queue.size > 1) {
+                                    val batch = ImageProcessor.convertBatch(
+                                        context = context,
+                                        sources = queue,
+                                        outputFormat = outputFormat,
+                                        quality = convertQuality.toInt(),
+                                        webpLossless = webpLossless,
+                                        maxResizeEdgePx = maxEdge,
+                                        preserveTransparency = preserveTransparency
+                                    ) { done, total ->
+                                        batchProgressText = "Converting $done of $total…"
+                                    }
+                                    batchResult = batch
+                                    if (batch.outputs.isEmpty() && batch.failures.isNotEmpty()) {
+                                        val msg = "Batch conversion failed: ${batch.failures.first().second}"
                                         errorMessage = msg
                                         onStatusMessage(msg)
                                     }
+                                } else {
+                                    ImageProcessor.convertPhotoFormat(
+                                        context = context,
+                                        sourceUriOrPath = queue.first(),
+                                        outputFormat = outputFormat,
+                                        quality = convertQuality.toInt(),
+                                        webpLossless = webpLossless,
+                                        maxResizeEdgePx = maxEdge,
+                                        preserveTransparency = preserveTransparency
+                                    ).onSuccess { res -> resultInfo = res }
+                                        .onFailure { err ->
+                                            val msg = "Format conversion failed: ${err.message ?: "Unable to decode image"}"
+                                            errorMessage = msg
+                                            onStatusMessage(msg)
+                                        }
+                                }
                             } finally {
                                 isProcessing = false
+                                batchProgressText = null
                             }
                         }
                     },
-                    enabled = selectedSource != null && !isProcessing,
-                    text = if (isProcessing) "Converting…" else "Convert Photo to ${outputFormat.ext.uppercase()}",
+                    enabled = (selectedSource != null || batchSources.isNotEmpty()) && !isProcessing,
+                    text = when {
+                        isProcessing -> batchProgressText ?: "Converting…"
+                        batchSources.size > 1 -> "Convert ${batchSources.size} Photos to ${outputFormat.ext.uppercase()}"
+                        else -> "Convert Photo to ${outputFormat.ext.uppercase()}"
+                    },
                     modifier = Modifier.fillMaxWidth()
                 )
             }
@@ -584,8 +785,17 @@ fun ImageStudioToolSheetContent(
                         Icon(Icons.Rounded.CheckCircle, contentDescription = null)
                         Text("Saved to $savedDirLabel", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                     }
+                    val savingsPct = ImageProcessor.calculateCompressionSavingsPercent(
+                        originalBytes = res.originalBytes,
+                        outputBytes = res.outputBytes
+                    )
+                    val deltaLabel = when {
+                        savingsPct > 0 -> "${savingsPct}% smaller"
+                        savingsPct < 0 -> "${-savingsPct}% larger"
+                        else -> "same size"
+                    }
                     Text(
-                        text = "${res.outputFile.name}\n${res.width} × ${res.height} px • ${formatFileSize(res.originalBytes)} → ${formatFileSize(res.outputBytes)}",
+                        text = "${res.outputFile.name}\n${res.width} × ${res.height} px • ${formatFileSize(res.originalBytes)} → ${formatFileSize(res.outputBytes)} ($deltaLabel)",
                         style = MaterialTheme.typography.bodySmall
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -624,11 +834,101 @@ fun ImageStudioToolSheetContent(
                 }
             }
         }
+
+        batchResult?.let { batch ->
+            val totalOrig = batch.outputs.sumOf { it.originalBytes }
+            val totalOut = batch.outputs.sumOf { it.outputBytes }
+            val savingsPct = ImageProcessor.calculateCompressionSavingsPercent(totalOrig, totalOut)
+            val deltaLabel = when {
+                savingsPct > 0 -> "${savingsPct}% smaller"
+                savingsPct < 0 -> "${-savingsPct}% larger"
+                else -> "same size"
+            }
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Rounded.CheckCircle, contentDescription = null)
+                        Text(
+                            "Converted ${batch.outputs.size} photo(s)" + if (batch.failures.isNotEmpty()) " (${batch.failures.size} failed)" else "",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Text(
+                        text = "${formatFileSize(totalOrig)} → ${formatFileSize(totalOut)} ($deltaLabel)",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    BouncyButton(
+                        onClick = { onDone("Converted ${batch.outputs.size} photo(s) to ${outputFormat.ext.uppercase()}") },
+                        text = "Done",
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        }
     }
 }
 
 @Composable
 fun PrivacyPolicySheetContent(onClose: () -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val isPlay = com.expressive.files.BuildConfig.IS_PLAY_STORE
+    val hasScanner = com.expressive.files.BuildConfig.HAS_GMS_SCANNER
+    val hasUpdater = com.expressive.files.BuildConfig.ENABLE_SELF_UPDATER
+    val policyUrl = com.expressive.files.BuildConfig.PRIVACY_POLICY_URL
+
+    val sections = buildList {
+        add(
+            "Files and permissions" to if (isPlay) {
+                "All files access (Android 11+) or legacy storage access (Android 8–10) lets AeroFiles browse folders, organize documents, detect duplicates and manage the Bin across shared storage. You can revoke permissions anytime in Android settings."
+            } else {
+                "All files access lets you browse, edit and delete files in shared storage. Media access covers the photos, videos and audio Android allows. APK Inspector reads installed app names and versions locally so you can inspect or export APKs. You can change permissions in Android settings."
+            }
+        )
+        add(
+            "Local history & crash logs" to "Preferences, bookmarks, search caches and opt-in automation history stay on this device. Up to 100 video resume positions are stored under hashed identifiers and cleared when finished. Uncaught crash traces write locally to last_crash.txt and are never uploaded automatically."
+        )
+        add(
+            "Bin and cleaners" to "The messaging cleaner scans selected media folders on-device. Cleaning moves files to the local Bin (.trash) with original paths for restoration until shredded permanently."
+        )
+        add(
+            "Private Vault" to "Vault files and sidecar metadata are encrypted with Tink AES-256-GCM keys protected by Android Keystore. Failed unlock attempts trigger a cooldown, and previews wipe automatically on lock or exit. External sharing is blocked in the Vault. Uninstalling this edition, clearing app data, or resetting the Vault permanently removes access—keep separate backups."
+        )
+        add(
+            "Wi-Fi PC Transfer" to "Starting the server makes shared files available to a browser on your Wi-Fi over plain HTTP. The optional password restricts access, but HTTP does not encrypt files or credentials in transit. Stop the server when finished."
+        )
+        add(
+            "Remote connections" to if (isPlay) {
+                "SMB, FTP and WebDAV send connection details and selected files only to the server you configure. Saved connection passwords are encrypted locally via Tink + Android Keystore. FTP sends files and credentials without encryption. This edition requires HTTPS for WebDAV."
+            } else {
+                "Android 17+ asks for nearby local network access when starting Wi-Fi transfer or remote shares. SMB, FTP and WebDAV connect to the server you choose (FTP and http:// are unencrypted). Saved passwords are encrypted locally."
+            }
+        )
+        if (!isPlay) {
+            add(
+                "Optional support" to "Share AeroFiles sends a public download link to the app you choose. UPI opens a payment app with the recipient and amount. Buy Me a Coffee and GitHub open external services with their own privacy policies. AeroFiles does not store payment details or unlock features for money."
+            )
+        }
+        add(
+            "Scanner & edition features" to when {
+                isPlay && hasScanner ->
+                    "Document scanning and OCR run on-device via Google ML Kit. Scanned documents stay on your device; Google's bundled ML Kit DataTransport library may transmit anonymous operational diagnostics (app/device specs, latency, error codes) over HTTPS to Google. Updates are managed through Google Play."
+                hasScanner && hasUpdater ->
+                    "Full uses Google ML Kit for on-device document scanning and OCR (Google DataTransport may send operational diagnostics over HTTPS). Update checks contact GitHub over HTTPS, which receives standard request info such as your IP address."
+                else ->
+                    "FOSS omits Google ML Kit and built-in GitHub update checks. All document tools work strictly on-device."
+            }
+        )
+        add(
+            "Contact & deletion" to "Do not share private files or personal data in public issues. For private privacy/security inquiries, use GitHub Security Advisories or the developer contact listed on the store page."
+        )
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -639,23 +939,12 @@ fun PrivacyPolicySheetContent(onClose: () -> Unit) {
     ) {
         Text("Privacy Policy", style = MaterialTheme.typography.titleLarge)
         Text(
-            text = "AeroFiles works locally by default. It has no ads or analytics.",
+            text = "AeroFiles works locally by default with zero ads or ad tracking.",
             style = MaterialTheme.typography.titleSmall,
             color = MaterialTheme.colorScheme.primary
         )
 
-        listOf(
-            "Files and permissions" to "All files access lets you browse, edit and delete files in shared storage. Media access covers the photos, videos and audio Android allows. APK Inspector reads installed app names and versions locally so you can inspect or export APKs. You can change storage and media permissions in Android settings.",
-            "Local history" to "Search indexes, preferences, bookmarks and automation history stay on this device. To resume videos, AeroFiles keeps up to 100 playback positions under hashed identifiers. Finishing a video removes its position.",
-            "Bin and cleaners" to "The messaging cleaner scans selected media folders. Cleaning moves files to the local Bin and records their original paths for restoration. Emptying the Bin permanently deletes those copies.",
-            "Private Vault" to "Vault files and metadata are encrypted with keys protected by Android Keystore. Failed unlock attempts trigger a cooldown. PDF edits save back into the Vault. Sharing and external opening are blocked in the Vault. Resetting the Vault, losing keys, clearing app data or uninstalling may permanently remove access. Keep separate backups.",
-            "Wi-Fi PC Transfer" to "Starting the server makes shared files available to a browser on your Wi-Fi. The optional password limits access but HTTP does not encrypt files or credentials. Without a password, anyone who can connect can browse, download and upload files. Stop the server when finished.",
-            "Remote connections" to "Android 17 and later ask for nearby device access when you start Wi-Fi transfer or connect to a network share. SMB, FTP and WebDAV send connection details and selected files to the server you choose. FTP and plain HTTP are unencrypted. Saved connection passwords are protected locally. Opening or sharing a file in another app gives that app access to the file.",
-            "Optional support" to "Share AeroFiles sends a public download link to the app you choose. UPI opens a payment app with the recipient and amount. Buy Me a Coffee and GitHub open external services with their own privacy policies. AeroFiles does not store payment details, track contributions or unlock features in exchange for money.",
-            "Edition features" to if (com.expressive.files.BuildConfig.HAS_GMS_SCANNER)
-                "Full uses Google Play services for scanning and text recognition. Components may be downloaded. Update checks contact GitHub, which receives network information such as your IP address."
-            else "FOSS omits the Google scanner and built-in GitHub update checks. Image to PDF works on your device."
-        ).forEach { (heading, body) ->
+        sections.forEach { (heading, body) ->
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.surfaceContainer,
@@ -666,6 +955,28 @@ fun PrivacyPolicySheetContent(onClose: () -> Unit) {
                     Text(body, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
+        }
+
+        if (policyUrl.startsWith("https://", ignoreCase = true)) {
+            BouncyButton(
+                onClick = {
+                    val intent = android.content.Intent(
+                        android.content.Intent.ACTION_VIEW,
+                        policyUrl.toUri()
+                    )
+                    runCatching { context.startActivity(intent) }.onFailure {
+                        android.widget.Toast.makeText(
+                            context,
+                            "No browser available to open online policy.",
+                            android.widget.Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                },
+                text = "Open Online Privacy Policy",
+                containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                modifier = Modifier.fillMaxWidth()
+            )
         }
 
         BouncyButton(

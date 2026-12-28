@@ -59,7 +59,7 @@ private fun Context.launchSupport(intent: Intent, failure: String) {
 internal fun SupportEntry(onOpen: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     SupportRow(
-        "Support AeroFiles", "Share the app or leave a tip", Icons.Rounded.Favorite,
+        Support.entryTitle, Support.entrySubtitle, Icons.Rounded.Favorite,
         colors.tertiaryContainer, colors.onTertiaryContainer, Icons.Rounded.ChevronRight, onOpen
     )
 }

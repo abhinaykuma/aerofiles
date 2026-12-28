@@ -12,6 +12,7 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -27,6 +28,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInRoot
+import com.expressive.files.ui.components.rememberThemeReveal
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
@@ -60,6 +64,7 @@ import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Compress
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Forum
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lan
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Palette
@@ -74,6 +79,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -88,10 +94,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.expressive.files.BuildConfig
 import com.expressive.files.data.AccentPreset
+import com.expressive.files.data.CleanerLoadStatus
 import com.expressive.files.data.FileManagerUiState
 import com.expressive.files.data.MotionFeel
+import com.expressive.files.data.Support
 import com.expressive.files.data.UiDensity
 import com.expressive.files.data.formatFileSize
+import com.expressive.files.platform.DistributionPackages
 import com.expressive.files.ui.components.BouncyButton
 import com.expressive.files.ui.components.BouncyExpandableCard
 import com.expressive.files.ui.components.BouncyFilterChip
@@ -109,6 +118,9 @@ fun SettingsScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     onRefreshStorage: () -> Unit = {},
+    onEnsureCleanersLoaded: (Boolean) -> Unit = {},
+    onRetryCleanupScan: () -> Unit = {},
+    onRetryMessagingScan: () -> Unit = {},
     onOpenAutomation: () -> Unit,
     onOpenApkInspector: () -> Unit,
     onOpenCompressDocs: () -> Unit,
@@ -140,6 +152,7 @@ fun SettingsScreen(
     onOpenSupport: () -> Unit,
 ) {
     val corner = LocalExpressiveCornerRadius.current
+    val reveal = rememberThemeReveal(state.appearance.themeMode, onSetThemeMode)
     var page by rememberSaveable { mutableStateOf(SettingsPage.MAIN) }
     var chooseLaunch by rememberSaveable { mutableStateOf(false) }
     var messagingExpanded by rememberSaveable { mutableStateOf(false) }
@@ -147,6 +160,14 @@ fun SettingsScreen(
     val menuScroll = rememberLazyListState()
     val back: () -> Unit = { if (page == SettingsPage.MAIN) onBack() else page = SettingsPage.MAIN }
     val context = LocalContext.current
+
+    if (BuildConfig.ENABLE_COLD_START_OPT) {
+        LaunchedEffect(page, state.hasAllFilesAccess) {
+            if (page == SettingsPage.CLEANERS) {
+                onEnsureCleanersLoaded(false)
+            }
+        }
+    }
 
     if (chooseLaunch) {
         AlertDialog(
@@ -174,7 +195,7 @@ fun SettingsScreen(
     }
 
     Surface(
-        modifier = modifier.fillMaxSize().zIndex(44f).predictiveBackGesture(onBack = back),
+        modifier = modifier.fillMaxSize().zIndex(44f).predictiveBackGesture(onBack = back).then(reveal.modifier),
         color = MaterialTheme.colorScheme.background
     ) {
         Column(Modifier.statusBarsPadding().navigationBarsPadding()) {
@@ -185,7 +206,11 @@ fun SettingsScreen(
                     modifier = Modifier.weight(1f).semantics { heading() })
                 if (page != SettingsPage.APPEARANCE) {
                     BouncyIconButton(onClick = {
-                        onRefreshStorage()
+                        if (BuildConfig.ENABLE_COLD_START_OPT && page == SettingsPage.CLEANERS) {
+                            onEnsureCleanersLoaded(true)
+                        } else {
+                            onRefreshStorage()
+                        }
                         Toast.makeText(context, "Refreshing storage…", Toast.LENGTH_SHORT).show()
                     }, icon = Icons.Rounded.Refresh, contentDescription = "Refresh storage")
                 }
@@ -203,7 +228,7 @@ fun SettingsScreen(
                 ) {
                     when (current) {
                         SettingsPage.MAIN -> {
-                            item("theme") { ThemePicker(state.appearance.themeMode, onSetThemeMode) }
+                            item("theme") { ThemePicker(state.appearance.themeMode, reveal.choose) }
                             item("preferences") {
                                 SettingsGroup {
                                     SettingsLink("Appearance", Icons.Rounded.Palette, Tone.LILAC,
@@ -223,7 +248,9 @@ fun SettingsScreen(
                                     val active = state.janitorRules.count { it.isEnabled }
                                     SettingsLink("Automation", Icons.Rounded.AutoFixHigh, Tone.AMBER,
                                         value = if (active > 0) "$active active" else null, onClick = onOpenAutomation)
-                                    SettingsLink("APK Inspector", Icons.Rounded.Android, Tone.MINT, onClick = onOpenApkInspector)
+                                    if (DistributionPackages.supportsApkInspector) {
+                                        SettingsLink("APK Inspector", Icons.Rounded.Android, Tone.MINT, onClick = onOpenApkInspector)
+                                    }
                                     SettingsLink("Compress documents", Icons.Rounded.Compress, Tone.BLUE, onClick = onOpenCompressDocs)
                                 }
                             }
@@ -249,17 +276,30 @@ fun SettingsScreen(
                             item("about") {
                                 val update = state.updateState
                                 SettingsGroup("About AeroFiles") {
-                                    SettingsLink("Support AeroFiles", Icons.Rounded.Favorite, Tone.ROSE,
-                                        detail = "Share the app or leave a tip", onClick = onOpenSupport)
-                                    if (BuildConfig.ENABLE_SELF_UPDATER) {
-                                        SettingsLink(if (update.availableUpdate == null) "Check for updates" else "Update available",
-                                            Icons.Rounded.SystemUpdate, Tone.BLUE,
-                                            detail = "Version ${BuildConfig.VERSION_NAME} · ${update.statusLabel}",
-                                            enabled = !update.isChecking && !update.isDownloading,
-                                            onClick = if (update.availableUpdate != null) onOpenUpdateSheet else onCheckForUpdates)
-                                    } else {
-                                        SettingsLink("AeroFiles ${BuildConfig.VERSION_NAME} · FOSS", Icons.Rounded.SystemUpdate, Tone.BLUE,
-                                            detail = "Updates are managed outside the app.", enabled = false, onClick = {})
+                                    SettingsLink(Support.entryTitle, Icons.Rounded.Favorite, Tone.ROSE,
+                                        detail = Support.entrySubtitle, onClick = onOpenSupport)
+                                    when {
+                                        BuildConfig.IS_PLAY_STORE -> {
+                                            SettingsLink(
+                                                title = "AeroFiles ${BuildConfig.VERSION_NAME}",
+                                                icon = Icons.Rounded.Info,
+                                                tone = Tone.BLUE,
+                                                detail = "Google Play edition • Updates via Google Play",
+                                                enabled = false,
+                                                onClick = {}
+                                            )
+                                        }
+                                        BuildConfig.ENABLE_SELF_UPDATER -> {
+                                            SettingsLink(if (update.availableUpdate == null) "Check for updates" else "Update available",
+                                                Icons.Rounded.SystemUpdate, Tone.BLUE,
+                                                detail = "Version ${BuildConfig.VERSION_NAME} · ${update.statusLabel}",
+                                                enabled = !update.isChecking && !update.isDownloading,
+                                                onClick = if (update.availableUpdate != null) onOpenUpdateSheet else onCheckForUpdates)
+                                        }
+                                        else -> {
+                                            SettingsLink("AeroFiles ${BuildConfig.VERSION_NAME} · FOSS", Icons.Rounded.SystemUpdate, Tone.BLUE,
+                                                detail = "Updates are managed outside the app.", enabled = false, onClick = {})
+                                        }
                                     }
                                 }
                             }
@@ -487,17 +527,36 @@ fun SettingsScreen(
                                                 Icon(Icons.Rounded.Forum, contentDescription = null, tint = MaterialTheme.colorScheme.onSecondaryContainer)
                                             }
                                             Spacer(modifier = Modifier.width(12.dp))
-                                            Column {
+                                            Column(modifier = Modifier.weight(1f)) {
                                                 Text("WhatsApp & Telegram", style = MaterialTheme.typography.titleMedium)
                                                 Text(
-                                                    text = state.messagingStatus ?: if (state.messagingClutter.isEmpty()) {
-                                                        if (state.hasAllFilesAccess) "No WhatsApp/Telegram clutter found" else "Grant All Files Access to scan"
-                                                    } else {
-                                                        val count = state.messagingClutter.filter { it.selected }.sumOf { it.itemCount }
-                                                        "$count selected • ${formatFileSize(state.selectedMessagingBytes)}"
+                                                    text = state.messagingStatus ?: if (!BuildConfig.ENABLE_COLD_START_OPT) {
+                                                        if (state.messagingClutter.isEmpty()) {
+                                                            if (state.hasAllFilesAccess) "No WhatsApp/Telegram clutter found" else "Grant All Files Access to scan"
+                                                        } else {
+                                                            val count = state.messagingClutter.filter { it.selected }.sumOf { it.itemCount }
+                                                            "$count selected • ${formatFileSize(state.selectedMessagingBytes)}"
+                                                        }
+                                                    } else when {
+                                                        !state.hasAllFilesAccess -> "Grant All Files Access to scan"
+                                                        state.messagingScanStatus == CleanerLoadStatus.SCANNING -> "Scanning messaging clutter…"
+                                                        state.messagingScanStatus == CleanerLoadStatus.ERROR -> state.messagingScanError ?: "Scan failed"
+                                                        state.messagingScanStatus == CleanerLoadStatus.IDLE -> "Not scanned yet"
+                                                        state.messagingClutter.isEmpty() -> "No WhatsApp/Telegram clutter found"
+                                                        else -> {
+                                                            val count = state.messagingClutter.filter { it.selected }.sumOf { it.itemCount }
+                                                            "$count selected • ${formatFileSize(state.selectedMessagingBytes)}"
+                                                        }
                                                     },
                                                     style = MaterialTheme.typography.bodyMedium,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            if (BuildConfig.ENABLE_COLD_START_OPT && state.messagingScanStatus == CleanerLoadStatus.SCANNING) {
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(18.dp),
+                                                    strokeWidth = 2.dp
                                                 )
                                             }
                                         }
@@ -506,6 +565,45 @@ fun SettingsScreen(
                                     if (state.messagingCleaning) {
                                         Text("Keep AeroFiles open while files move. You can restore them from the Bin.",
                                             style = MaterialTheme.typography.bodyMedium)
+                                    } else if (BuildConfig.ENABLE_COLD_START_OPT && !state.hasAllFilesAccess) {
+                                        Text(
+                                            text = "Grant All Files Access to scan WhatsApp & Telegram media folders.",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    } else if (BuildConfig.ENABLE_COLD_START_OPT && state.messagingScanStatus == CleanerLoadStatus.SCANNING && state.messagingClutter.isEmpty()) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                            Text(
+                                                text = "Scanning Sent Images, Videos, Voice Notes, GIFs/Stickers, and Telegram caches…",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    } else if (BuildConfig.ENABLE_COLD_START_OPT && state.messagingScanStatus == CleanerLoadStatus.ERROR) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Text(
+                                                text = state.messagingScanError ?: "Unable to scan messaging folders.",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.error
+                                            )
+                                            BouncyButton(
+                                                onClick = onRetryMessagingScan,
+                                                leadingIcon = Icons.Rounded.Refresh,
+                                                text = "Retry scan",
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                        }
+                                    } else if (BuildConfig.ENABLE_COLD_START_OPT && state.messagingScanStatus == CleanerLoadStatus.IDLE && state.messagingClutter.isEmpty()) {
+                                        BouncyButton(
+                                            onClick = onRetryMessagingScan,
+                                            leadingIcon = Icons.Rounded.Refresh,
+                                            text = "Scan WhatsApp & Telegram",
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
                                     } else if (state.messagingClutter.isEmpty()) {
                                         Text(
                                             text = "Scans Sent Images, Sent Videos, Voice Notes, GIFs/Stickers, and Telegram caches.",
@@ -567,19 +665,74 @@ fun SettingsScreen(
                                                 Icon(Icons.Rounded.CleaningServices, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
                                             }
                                             Spacer(modifier = Modifier.width(12.dp))
-                                            Column {
+                                            Column(modifier = Modifier.weight(1f)) {
                                                 Text("System clutter & large files", style = MaterialTheme.typography.titleMedium)
                                                 Text(
-                                                    text = if (state.cleanupSuggestions.isEmpty()) "No residual APKs or empty folders"
-                                                    else "${formatFileSize(state.selectedCleanupBytes)} ready to clean",
+                                                    text = if (!BuildConfig.ENABLE_COLD_START_OPT) {
+                                                        if (state.cleanupSuggestions.isEmpty()) "No residual APKs or empty folders"
+                                                        else "${formatFileSize(state.selectedCleanupBytes)} ready to clean"
+                                                    } else when {
+                                                        !state.hasAllFilesAccess -> "Grant All Files Access to scan"
+                                                        state.cleanupScanStatus == CleanerLoadStatus.SCANNING -> "Scanning system clutter…"
+                                                        state.cleanupScanStatus == CleanerLoadStatus.ERROR -> state.cleanupScanError ?: "Scan failed"
+                                                        state.cleanupScanStatus == CleanerLoadStatus.IDLE -> "Not scanned yet"
+                                                        state.cleanupSuggestions.isEmpty() -> "No residual APKs or empty folders"
+                                                        else -> "${formatFileSize(state.selectedCleanupBytes)} ready to clean"
+                                                    },
                                                     style = MaterialTheme.typography.bodyMedium,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            if (BuildConfig.ENABLE_COLD_START_OPT && state.cleanupScanStatus == CleanerLoadStatus.SCANNING) {
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(18.dp),
+                                                    strokeWidth = 2.dp
                                                 )
                                             }
                                         }
                                     }
                                 ) {
-                                    if (state.cleanupSuggestions.isEmpty()) {
+                                    if (BuildConfig.ENABLE_COLD_START_OPT && !state.hasAllFilesAccess) {
+                                        Text(
+                                            text = "Grant All Files Access to scan APKs, empty folders, and large files.",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    } else if (BuildConfig.ENABLE_COLD_START_OPT && state.cleanupScanStatus == CleanerLoadStatus.SCANNING && state.cleanupSuggestions.isEmpty()) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                            Text(
+                                                text = "Scanning residual APKs, empty folders, logs, and large files…",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    } else if (BuildConfig.ENABLE_COLD_START_OPT && state.cleanupScanStatus == CleanerLoadStatus.ERROR) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Text(
+                                                text = state.cleanupScanError ?: "Unable to scan storage clutter.",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.error
+                                            )
+                                            BouncyButton(
+                                                onClick = onRetryCleanupScan,
+                                                leadingIcon = Icons.Rounded.Refresh,
+                                                text = "Retry scan",
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                        }
+                                    } else if (BuildConfig.ENABLE_COLD_START_OPT && state.cleanupScanStatus == CleanerLoadStatus.IDLE && state.cleanupSuggestions.isEmpty()) {
+                                        BouncyButton(
+                                            onClick = onRetryCleanupScan,
+                                            leadingIcon = Icons.Rounded.Refresh,
+                                            text = "Scan system clutter",
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    } else if (state.cleanupSuggestions.isEmpty()) {
                                         Text("Everything looks clean.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     } else {
                                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -672,7 +825,7 @@ private fun SettingsLink(
 }
 
 @Composable
-private fun ThemePicker(current: ThemeMode, choose: (ThemeMode) -> Unit) {
+private fun ThemePicker(current: ThemeMode, choose: (ThemeMode, androidx.compose.ui.geometry.Offset) -> Unit) {
     val colors = MaterialTheme.colorScheme
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(LocalExpressiveCornerRadius.current))
         .background(colors.surfaceContainerLow).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -680,13 +833,15 @@ private fun ThemePicker(current: ThemeMode, choose: (ThemeMode) -> Unit) {
         Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             ThemeMode.entries.forEach { mode ->
                 val active = current == mode
+                var center by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
                 val outline by animateColorAsState(
                     if (active) colors.primary else colors.outlineVariant,
                     animationSpec = MotionSpecs.colorSpring(), label = "Theme outline"
                 )
                 Column(
                     Modifier.weight(1f).clip(RoundedCornerShape(16.dp))
-                        .bouncyClick(role = Role.RadioButton) { choose(mode) }.semantics { selected = active },
+                        .onGloballyPositioned { center = it.boundsInRoot().center }
+                        .bouncyClick(role = Role.RadioButton) { choose(mode, center) }.semantics { selected = active },
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(7.dp)
                 ) {

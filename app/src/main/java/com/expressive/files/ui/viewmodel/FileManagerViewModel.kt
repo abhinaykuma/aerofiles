@@ -18,11 +18,12 @@ import androidx.paging.PagingData
 import androidx.paging.cachedIn
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
+import com.expressive.files.AeroFilesApplication
 import com.expressive.files.BuildConfig
 import com.expressive.files.data.ActiveSheet
 import com.expressive.files.data.ActiveViewer
 import com.expressive.files.data.AccentPreset
-import com.expressive.files.data.ApkToolsRepository
+import com.expressive.files.data.AppearanceSettings
 import com.expressive.files.data.RemovalRequest
 import com.expressive.files.data.initialDestination
 import com.expressive.files.data.AppDestination
@@ -31,6 +32,8 @@ import com.expressive.files.data.BreadcrumbItem
 import com.expressive.files.data.BrowserTabState
 import com.expressive.files.data.CategoryBucket
 import com.expressive.files.data.CategoryUiState
+import com.expressive.files.data.CleanerLoadStatus
+import com.expressive.files.data.CleanupSuggestion
 import com.expressive.files.data.ClipboardMode
 import com.expressive.files.data.ColorTag
 import com.expressive.files.data.DateFormatUtils
@@ -46,6 +49,7 @@ import com.expressive.files.data.JanitorActionType
 import com.expressive.files.data.JanitorLogEntry
 import com.expressive.files.data.JanitorRule
 import com.expressive.files.data.MessagingCleanerRepository
+import com.expressive.files.data.MessagingClutterGroup
 import com.expressive.files.data.MotionFeel
 import com.expressive.files.data.PdfToolsProcessor
 import com.expressive.files.data.PreferencesDataStore
@@ -57,7 +61,7 @@ import com.expressive.files.data.StorageVolumeInfo
 import com.expressive.files.data.StorageVolumeKind
 import com.expressive.files.data.TransferConflictAction
 import com.expressive.files.data.UiDensity
-import com.expressive.files.data.UpdateChecker
+import com.expressive.files.data.UpdateVerificationOutcome
 import com.expressive.files.data.VaultAuthType
 import com.expressive.files.data.VaultCryptoDelegate
 import com.expressive.files.data.security.VaultUnlockAttemptResult
@@ -66,8 +70,8 @@ import com.expressive.files.data.paging.DirectoryPagingSource
 import com.expressive.files.domain.transfer.TransferQueueManager
 import com.expressive.files.domain.transfer.TransferTask
 import com.expressive.files.domain.transfer.TransferTaskType
-import com.expressive.files.domain.updater.ApkVerificationResult
-import com.expressive.files.domain.updater.ApkVerifier
+import com.expressive.files.platform.DistributionPackages
+import com.expressive.files.platform.DistributionUpdater
 import com.expressive.files.service.AudioPlaybackManager
 import com.expressive.files.service.AudioTrackDetails
 import com.expressive.files.service.FileTransferService
@@ -75,12 +79,16 @@ import com.expressive.files.service.JanitorScheduler
 import com.expressive.files.service.TransferQueueService
 import com.expressive.files.service.WifiTransferServer
 import com.expressive.files.ui.theme.ThemeMode
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -102,8 +110,51 @@ class FileManagerViewModel(application: Application, private val savedState: and
     private val storageCache = StorageCacheRepository(application)
     private val repository = RealFileRepository(application, dataStore)
     private val messagingCleaner = MessagingCleanerRepository()
-    private val apkTools = ApkToolsRepository(application)
-    private val categoryLruCache = LruCache<FileCategory, List<FileItem>>(16)
+    private val coldStart = ColdStartCoordinator(enabled = BuildConfig.ENABLE_COLD_START_OPT)
+    private val cleanupLoader = LazyCleanerLoader<CleanupSuggestion>(
+        scope = viewModelScope,
+        onState = { status, items, error ->
+            _uiState.update {
+                it.copy(
+                    cleanupScanStatus = status,
+                    cleanupSuggestions = items,
+                    cleanupScanError = error
+                )
+            }
+        },
+        scan = { repository.scanCleanupSuggestions() }
+    )
+    private val messagingLoader = LazyCleanerLoader<MessagingClutterGroup>(
+        scope = viewModelScope,
+        onState = { status, items, error ->
+            _uiState.update {
+                it.copy(
+                    messagingScanStatus = status,
+                    messagingClutter = items,
+                    messagingScanError = error
+                )
+            }
+        },
+        scan = { messagingCleaner.scanMessagingClutter() }
+    )
+    private data class CategoryCacheKey(
+        val category: FileCategory,
+        val sortOrder: SortOrder
+    )
+    private val categoryLruCache = object : LruCache<CategoryCacheKey, List<FileItem>>(8_000) {
+        override fun sizeOf(key: CategoryCacheKey, value: List<FileItem>): Int =
+            value.size.coerceAtLeast(1)
+    }
+    private val categoryLoadedAtMillis = java.util.concurrent.ConcurrentHashMap<CategoryCacheKey, Long>()
+    @Volatile
+    private var activeCategoryGeneration = 0L
+
+    private fun invalidateCategoryCaches() {
+        categoryLruCache.evictAll()
+        categoryLoadedAtMillis.clear()
+        activeCategoryGeneration++
+    }
+
     private val audioPlayer = AudioPlaybackManager(application, viewModelScope)
 
     private val restored = savedState.get<android.os.Bundle>("browser")?.getString("tabs")?.let {
@@ -111,6 +162,10 @@ class FileManagerViewModel(application: Application, private val savedState: and
     }
     private val _uiState = MutableStateFlow(createInitialState())
     val uiState: StateFlow<FileManagerUiState> = _uiState.asStateFlow()
+    private val _idleWarmupReady = MutableStateFlow(false)
+    val idleWarmupReady: StateFlow<Boolean> = _idleWarmupReady.asStateFlow()
+    private val _isBinDeleteInFlight = MutableStateFlow(false)
+    val isBinDeleteInFlight: StateFlow<Boolean> = _isBinDeleteInFlight.asStateFlow()
     val audioTrackDetails: StateFlow<AudioTrackDetails?> = audioPlayer.trackDetails
     val audioPositionMs: StateFlow<Long> = audioPlayer.positionMs
     val transferQueueTasks: StateFlow<List<TransferTask>> = TransferQueueManager.tasks
@@ -146,6 +201,9 @@ class FileManagerViewModel(application: Application, private val savedState: and
     private val pagingGeneration = MutableStateFlow(0L)
 
     @Volatile
+    private var inFlightDirectoryLoad: Pair<DirectoryContextKey, Deferred<List<FileItem>>>? = null
+
+    @Volatile
     private var loadedContextKey: DirectoryContextKey? = null
 
     @Volatile
@@ -153,6 +211,28 @@ class FileManagerViewModel(application: Application, private val savedState: and
 
     @Volatile
     private var cachedDownloadsPath: String = ""
+
+    private data class LocalSearchRequest(
+        val query: String,
+        val path: String,
+        val volumeKind: StorageVolumeKind,
+        val category: FileCategory,
+        val colorTag: ColorTag?,
+        val sortOrder: SortOrder,
+        val showHiddenFiles: Boolean,
+        val searchInsidePdfContent: Boolean,
+        val generation: Long
+    )
+
+    private data class GlobalSearchRequest(
+        val query: String,
+        val bookmarks: Set<String>,
+        val colorTags: Map<String, ColorTag>,
+        val generation: Long
+    )
+
+    private var localSearchGeneration = 0L
+    private var globalSearchGeneration = 0L
 
     private fun resolveInternalRootFallback(): String {
         if (cachedInternalRoot.isNotBlank()) return cachedInternalRoot
@@ -190,12 +270,26 @@ class FileManagerViewModel(application: Application, private val savedState: and
                     current.toContextKey() == contextKey &&
                     !current.isLoading &&
                     current.searchQuery.isBlank()
+                val inFlight = inFlightDirectoryLoad
                 val items = if (sameActiveContext) {
                     current.directoryItems
                 } else if (key.volumeKind == StorageVolumeKind.VAULT && !current.isVaultUnlocked) {
                     emptyList()
                 } else if (key.path.isBlank()) {
                     emptyList()
+                } else if (BuildConfig.ENABLE_COLD_START_OPT &&
+                    inFlight != null &&
+                    inFlight.first == contextKey &&
+                    current.searchQuery.isBlank()
+                ) {
+                    val awaited = try {
+                        inFlight.second.await()
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (_: Throwable) {
+                        emptyList()
+                    }
+                    if (key.colorTag != null) awaited.filter { it.colorTag == key.colorTag } else awaited
                 } else if (key.category != FileCategory.ALL && key.volumeKind == StorageVolumeKind.INTERNAL) {
                     val queried = repository.queryCategory(
                         category = key.category,
@@ -231,6 +325,110 @@ class FileManagerViewModel(application: Application, private val savedState: and
     private var suppressMediaObserverUntilMillis: Long = 0L
     @Volatile private var wifiServer: WifiTransferServer? = null
     private var unregisterMediaObserver: (() -> Unit)? = null
+    private var unregisterMemoryTrim: (() -> Unit)? = null
+
+    private val localSearchDebouncer = SearchDebouncer<LocalSearchRequest, List<FileItem>>(
+        scope = viewModelScope,
+        debounceMillis = 250L,
+        isBlank = { it.query.isBlank() },
+        requestIdentity = { it.copy(query = it.query.trim()) },
+        onStart = { req ->
+            _uiState.update { cur ->
+                if (cur.searchQuery.trim() == req.query.trim()) {
+                    cur.copy(isLoading = true, isSearchingPdfContent = req.searchInsidePdfContent)
+                } else cur
+            }
+        },
+        onCleared = {
+            if (_uiState.value.searchQuery.isBlank()) {
+                reloadCurrentList()
+            }
+        },
+        execute = { req ->
+            if (req.volumeKind == StorageVolumeKind.VAULT && !_uiState.value.isVaultUnlocked) {
+                emptyList()
+            } else {
+                val state = _uiState.value
+                val searched = repository.universalSearch(
+                    query = req.query,
+                    volumeKind = req.volumeKind,
+                    currentPath = req.path,
+                    searchInsidePdfAndText = req.searchInsidePdfContent,
+                    sortOrder = req.sortOrder,
+                    bookmarks = state.bookmarks,
+                    colorTags = state.colorTags
+                )
+                val filtered = if (req.colorTag != null) {
+                    searched.filter { it.colorTag == req.colorTag }
+                } else {
+                    searched
+                }
+                filtered.distinctBy { it.path }
+            }
+        },
+        onResult = { req, items ->
+            _uiState.update { current ->
+                val matchesActive = current.searchQuery.trim() == req.query.trim() &&
+                    current.currentPath == req.path &&
+                    current.currentVolumeKind == req.volumeKind &&
+                    current.activeCategoryFilter == req.category &&
+                    current.activeColorTagFilter == req.colorTag &&
+                    current.sortOrder == req.sortOrder &&
+                    current.showHiddenFiles == req.showHiddenFiles &&
+                    current.searchInsidePdfContent == req.searchInsidePdfContent &&
+                    !(req.volumeKind == StorageVolumeKind.VAULT && !current.isVaultUnlocked)
+                if (matchesActive) {
+                    current.copy(
+                        directoryItems = items,
+                        isLoading = false,
+                        isSearchingPdfContent = false
+                    ).syncActiveTab(itemsOverride = items)
+                } else {
+                    current
+                }
+            }
+        },
+        onError = { _, _ ->
+            _uiState.update { it.copy(isLoading = false, isSearchingPdfContent = false) }
+        }
+    )
+
+    private val globalSearchDebouncer = SearchDebouncer<GlobalSearchRequest, List<FileItem>>(
+        scope = viewModelScope,
+        debounceMillis = 350L,
+        isBlank = { it.query.isBlank() },
+        requestIdentity = { it.query.trim() to it.generation },
+        onStart = {
+            _uiState.update { it.copy(isGlobalSearching = true) }
+        },
+        onCleared = {
+            _uiState.update { it.copy(globalSearchResults = emptyList(), isGlobalSearching = false) }
+        },
+        execute = { req ->
+            repository.deepGlobalSearchStreaming(
+                query = req.query,
+                bookmarks = req.bookmarks,
+                colorTags = req.colorTags,
+                onPartialResults = { partial ->
+                    _uiState.update { cur ->
+                        if (req.generation == globalSearchGeneration && cur.showGlobalSearch && cur.globalSearchQuery.trim() == req.query.trim()) {
+                            cur.copy(globalSearchResults = partial)
+                        } else cur
+                    }
+                }
+            )
+        },
+        onResult = { req, results ->
+            _uiState.update { cur ->
+                if (req.generation == globalSearchGeneration && cur.showGlobalSearch && cur.globalSearchQuery.trim() == req.query.trim()) {
+                    cur.copy(globalSearchResults = results, isGlobalSearching = false)
+                } else cur
+            }
+        },
+        onError = { _, _ ->
+            _uiState.update { it.copy(isGlobalSearching = false) }
+        }
+    )
     private var pendingVaultSetupAfterUnlock: Boolean = false
     private val tabHistory = restored?.history.orEmpty().mapValues { ArrayDeque(it.value) }.toMutableMap()
     private val navBackStack: ArrayDeque<NavSnapshot> get() {
@@ -245,7 +443,7 @@ class FileManagerViewModel(application: Application, private val savedState: and
 
     private fun markSelfMediaWrite(durationMs: Long = 3500L) {
         suppressMediaObserverUntilMillis = System.currentTimeMillis() + durationMs
-        categoryLruCache.evictAll()
+        invalidateCategoryCaches()
     }
 
     @kotlinx.serialization.Serializable
@@ -275,7 +473,7 @@ class FileManagerViewModel(application: Application, private val savedState: and
                 if (revision > 0) {
                     val state = _uiState.value
                     val recent = repository.mergeRecentOutputs(state.recentFiles, state.bookmarks, state.colorTags)
-                    categoryLruCache.evictAll()
+                    invalidateCategoryCaches()
                     _uiState.update { it.copy(recentFiles = recent) }
                     if (state.currentDestination == AppDestination.BROWSE) refreshActiveListingLight()
                 }
@@ -307,11 +505,16 @@ class FileManagerViewModel(application: Application, private val savedState: and
                     if (System.currentTimeMillis() < suppressMediaObserverUntilMillis) {
                         return@launch
                     }
-                    categoryLruCache.evictAll()
+                    repository.invalidateAllCaches()
+                    invalidateCategoryCaches()
                     refreshActiveListingLight()
                 }
             }
         }
+        unregisterMemoryTrim = AeroFilesApplication.registerMemoryTrimListener { level ->
+            onAppTrimMemory(level)
+        }
+        coldStart.beginStartup()
         loadCachedSnapshotThenRefresh()
         schedulePostFirstFrameUpdateCheck()
     }
@@ -319,7 +522,7 @@ class FileManagerViewModel(application: Application, private val savedState: and
     private fun schedulePostFirstFrameUpdateCheck() {
         viewModelScope.launch(safeHandler) {
             withContext(Dispatchers.IO) {
-                runCatching { UpdateChecker.scheduleBackgroundUpdateChecks(getApplication()) }
+                runCatching { DistributionUpdater.scheduleOrCancelBackgroundChecks(getApplication()) }
             }
             if (!BuildConfig.ENABLE_SELF_UPDATER) return@launch
             delay(1600L)
@@ -339,7 +542,139 @@ class FileManagerViewModel(application: Application, private val savedState: and
         val mediaAccess: Boolean
     )
 
+    private data class StartupPrefsSnapshot(
+        val appearance: AppearanceSettings,
+        val categoryOrder: List<FileCategory>,
+        val homeSectionOrder: List<HomeSection>
+    )
+
     private fun loadCachedSnapshotThenRefresh() {
+        if (!BuildConfig.ENABLE_COLD_START_OPT) {
+            loadCachedSnapshotThenRefreshLegacy()
+            return
+        }
+        viewModelScope.launch(safeHandler) {
+            val envDeferred = async(Dispatchers.IO) {
+                InitialEnvSnapshot(
+                    internalRoot = Environment.getExternalStorageDirectory().absolutePath,
+                    downloadsPath = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).absolutePath,
+                    allAccess = repository.hasAllFilesAccess(),
+                    mediaAccess = repository.hasAnyReadableAccess()
+                )
+            }
+            val reads = loadStartupReadsConcurrently(
+                cacheTimeoutMillis = 500L,
+                loadEnv = {
+                    val env = envDeferred.await()
+                    StartupAccess(allAccess = env.allAccess, mediaAccess = env.mediaAccess)
+                },
+                loadAppearance = {
+                    coroutineScope {
+                        val appearanceDeferred = async {
+                            runCatching { dataStore.appearanceFlow.first() }.getOrNull()
+                        }
+                        val categoryOrderDeferred = async {
+                            runCatching { dataStore.categoryOrderFlow.first() }.getOrNull().orEmpty()
+                        }
+                        val homeOrderDeferred = async {
+                            runCatching { dataStore.homeSectionOrderFlow.first() }.getOrNull()
+                                ?: HomeSection.entries
+                        }
+                        val appearance = appearanceDeferred.await()
+                        if (appearance == null) null else StartupPrefsSnapshot(
+                            appearance = appearance,
+                            categoryOrder = categoryOrderDeferred.await(),
+                            homeSectionOrder = homeOrderDeferred.await()
+                        )
+                    }
+                },
+                loadCache = { storageCache.loadCachedSnapshot() },
+                cacheAllowed = { access -> coldStart.shouldAcceptCachedSnapshot(access) }
+            )
+            val env = envDeferred.await()
+            val rootPath = env.internalRoot
+            val dlPath = env.downloadsPath
+            cachedInternalRoot = rootPath
+            cachedDownloadsPath = dlPath
+            val initialCrumbs = buildBreadcrumbs(rootPath, rootPath)
+            val resolvedPrefs = reads.appearance
+            val resolvedAppearance = resolvedPrefs?.appearance
+            val start = initialDestination(resolvedAppearance?.startInFiles ?: false, restored?.destination)
+            val cached = reads.cached
+
+            coldStart.completeStartup(reads.access)
+
+            _uiState.update { state ->
+                val needsInitialPaths = state.currentPath.isBlank()
+                val updatedTabs = if (needsInitialPaths && state.browserTabs.isNotEmpty()) {
+                    val first = state.browserTabs[state.activeBrowserTabIndex].copy(
+                        currentPath = rootPath,
+                        pathBreadcrumbs = initialCrumbs
+                    )
+                    state.browserTabs.toMutableList().apply { set(state.activeBrowserTabIndex, first) }
+                } else {
+                    state.browserTabs
+                }
+                val resolvedCategoryOrder = resolvedPrefs?.categoryOrder ?: state.categoryOrder
+                val resolvedHomeOrder = resolvedPrefs?.homeSectionOrder ?: state.homeSectionOrder
+                val allowCache = reads.cacheAllowed && cached != null
+                state.copy(
+                    launchReady = true,
+                    currentDestination = if (state.currentDestination == AppDestination.HOME &&
+                        (needsInitialPaths || restored != null)) start else state.currentDestination,
+                    appearance = resolvedAppearance ?: state.appearance,
+                    showHiddenFiles = resolvedAppearance?.showHiddenFiles ?: state.showHiddenFiles,
+                    categoryOrder = resolvedCategoryOrder,
+                    homeSectionOrder = resolvedHomeOrder,
+                    hasAllFilesAccess = env.allAccess,
+                    hasMediaAccess = env.mediaAccess,
+                    currentPath = if (needsInitialPaths) rootPath else state.currentPath,
+                    pathBreadcrumbs = if (needsInitialPaths) initialCrumbs else state.pathBreadcrumbs,
+                    browserTabs = updatedTabs,
+                    volumes = when {
+                        !reads.cacheAllowed -> emptyList()
+                        allowCache && state.volumes.isEmpty() && cached.volumes.isNotEmpty() -> cached.volumes
+                        else -> state.volumes
+                    },
+                    categoryBuckets = when {
+                        !reads.cacheAllowed -> emptyList()
+                        allowCache && state.categoryBuckets.isEmpty() && cached.categoryBuckets.isNotEmpty() ->
+                            applyCategoryOrder(cached.categoryBuckets, resolvedCategoryOrder)
+                        else -> state.categoryBuckets
+                    },
+                    recentFiles = when {
+                        !reads.cacheAllowed -> emptyList()
+                        allowCache && state.recentFiles.isEmpty() && cached.recentFiles.isNotEmpty() -> cached.recentFiles
+                        else -> state.recentFiles
+                    }
+                )
+            }
+
+            if (reads.access.hasAnyReadable) {
+                refreshAll(force = true, fromPull = false, isInitial = true)
+            } else {
+                // Still load storage volume metadata (e.g., Vault/Bin/total capacity) without exposing stale files.
+                val gen = coldStart.beginRefresh(reads.access, isInitial = true)
+                coldStart.onRefreshFinished(gen, completed = true)
+                if (BuildConfig.ENABLE_COLD_START_OPT) {
+                    _idleWarmupReady.value = true
+                }
+                // Even without storage permissions, clear any stale cache state and keep volumes safe.
+                _uiState.update { it.copy(volumes = emptyList(), categoryBuckets = emptyList(), recentFiles = emptyList()) }
+            }
+        }.invokeOnCompletion { error ->
+            // A startup error must still let the user see the error banner.
+            if (error != null && error !is kotlinx.coroutines.CancellationException) {
+                coldStart.completeStartup(StartupAccess(allAccess = false, mediaAccess = false))
+                if (BuildConfig.ENABLE_COLD_START_OPT) {
+                    _idleWarmupReady.value = true
+                }
+                _uiState.update { it.copy(launchReady = true) }
+            }
+        }
+    }
+
+    private fun loadCachedSnapshotThenRefreshLegacy() {
         viewModelScope.launch(safeHandler) {
             val env = withContext(Dispatchers.IO) {
                 InitialEnvSnapshot(
@@ -354,9 +689,12 @@ class FileManagerViewModel(application: Application, private val savedState: and
             cachedInternalRoot = rootPath
             cachedDownloadsPath = dlPath
             val initialCrumbs = buildBreadcrumbs(rootPath, rootPath)
-            val start = initialDestination(dataStore.appearanceFlow.first().startInFiles, restored?.destination)
-
-            val cached = runCatching { storageCache.loadCachedSnapshot() }.getOrNull()
+            val startInFiles = try {
+                dataStore.appearanceFlow.first().startInFiles
+            } catch (_: java.io.IOException) {
+                false
+            }
+            val start = initialDestination(startInFiles, restored?.destination)
             _uiState.update { state ->
                 val needsInitialPaths = state.currentPath.isBlank()
                 val updatedTabs = if (needsInitialPaths && state.browserTabs.isNotEmpty()) {
@@ -369,13 +707,20 @@ class FileManagerViewModel(application: Application, private val savedState: and
                     state.browserTabs
                 }
                 state.copy(
+                    launchReady = true,
                     currentDestination = if (state.currentDestination == AppDestination.HOME &&
                         (needsInitialPaths || restored != null)) start else state.currentDestination,
                     hasAllFilesAccess = env.allAccess,
                     hasMediaAccess = env.mediaAccess,
                     currentPath = if (needsInitialPaths) rootPath else state.currentPath,
                     pathBreadcrumbs = if (needsInitialPaths) initialCrumbs else state.pathBreadcrumbs,
-                    browserTabs = updatedTabs,
+                    browserTabs = updatedTabs
+                )
+            }
+
+            val cached = runCatching { storageCache.loadCachedSnapshot() }.getOrNull()
+            _uiState.update { state ->
+                state.copy(
                     volumes = if (cached != null && state.volumes.isEmpty() && cached.volumes.isNotEmpty()) {
                         cached.volumes
                     } else {
@@ -394,6 +739,11 @@ class FileManagerViewModel(application: Application, private val savedState: and
                 )
             }
             refreshAll()
+        }.invokeOnCompletion { error ->
+            // A startup error must still let the user see the error banner.
+            if (error != null && error !is kotlinx.coroutines.CancellationException) {
+                _uiState.update { it.copy(launchReady = true) }
+            }
         }
     }
 
@@ -423,17 +773,40 @@ class FileManagerViewModel(application: Application, private val savedState: and
         )
     }
 
+    private fun <T> Flow<T>.dedupeIfColdStartOpt(): Flow<T> =
+        if (BuildConfig.ENABLE_COLD_START_OPT) distinctUntilChanged() else this
+
+    private var lastSyncedJanitorSignature: List<JanitorRule>? = null
+
     private fun observePreferences() {
         viewModelScope.launch {
-            dataStore.appearanceFlow.collect { appearance ->
-                val hiddenChanged = _uiState.value.showHiddenFiles != appearance.showHiddenFiles
+            dataStore.appearanceFlow.dedupeIfColdStartOpt().collect { appearance ->
+                val cur = _uiState.value
+                val hiddenChanged = cur.showHiddenFiles != appearance.showHiddenFiles
                 _uiState.update {
-                    it.copy(
-                        appearance = appearance,
-                        showHiddenFiles = appearance.showHiddenFiles
-                    )
+                    if (BuildConfig.ENABLE_COLD_START_OPT &&
+                        it.appearance == appearance &&
+                        it.showHiddenFiles == appearance.showHiddenFiles
+                    ) {
+                        it
+                    } else {
+                        it.copy(
+                            appearance = appearance,
+                            showHiddenFiles = appearance.showHiddenFiles
+                        )
+                    }
                 }
-                if (hiddenChanged) {
+                val canReloadOnHiddenChange = if (BuildConfig.ENABLE_COLD_START_OPT) {
+                    val after = _uiState.value
+                    after.launchReady && (
+                        after.currentDestination == AppDestination.BROWSE ||
+                            after.isDualPane ||
+                            after.searchQuery.isNotBlank()
+                        )
+                } else {
+                    true
+                }
+                if (hiddenChanged && canReloadOnHiddenChange) {
                     if (_uiState.value.isDualPane) reloadSecondaryPane()
                     pagingGeneration.update { it + 1L }
                     reloadCurrentList()
@@ -441,36 +814,59 @@ class FileManagerViewModel(application: Application, private val savedState: and
             }
         }
         viewModelScope.launch {
-            dataStore.bookmarksFlow.collect { bookmarks ->
-                _uiState.update { it.copy(bookmarks = bookmarks) }
+            dataStore.bookmarksFlow.dedupeIfColdStartOpt().collect { bookmarks ->
+                _uiState.update {
+                    if (BuildConfig.ENABLE_COLD_START_OPT && it.bookmarks == bookmarks) it
+                    else it.copy(bookmarks = bookmarks)
+                }
                 audioPlayer.syncBookmarkOnQueue(bookmarks)
             }
         }
         viewModelScope.launch {
-            dataStore.colorTagsFlow.collect { tags ->
-                _uiState.update { it.copy(colorTags = tags) }
-            }
-        }
-        viewModelScope.launch {
-            dataStore.ensureLatestDefaultRules()
-        }
-        viewModelScope.launch {
-            dataStore.janitorRulesFlow.collect { rules ->
-                _uiState.update { it.copy(janitorRules = rules) }
-                withContext(Dispatchers.IO) {
-                    JanitorScheduler.syncSchedules(getApplication(), rules)
+            dataStore.colorTagsFlow.dedupeIfColdStartOpt().collect { tags ->
+                _uiState.update {
+                    if (BuildConfig.ENABLE_COLD_START_OPT && it.colorTags == tags) it
+                    else it.copy(colorTags = tags)
                 }
             }
         }
         viewModelScope.launch {
-            dataStore.janitorLogsFlow.collect { logs ->
-                _uiState.update { it.copy(janitorLogs = logs) }
+            if (BuildConfig.ENABLE_COLD_START_OPT) {
+                delay(1200L)
+            }
+            dataStore.ensureLatestDefaultRules()
+        }
+        viewModelScope.launch {
+            dataStore.janitorRulesFlow.dedupeIfColdStartOpt().collect { rules ->
+                _uiState.update {
+                    if (BuildConfig.ENABLE_COLD_START_OPT && it.janitorRules == rules) it
+                    else it.copy(janitorRules = rules)
+                }
+                if (!BuildConfig.ENABLE_COLD_START_OPT) {
+                    withContext(Dispatchers.IO) {
+                        JanitorScheduler.syncSchedules(getApplication(), rules)
+                    }
+                } else if (lastSyncedJanitorRulesNeedSync(rules)) {
+                    delay(900L)
+                    withContext(Dispatchers.IO) {
+                        JanitorScheduler.syncSchedules(getApplication(), rules)
+                    }
+                }
             }
         }
         viewModelScope.launch {
-            dataStore.categoryOrderFlow.collect { order ->
+            dataStore.janitorLogsFlow.dedupeIfColdStartOpt().collect { logs ->
+                _uiState.update {
+                    if (BuildConfig.ENABLE_COLD_START_OPT && it.janitorLogs == logs) it
+                    else it.copy(janitorLogs = logs)
+                }
+            }
+        }
+        viewModelScope.launch {
+            dataStore.categoryOrderFlow.dedupeIfColdStartOpt().collect { order ->
                 _uiState.update { state ->
-                    state.copy(
+                    if (BuildConfig.ENABLE_COLD_START_OPT && state.categoryOrder == order) state
+                    else state.copy(
                         categoryOrder = order,
                         categoryBuckets = applyCategoryOrder(state.categoryBuckets, order)
                     )
@@ -478,8 +874,11 @@ class FileManagerViewModel(application: Application, private val savedState: and
             }
         }
         viewModelScope.launch {
-            dataStore.homeSectionOrderFlow.collect { order ->
-                _uiState.update { it.copy(homeSectionOrder = order) }
+            dataStore.homeSectionOrderFlow.dedupeIfColdStartOpt().collect { order ->
+                _uiState.update {
+                    if (BuildConfig.ENABLE_COLD_START_OPT && it.homeSectionOrder == order) it
+                    else it.copy(homeSectionOrder = order)
+                }
             }
         }
         viewModelScope.launch(safeHandler) {
@@ -487,10 +886,24 @@ class FileManagerViewModel(application: Application, private val savedState: and
                 if (error !is java.io.IOException) return@retryWhen false
                 kotlinx.coroutines.delay(2000)
                 true
-            }.collect { vs ->
-                _uiState.update { it.copy(vaultSettings = vs) }
+            }.dedupeIfColdStartOpt().collect { vs ->
+                _uiState.update {
+                    if (BuildConfig.ENABLE_COLD_START_OPT && it.vaultSettings == vs) it
+                    else it.copy(vaultSettings = vs)
+                }
             }
         }
+    }
+
+    private fun lastSyncedJanitorRulesNeedSync(rules: List<JanitorRule>): Boolean {
+        val prev = lastSyncedJanitorSignature
+        if (prev == null && rules.none { it.isEnabled }) {
+            lastSyncedJanitorSignature = rules
+            return false
+        }
+        if (prev == rules) return false
+        lastSyncedJanitorSignature = rules
+        return true
     }
 
     private fun observeTransferService() {
@@ -540,14 +953,22 @@ class FileManagerViewModel(application: Application, private val savedState: and
                 if (state.isDualPane) reloadSecondaryPane()
             }
             AppDestination.HOME -> {
+                if (BuildConfig.ENABLE_COLD_START_OPT && refreshJob?.isActive == true) return
                 val now = System.currentTimeMillis()
                 if (now - lastLightHomeRefreshAtMillis < 10_000L) return
                 lastLightHomeRefreshAtMillis = now
                 viewModelScope.launch(safeHandler) {
+                    val accessBefore = coldStart.lastObservedAccess
                     val volumesDeferred = async { repository.loadStorageVolumes() }
                     val inventoryDeferred = async { repository.loadDeviceInventory(state.bookmarks, state.colorTags) }
                     val volumes = volumesDeferred.await()
                     val inventory = inventoryDeferred.await()
+                    if (BuildConfig.ENABLE_COLD_START_OPT &&
+                        coldStart.lastObservedAccess != accessBefore &&
+                        coldStart.lastObservedAccess?.hasAnyReadable != true
+                    ) {
+                        return@launch
+                    }
                     _uiState.update { s ->
                         s.copy(
                             volumes = volumes,
@@ -568,13 +989,230 @@ class FileManagerViewModel(application: Application, private val savedState: and
 
     fun refreshAll() = refreshAll(force = true)
 
-    fun refreshAll(force: Boolean) {
+    private val _pullRefreshing = MutableStateFlow(false)
+    val pullRefreshing = _pullRefreshing.asStateFlow()
+
+    fun refreshFromPull() {
+        if (!_pullRefreshing.compareAndSet(false, true)) return
+        repository.invalidateAllCaches()
+        refreshAll(force = true, fromPull = true)
+        val job = refreshJob
+        if (job == null) {
+            _pullRefreshing.value = false
+        } else {
+            job.invokeOnCompletion { _pullRefreshing.value = false }
+        }
+    }
+
+    fun refreshAll(force: Boolean) = refreshAll(force, fromPull = false, isInitial = false)
+
+    private fun refreshAll(force: Boolean, fromPull: Boolean, isInitial: Boolean = false) {
+        if (!BuildConfig.ENABLE_COLD_START_OPT) {
+            refreshAllLegacy(force = force, fromPull = fromPull)
+            return
+        }
+        if (!force && coldStart.shouldBlockResumeBeforeStartup()) {
+            return
+        }
+        if (!force) {
+            viewModelScope.launch(safeHandler) {
+                val checked = withContext(Dispatchers.IO) {
+                    StartupAccess(
+                        allAccess = repository.hasAllFilesAccess(),
+                        mediaAccess = repository.hasAnyReadableAccess()
+                    )
+                }
+                val previous = coldStart.lastObservedAccess
+                val revoked = coldStart.didPermissionRevoke(previous, checked)
+                if (revoked) {
+                    handlePermissionRevocation(checked)
+                    if (!checked.hasAnyReadable) {
+                        return@launch
+                    }
+                    launchCoordinatedRefresh(checked, fromPull = false, isInitial = false, force = true)
+                    return@launch
+                }
+                if (!checked.allAccess) {
+                    cleanupLoader.onPermissionChanged(hasAccess = false)
+                    messagingLoader.onPermissionChanged(hasAccess = false)
+                }
+                if (!coldStart.shouldStartRefresh(force = false, access = checked)) {
+                    coldStart.recordAccess(checked)
+                    _uiState.update {
+                        if (it.hasAllFilesAccess == checked.allAccess && it.hasMediaAccess == checked.mediaAccess) {
+                            it
+                        } else {
+                            it.copy(hasAllFilesAccess = checked.allAccess, hasMediaAccess = checked.mediaAccess)
+                        }
+                    }
+                    return@launch
+                }
+                launchCoordinatedRefresh(checked, fromPull = false, isInitial = false, force = false)
+            }
+            return
+        }
+        val knownAccess = coldStart.lastObservedAccess
+        launchCoordinatedRefresh(knownAccess, fromPull = fromPull, isInitial = isInitial, force = true)
+    }
+
+    private fun handlePermissionRevocation(current: StartupAccess, cancelRefreshJob: Boolean = true) {
+        if (cancelRefreshJob) {
+            refreshJob?.cancel()
+        }
+        listJob?.cancel()
+        inFlightDirectoryLoad = null
+        loadedContextKey = null
+        invalidateCategoryCaches()
+        repository.invalidateAllCaches()
+        coldStart.recordAccess(current)
+        if (!current.allAccess) {
+            cleanupLoader.onPermissionChanged(hasAccess = false)
+            messagingLoader.onPermissionChanged(hasAccess = false)
+        }
+        _uiState.update { state ->
+            val clearDirectory = !current.hasAnyReadable && state.currentVolumeKind != StorageVolumeKind.VAULT
+            state.copy(
+                hasAllFilesAccess = current.allAccess,
+                hasMediaAccess = current.mediaAccess,
+                volumes = if (!current.hasAnyReadable) emptyList() else state.volumes,
+                categoryBuckets = if (!current.hasAnyReadable) emptyList() else state.categoryBuckets,
+                recentFiles = if (!current.hasAnyReadable) emptyList() else state.recentFiles,
+                directoryItems = if (clearDirectory) emptyList() else state.directoryItems,
+                isLoading = if (clearDirectory) false else state.isLoading
+            )
+        }
+        if (!current.hasAnyReadable) {
+            pagingGeneration.update { it + 1L }
+        }
+    }
+
+    private fun launchCoordinatedRefresh(
+        precheckedAccess: StartupAccess?,
+        fromPull: Boolean,
+        isInitial: Boolean,
+        force: Boolean
+    ) {
+        lastFullRefreshAtMillis = System.currentTimeMillis()
+        invalidateCategoryCaches()
+        refreshJob?.cancel()
+
+        val initialGen = coldStart.beginRefresh(
+            access = precheckedAccess ?: StartupAccess(
+                allAccess = _uiState.value.hasAllFilesAccess,
+                mediaAccess = _uiState.value.hasMediaAccess
+            ),
+            isInitial = isInitial
+        )
+        refreshJob = viewModelScope.launch(safeHandler) {
+            var completedSuccessfully = false
+            try {
+                val access = precheckedAccess ?: withContext(Dispatchers.IO) {
+                    StartupAccess(
+                        allAccess = repository.hasAllFilesAccess(),
+                        mediaAccess = repository.hasAnyReadableAccess()
+                    )
+                }
+                if (coldStart.refreshGeneration != initialGen) return@launch
+                val previous = coldStart.lastObservedAccess
+                val permissionDowngraded = coldStart.didPermissionRevoke(previous, access)
+                if (permissionDowngraded) {
+                    handlePermissionRevocation(access, cancelRefreshJob = false)
+                    if (!access.hasAnyReadable) return@launch
+                } else if (!coldStart.isRefreshCurrent(initialGen, access)) {
+                    return@launch
+                }
+                coldStart.recordAccess(access)
+                if (!access.allAccess) {
+                    cleanupLoader.onPermissionChanged(hasAccess = false)
+                    messagingLoader.onPermissionChanged(hasAccess = false)
+                }
+                _uiState.update {
+                    if (it.hasAllFilesAccess == access.allAccess && it.hasMediaAccess == access.mediaAccess) {
+                        it
+                    } else {
+                        it.copy(
+                            hasAllFilesAccess = access.allAccess,
+                            hasMediaAccess = access.mediaAccess
+                        )
+                    }
+                }
+
+                val state = _uiState.value
+                val prioritizeVisibleFolder = fromPull || (
+                    access.hasAnyReadable && coldStart.shouldReloadDirectoryOnRefresh(
+                        isBrowseActive = state.currentDestination == AppDestination.BROWSE,
+                        isDualPane = state.isDualPane,
+                        hasSearchQuery = state.searchQuery.isNotBlank()
+                    )
+                    )
+                // Start the visible folder listing immediately alongside volume/inventory queries
+                // when opening in Files or dual-pane so directory rows appear without waiting.
+                if (prioritizeVisibleFolder) {
+                    loadedContextKey = null
+                    reloadCurrentList(silent = fromPull && state.directoryItems.isNotEmpty())
+                    if (state.isDualPane) reloadSecondaryPane()
+                }
+
+                val volumesDeferred = async { repository.loadStorageVolumes() }
+                val inventoryDeferred = async { repository.loadDeviceInventory(state.bookmarks, state.colorTags) }
+                val volumes = volumesDeferred.await()
+                val inventory = inventoryDeferred.await()
+
+                if (!isActive || !coldStart.isRefreshCurrent(initialGen, access)) return@launch
+
+                _uiState.update { s ->
+                    s.copy(
+                        volumes = if (access.hasAnyReadable) volumes else emptyList(),
+                        categoryBuckets = if (access.hasAnyReadable) applyCategoryOrder(inventory.buckets, s.categoryOrder) else emptyList(),
+                        recentFiles = if (access.hasAnyReadable) inventory.recentFiles else emptyList()
+                    )
+                }
+                if (access.hasAnyReadable) {
+                    storageCache.saveSnapshot(
+                        volumes = volumes,
+                        categoryBuckets = inventory.buckets,
+                        recentFiles = inventory.recentFiles
+                    )
+                }
+
+                if (prioritizeVisibleFolder && fromPull) {
+                    listJob?.join()
+                }
+                completedSuccessfully = true
+
+                // Cold-start policy skips forced cleaner walks and search index warming here.
+                if (coldStart.shouldRunHeavyBackgroundOnRefresh(force)) {
+                    val nowBg = System.currentTimeMillis()
+                    lastHeavyBackgroundScanAtMillis = nowBg
+                    val cleanupDeferred = async { repository.scanCleanupSuggestions() }
+                    val clutterDeferred = async { if (access.allAccess) messagingCleaner.scanMessagingClutter() else emptyList() }
+                    val cleanup = cleanupDeferred.await()
+                    val clutter = clutterDeferred.await()
+                    _uiState.update { s ->
+                        s.copy(
+                            cleanupSuggestions = cleanup,
+                            messagingClutter = clutter
+                        )
+                    }
+                    val latest = _uiState.value
+                    repository.warmSearchIndex(latest.bookmarks, latest.colorTags)
+                }
+            } finally {
+                coldStart.onRefreshFinished(initialGen, completed = completedSuccessfully)
+                if (BuildConfig.ENABLE_COLD_START_OPT && (isInitial || completedSuccessfully)) {
+                    _idleWarmupReady.value = true
+                }
+            }
+        }
+    }
+
+    private fun refreshAllLegacy(force: Boolean, fromPull: Boolean) {
         val now = System.currentTimeMillis()
         if (!force && lastFullRefreshAtMillis > 0L && (now - lastFullRefreshAtMillis) < 3000L) {
             return
         }
         lastFullRefreshAtMillis = now
-        categoryLruCache.evictAll()
+        invalidateCategoryCaches()
 
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch(safeHandler) {
@@ -611,8 +1249,12 @@ class FileManagerViewModel(application: Application, private val savedState: and
                 recentFiles = inventory.recentFiles
             )
             loadedContextKey = null
-            reloadCurrentList()
+            reloadCurrentList(silent = fromPull && _uiState.value.directoryItems.isNotEmpty())
             if (_uiState.value.isDualPane) reloadSecondaryPane()
+            if (fromPull) {
+                listJob?.join()
+                return@launch
+            }
 
             // Non-blocking secondary background scans (throttled to avoid re-walking thousands of files on every quick edit)
             val nowBg = System.currentTimeMillis()
@@ -789,7 +1431,16 @@ class FileManagerViewModel(application: Application, private val savedState: and
             )
         }
         if (leavingVault) pagingGeneration.update { it + 1L }
-        if (destination == AppDestination.BROWSE) reloadCurrentList()
+        val skipBrowseReload = !leavingVault && com.expressive.files.ui.components.shouldSkipDestinationBrowseReload(
+            enableOpt = BuildConfig.ENABLE_COLD_START_OPT,
+            leavingVault = leavingVault,
+            hasMatchingLoadedContext = loadedContextKey == current.toContextKey(),
+            searchQueryBlank = current.searchQuery.isBlank(),
+            hasLoadedItemsOrIdle = current.directoryItems.isNotEmpty() || !current.isLoading
+        )
+        if (destination == AppDestination.BROWSE && !skipBrowseReload) {
+            reloadCurrentList(silent = current.directoryItems.isNotEmpty())
+        }
     }
 
     fun openVolume(volume: StorageVolumeInfo, requireBiometricUnlock: () -> Unit) {
@@ -831,48 +1482,85 @@ class FileManagerViewModel(application: Application, private val savedState: and
         switchToCategory(category = category, jumpToBrowser = false)
     }
 
+    private fun onAppTrimMemory(level: Int) {
+        @Suppress("DEPRECATION")
+        when {
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_MODERATE -> {
+                invalidateCategoryCaches()
+            }
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+                level == android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> {
+                categoryLruCache.trimToSize(categoryLruCache.maxSize() / 2)
+            }
+        }
+        repository.trimMemoryCaches(level)
+        audioPlayer.trimMemoryCaches(level)
+    }
+
     private fun switchToCategory(category: FileCategory, jumpToBrowser: Boolean) {
         val internalRoot = resolveInternalRootFallback()
-        val cachedRaw = if (category != FileCategory.ALL) categoryLruCache.get(category) else null
         val currentState = _uiState.value
+        ++activeCategoryGeneration
+        val cacheKey = if (category != FileCategory.ALL) CategoryCacheKey(category, currentState.sortOrder) else null
+        val cachedSorted = cacheKey?.let { categoryLruCache.get(it) }
+        val cacheAgeMs = cacheKey?.let { key ->
+            categoryLoadedAtMillis[key]?.let { ts -> (System.currentTimeMillis() - ts).coerceAtLeast(0L) }
+        } ?: Long.MAX_VALUE
         if (jumpToBrowser || category != currentState.activeCategoryFilter) {
             pushNavSnapshot(currentState)
         }
-        val cachedSorted = if (cachedRaw != null) {
-            val tag = if (jumpToBrowser) null else currentState.activeColorTagFilter
-            val sorted = repository.sortItems(cachedRaw, currentState.sortOrder).distinctBy { it.path }
-            if (tag != null) sorted.filter { it.colorTag == tag } else sorted
+        val tag = if (jumpToBrowser) null else currentState.activeColorTagFilter
+        val filteredCached = if (cachedSorted != null) {
+            if (tag != null) cachedSorted.filter { it.colorTag == tag } else cachedSorted
         } else {
             emptyList()
         }
+        val freshCacheHit = tag == null && com.expressive.files.ui.components.shouldServeCategoryFromFreshCache(
+            enableOpt = BuildConfig.ENABLE_COLD_START_OPT,
+            hasCachedItems = cachedSorted != null,
+            cacheAgeMillis = cacheAgeMs,
+            freshnessTtlMillis = 8_000L,
+            isRecents = category == FileCategory.RECENTS
+        )
 
         val leavingVault = jumpToBrowser && currentState.currentVolumeKind == StorageVolumeKind.VAULT
         if (leavingVault) cleanupVaultPreviewCache()
+        localSearchDebouncer.invalidate()
+        localSearchGeneration++
         loadedContextKey = null
+
+        val targetPath = if (jumpToBrowser) internalRoot else currentState.currentPath
+        val targetVolumeKind = if (jumpToBrowser) StorageVolumeKind.INTERNAL else currentState.currentVolumeKind
+        val targetQuery = if (jumpToBrowser) "" else currentState.searchQuery
+        val samePagingKey = currentState.currentPath == targetPath &&
+            currentState.currentVolumeKind == targetVolumeKind &&
+            currentState.activeCategoryFilter == category &&
+            currentState.activeColorTagFilter == tag &&
+            currentState.searchQuery == targetQuery
 
         _uiState.update { state ->
             val updatedCategoryStates = if (category == FileCategory.ALL) {
                 state.categoryStates
-            } else if (cachedRaw != null) {
-                state.categoryStates + (category to CategoryUiState(isLoading = false, items = cachedSorted))
+            } else if (cachedSorted != null) {
+                state.categoryStates + (category to CategoryUiState(isLoading = false, items = filteredCached))
             } else {
                 state.categoryStates + (category to CategoryUiState(isLoading = true, items = emptyList()))
             }
 
-            val nextItems = if (category != FileCategory.ALL) cachedSorted else emptyList()
+            val nextItems = if (category != FileCategory.ALL) filteredCached else emptyList()
             val nextState = state.copy(
                 currentDestination = if (jumpToBrowser) AppDestination.BROWSE else state.currentDestination,
                 currentVolumeId = if (jumpToBrowser) "internal" else state.currentVolumeId,
-                currentVolumeKind = if (jumpToBrowser) StorageVolumeKind.INTERNAL else state.currentVolumeKind,
-                currentPath = if (jumpToBrowser) internalRoot else state.currentPath,
+                currentVolumeKind = targetVolumeKind,
+                currentPath = targetPath,
                 pathBreadcrumbs = if (jumpToBrowser) buildBreadcrumbs(internalRoot, internalRoot) else state.pathBreadcrumbs,
                 activeCategoryFilter = category,
-                activeColorTagFilter = if (jumpToBrowser) null else state.activeColorTagFilter,
-                searchQuery = if (jumpToBrowser) "" else state.searchQuery,
+                activeColorTagFilter = tag,
+                searchQuery = targetQuery,
                 selectedPaths = emptySet(),
                 categoryStates = updatedCategoryStates,
                 directoryItems = nextItems,
-                isLoading = if (category != FileCategory.ALL) cachedRaw == null else true,
+                isLoading = if (category != FileCategory.ALL) cachedSorted == null else true,
                 isVaultUnlocked = if (jumpToBrowser) {
                     false
                 } else {
@@ -880,13 +1568,17 @@ class FileManagerViewModel(application: Application, private val savedState: and
                 },
                 hasBackHistory = navBackStack.isNotEmpty()
             ).syncActiveTab(itemsOverride = nextItems)
-            if (category != FileCategory.ALL && cachedRaw != null) {
+            if (category != FileCategory.ALL && cachedSorted != null) {
                 loadedContextKey = nextState.toContextKey()
             }
             nextState
         }
-        pagingGeneration.update { it + 1L }
-        reloadCurrentList(silent = cachedRaw != null)
+        if (!BuildConfig.ENABLE_COLD_START_OPT || samePagingKey || leavingVault) {
+            pagingGeneration.update { it + 1L }
+        }
+        if (!freshCacheHit) {
+            reloadCurrentList(silent = cachedSorted != null)
+        }
     }
 
     fun addBrowserTab() {
@@ -1260,14 +1952,51 @@ class FileManagerViewModel(application: Application, private val savedState: and
     }
 
     fun updateSearchQuery(query: String) {
-        _uiState.update { it.copy(searchQuery = query).syncActiveTab() }
-        reloadCurrentList()
+        val next = _uiState.updateAndGetCompat { it.copy(searchQuery = query).syncActiveTab() }
+        if (query.isBlank()) {
+            localSearchDebouncer.update(next.toLocalSearchRequest())
+        } else {
+            listJob?.cancel()
+            localSearchDebouncer.update(next.toLocalSearchRequest())
+        }
+    }
+
+    fun submitSearchQuery() {
+        val state = _uiState.value
+        if (state.searchQuery.isBlank()) {
+            localSearchDebouncer.submitNow(state.toLocalSearchRequest())
+        } else {
+            listJob?.cancel()
+            localSearchDebouncer.submitNow(state.toLocalSearchRequest())
+        }
     }
 
     fun toggleSearchInsidePdf() {
-        _uiState.update { it.copy(searchInsidePdfContent = !it.searchInsidePdfContent) }
-        if (_uiState.value.searchQuery.isNotBlank()) reloadCurrentList()
+        val next = _uiState.updateAndGetCompat { it.copy(searchInsidePdfContent = !it.searchInsidePdfContent) }
+        if (next.searchQuery.isNotBlank()) {
+            localSearchDebouncer.submitNow(next.toLocalSearchRequest())
+        }
     }
+
+    private inline fun <T> MutableStateFlow<T>.updateAndGetCompat(transform: (T) -> T): T {
+        while (true) {
+            val prev = value
+            val next = transform(prev)
+            if (compareAndSet(prev, next)) return next
+        }
+    }
+
+    private fun FileManagerUiState.toLocalSearchRequest() = LocalSearchRequest(
+        query = searchQuery,
+        path = currentPath,
+        volumeKind = currentVolumeKind,
+        category = activeCategoryFilter,
+        colorTag = activeColorTagFilter,
+        sortOrder = sortOrder,
+        showHiddenFiles = showHiddenFiles,
+        searchInsidePdfContent = searchInsidePdfContent,
+        generation = localSearchGeneration
+    )
 
     fun setSortOrder(order: SortOrder) {
         loadedContextKey = null
@@ -1300,7 +2029,11 @@ class FileManagerViewModel(application: Application, private val savedState: and
     }
 
     fun toggleStorageCardExpanded() {
-        _uiState.update { it.copy(isStorageCardExpanded = !it.isStorageCardExpanded) }
+        val expanding = !_uiState.value.isStorageCardExpanded
+        _uiState.update { it.copy(isStorageCardExpanded = expanding) }
+        if (BuildConfig.ENABLE_COLD_START_OPT && expanding && _uiState.value.hasAllFilesAccess) {
+            cleanupLoader.ensureLoaded(hasAccess = true, force = false)
+        }
     }
 
     fun setSelectionPaths(paths: Set<String>) {
@@ -1548,19 +2281,62 @@ class FileManagerViewModel(application: Application, private val savedState: and
         if (state.currentVolumeKind != StorageVolumeKind.TRASH) return
         val allPaths = state.directoryItems.map { it.path }
         if (allPaths.isEmpty()) return
+        shredExactFromTrash(allPaths)
+    }
+
+    fun shredExactFromTrash(expectedPaths: List<String>) {
+        val state = _uiState.value
+        if (state.currentVolumeKind != StorageVolumeKind.TRASH) return
+        if (state.searchQuery.isNotBlank() ||
+            state.activeColorTagFilter != null ||
+            state.activeCategoryFilter != FileCategory.ALL
+        ) {
+            return
+        }
+        val expectedSet = expectedPaths.toSet()
+        if (expectedSet.isEmpty() || _isBinDeleteInFlight.value) return
+        _isBinDeleteInFlight.value = true
         viewModelScope.launch(safeHandler) {
-            markSelfMediaWrite()
-            val res = repository.shredPermanently(allPaths)
-            _uiState.update {
-                it.copy(
-                    selectedPaths = emptySet(),
-                    statusBanner = res.fold(
-                        onSuccess = { n -> "Permanently deleted $n item(s) from Bin" },
-                        onFailure = { e -> "Delete failed: ${e.message}" }
+            try {
+                markSelfMediaWrite()
+                val currentTrashPaths = repository.listDirectory(
+                    dirPath = state.currentPath,
+                    volumeKind = StorageVolumeKind.TRASH,
+                    sortOrder = state.sortOrder,
+                    bookmarks = state.bookmarks,
+                    colorTags = state.colorTags,
+                    showHiddenFiles = state.showHiddenFiles
+                ).mapTo(HashSet()) { it.path }
+
+                val verifiedTargets = expectedPaths.filter { it in currentTrashPaths }
+                if (verifiedTargets.isEmpty()) {
+                    _uiState.update {
+                        it.copy(statusBanner = "Bin items changed before deletion completed")
+                    }
+                    refreshAll()
+                    return@launch
+                }
+
+                val res = repository.shredPermanently(verifiedTargets)
+                _uiState.update {
+                    it.copy(
+                        selectedPaths = emptySet(),
+                        statusBanner = res.fold(
+                            onSuccess = { n ->
+                                if (n == verifiedTargets.size) {
+                                    "Permanently deleted $n item(s) from Bin"
+                                } else {
+                                    "Permanently deleted $n of ${verifiedTargets.size} item(s) from Bin"
+                                }
+                            },
+                            onFailure = { e -> "Delete failed: ${e.message}" }
+                        )
                     )
-                )
+                }
+                refreshAll()
+            } finally {
+                _isBinDeleteInFlight.value = false
             }
-            refreshAll()
         }
     }
 
@@ -1948,7 +2724,30 @@ class FileManagerViewModel(application: Application, private val savedState: and
         }
     }
 
+    fun ensureCleanersLoaded(force: Boolean = false) {
+        if (!BuildConfig.ENABLE_COLD_START_OPT) return
+        val hasAccess = _uiState.value.hasAllFilesAccess
+        cleanupLoader.ensureLoaded(hasAccess = hasAccess, force = force)
+        messagingLoader.ensureLoaded(hasAccess = hasAccess, force = force)
+    }
+
+    fun retryCleanupScan() {
+        if (!BuildConfig.ENABLE_COLD_START_OPT) return
+        cleanupLoader.ensureLoaded(hasAccess = _uiState.value.hasAllFilesAccess, force = true)
+    }
+
+    fun retryMessagingScan() {
+        if (!BuildConfig.ENABLE_COLD_START_OPT) return
+        messagingLoader.ensureLoaded(hasAccess = _uiState.value.hasAllFilesAccess, force = true)
+    }
+
     fun toggleCleanupSuggestion(id: String) {
+        if (BuildConfig.ENABLE_COLD_START_OPT) {
+            cleanupLoader.replaceItems { list ->
+                list.map { s -> if (s.id == id) s.copy(selected = !s.selected) else s }
+            }
+            return
+        }
         _uiState.update { state ->
             state.copy(
                 cleanupSuggestions = state.cleanupSuggestions.map { s ->
@@ -1975,11 +2774,21 @@ class FileManagerViewModel(application: Application, private val savedState: and
                 )
             }
             refreshAll()
+            if (BuildConfig.ENABLE_COLD_START_OPT && _uiState.value.hasAllFilesAccess) {
+                cleanupLoader.ensureLoaded(hasAccess = true, force = true)
+            }
         }
     }
 
     fun toggleMessagingGroup(id: String) {
         if (_uiState.value.messagingCleaning) return
+        if (BuildConfig.ENABLE_COLD_START_OPT) {
+            _uiState.update { it.copy(messagingStatus = null) }
+            messagingLoader.replaceItems { list ->
+                list.map { g -> if (g.id == id) g.copy(selected = !g.selected) else g }
+            }
+            return
+        }
         _uiState.update { state ->
             state.copy(
                 messagingStatus = null,
@@ -2017,13 +2826,22 @@ class FileManagerViewModel(application: Application, private val savedState: and
                     onFailure = { "Cleaning stopped. ${it.message.orEmpty()}" }
                 )
                 if (result.getOrNull() == paths.size) {
-                    _uiState.update { s -> s.copy(messagingClutter = s.messagingClutter.filterNot { group ->
-                        selected.any { it.id == group.id }
-                    }) }
+                    if (BuildConfig.ENABLE_COLD_START_OPT) {
+                        messagingLoader.replaceItems { list ->
+                            list.filterNot { group -> selected.any { it.id == group.id } }
+                        }
+                    } else {
+                        _uiState.update { s -> s.copy(messagingClutter = s.messagingClutter.filterNot { group ->
+                            selected.any { it.id == group.id }
+                        }) }
+                    }
                 }
             } finally {
                 _uiState.update { it.copy(messagingCleaning = false, messagingStatus = message, statusBanner = message) }
                 refreshAll()
+                if (BuildConfig.ENABLE_COLD_START_OPT && _uiState.value.hasAllFilesAccess) {
+                    messagingLoader.ensureLoaded(hasAccess = true, force = true)
+                }
             }
         }
     }
@@ -2164,22 +2982,25 @@ class FileManagerViewModel(application: Application, private val savedState: and
     }
 
     fun openApkInspector() {
+        if (!DistributionPackages.supportsApkInspector) return
         viewModelScope.launch {
-            val apps = apkTools.loadInstalledApps(includeSystem = false)
+            val apps = DistributionPackages.loadInstalledApps(getApplication(), includeSystem = false)
             _uiState.update { it.copy(installedApps = apps, activeSheet = ActiveSheet.ApkInspector) }
         }
     }
 
     fun exportApk(app: InstalledAppInfo) {
+        if (!DistributionPackages.supportsApkInspector) return
         viewModelScope.launch {
-            apkTools.exportApkToDownloads(app)
+            DistributionPackages.exportApkToDownloads(getApplication(), app)
                 .onSuccess { file -> showStatus("Exported ${file.name} to ${file.parent}") }
                 .onFailure { err -> showStatus("Export failed: ${err.message}") }
         }
     }
 
     fun installApk(app: InstalledAppInfo) {
-        apkTools.launchApkInstaller(File(app.apkPath))
+        if (!DistributionPackages.allowApkInstallIntents) return
+        DistributionPackages.launchApkInstaller(getApplication(), File(app.apkPath))
             .onFailure { err -> showStatus("Installer error: ${err.message}") }
     }
 
@@ -2306,10 +3127,10 @@ class FileManagerViewModel(application: Application, private val savedState: and
             )
         }
         viewModelScope.launch {
-            val res = UpdateChecker.checkLatestRelease()
+            val res = DistributionUpdater.checkLatestRelease()
             res.onSuccess { info ->
                 if (info != null) {
-                    UpdateChecker.showUpdateAvailableNotification(getApplication(), info)
+                    DistributionUpdater.showUpdateAvailableNotification(getApplication(), info)
                     _uiState.update { state ->
                         val sameVersion = state.updateState.availableUpdate?.versionTag == info.versionTag
                         state.copy(
@@ -2393,6 +3214,8 @@ class FileManagerViewModel(application: Application, private val savedState: and
     }
 
     fun closeGlobalSearch() {
+        globalSearchGeneration++
+        globalSearchDebouncer.invalidate()
         globalSearchJob?.cancel()
         _uiState.update {
             it.copy(
@@ -2403,30 +3226,27 @@ class FileManagerViewModel(application: Application, private val savedState: and
     }
 
     fun updateGlobalSearchQuery(query: String) {
-        _uiState.update { it.copy(globalSearchQuery = query) }
-        globalSearchJob?.cancel()
-        if (query.isBlank()) {
-            _uiState.update { it.copy(globalSearchResults = emptyList(), isGlobalSearching = false) }
-            return
-        }
-        globalSearchJob = viewModelScope.launch {
-            delay(60L)
-            _uiState.update { it.copy(isGlobalSearching = true) }
-            val current = _uiState.value
-            val results = repository.deepGlobalSearchStreaming(
+        val next = _uiState.updateAndGetCompat { it.copy(globalSearchQuery = query) }
+        globalSearchDebouncer.update(
+            GlobalSearchRequest(
                 query = query,
-                bookmarks = current.bookmarks,
-                colorTags = current.colorTags,
-                onPartialResults = { partial ->
-                    if (_uiState.value.globalSearchQuery == query) {
-                        _uiState.update { it.copy(globalSearchResults = partial) }
-                    }
-                }
+                bookmarks = next.bookmarks,
+                colorTags = next.colorTags,
+                generation = globalSearchGeneration
             )
-            if (_uiState.value.globalSearchQuery == query) {
-                _uiState.update { it.copy(globalSearchResults = results, isGlobalSearching = false) }
-            }
-        }
+        )
+    }
+
+    fun submitGlobalSearchQuery() {
+        val cur = _uiState.value
+        globalSearchDebouncer.submitNow(
+            GlobalSearchRequest(
+                query = cur.globalSearchQuery,
+                bookmarks = cur.bookmarks,
+                colorTags = cur.colorTags,
+                generation = globalSearchGeneration
+            )
+        )
     }
 
     fun openAppUpdateFromNotification() {
@@ -2700,7 +3520,7 @@ class FileManagerViewModel(application: Application, private val savedState: and
                 )
             }
 
-            val res = UpdateChecker.downloadUpdateApk(
+            val res = DistributionUpdater.downloadUpdateApk(
                 context = getApplication(),
                 update = updateInfo
             ) { frac, downloaded, total ->
@@ -2750,13 +3570,13 @@ class FileManagerViewModel(application: Application, private val savedState: and
         val ctx = getApplication<Application>()
         viewModelScope.launch(safeHandler) {
             val expected = _uiState.value.updateState.availableUpdate
-            val verification = ApkVerifier.verifyDownloadedApk(
+            val verification = DistributionUpdater.verifyDownloadedApk(
                 context = ctx,
                 apkFile = apkFile,
                 expectedSizeBytes = expected?.assetSizeBytes ?: 0L,
                 expectedSha256Hex = expected?.expectedSha256
             )
-            if (verification is ApkVerificationResult.Invalid) {
+            if (verification is UpdateVerificationOutcome.Rejected) {
                 _uiState.update {
                     it.copy(
                         updateState = it.updateState.copy(
@@ -2770,7 +3590,9 @@ class FileManagerViewModel(application: Application, private val savedState: and
                 }
                 return@launch
             }
-            if (!UpdateChecker.canRequestPackageInstalls(ctx)) {
+            if (!DistributionUpdater.canRequestPackageInstalls(ctx)) {
+                val permIntent = DistributionUpdater.buildInstallPermissionIntent(ctx)
+                if (permIntent == null) return@launch
                 _uiState.update {
                     it.copy(
                         updateState = it.updateState.copy(
@@ -2780,20 +3602,22 @@ class FileManagerViewModel(application: Application, private val savedState: and
                         statusBanner = "Enable 'Allow from this source' to finish installing the update"
                     )
                 }
-                onNeedInstallPermission(UpdateChecker.buildInstallPermissionIntent(ctx))
+                onNeedInstallPermission(permIntent)
                 return@launch
             }
+            val installIntent = DistributionUpdater.buildPackageInstallerIntent(ctx, apkFile) ?: return@launch
             _uiState.update {
                 it.copy(
                     activeSheet = ActiveSheet.None,
                     updateState = it.updateState.copy(awaitingInstallPermission = false)
                 )
             }
-            onLaunchInstaller(UpdateChecker.buildPackageInstallerIntent(ctx, apkFile))
+            onLaunchInstaller(installIntent)
         }
     }
 
     fun resumePendingUpdateInstall(onLaunchInstaller: (Intent) -> Unit) {
+        if (!BuildConfig.ENABLE_SELF_UPDATER) return
         val state = _uiState.value.updateState
         if (!state.awaitingInstallPermission) return
         val path = state.downloadedApkPath ?: return
@@ -2801,9 +3625,10 @@ class FileManagerViewModel(application: Application, private val savedState: and
         viewModelScope.launch(safeHandler) {
             val apkFile = File(path)
             val ready = withContext(Dispatchers.IO) {
-                apkFile.exists() && UpdateChecker.canRequestPackageInstalls(ctx)
+                apkFile.exists() && DistributionUpdater.canRequestPackageInstalls(ctx)
             }
             if (ready) {
+                val installIntent = DistributionUpdater.buildPackageInstallerIntent(ctx, apkFile) ?: return@launch
                 _uiState.update {
                     it.copy(
                         activeSheet = ActiveSheet.None,
@@ -2813,13 +3638,20 @@ class FileManagerViewModel(application: Application, private val savedState: and
                         )
                     )
                 }
-                onLaunchInstaller(UpdateChecker.buildPackageInstallerIntent(ctx, apkFile))
+                onLaunchInstaller(installIntent)
             }
         }
     }
 
     private fun reloadCurrentList(silent: Boolean = false) {
         listJob?.cancel()
+        val stateSnapshot = _uiState.value
+        if (stateSnapshot.searchQuery.isNotBlank()) {
+            localSearchDebouncer.submitNow(stateSnapshot.toLocalSearchRequest())
+            return
+        }
+        localSearchDebouncer.invalidate()
+        val requestCategoryGen = activeCategoryGeneration
         listJob = viewModelScope.launch(safeHandler) {
             val state = _uiState.value
             val requestCategory = state.activeCategoryFilter
@@ -2848,43 +3680,63 @@ class FileManagerViewModel(application: Application, private val savedState: and
                         val existing = current.categoryStates[requestCategory] ?: CategoryUiState()
                         current.categoryStates + (requestCategory to existing.copy(isLoading = true))
                     } else current.categoryStates
-                    current.copy(isLoading = true, categoryStates = nextCategoryStates)
+                    current.copy(isLoading = true, isSearchingPdfContent = false, categoryStates = nextCategoryStates)
                 }
             }
 
-            val items = when {
-                requestVolume == StorageVolumeKind.VAULT && !state.isVaultUnlocked -> emptyList()
-                requestQuery.isNotBlank() -> {
-                    _uiState.update { it.copy(isSearchingPdfContent = state.searchInsidePdfContent) }
-                    repository.universalSearch(
-                        query = requestQuery,
-                        volumeKind = requestVolume,
-                        currentPath = requestPath,
-                        searchInsidePdfAndText = state.searchInsidePdfContent,
-                        sortOrder = requestSortOrder,
-                        bookmarks = state.bookmarks,
-                        colorTags = state.colorTags
-                    )
+            val loaderDeferred = async {
+                when {
+                    requestVolume == StorageVolumeKind.VAULT && !state.isVaultUnlocked -> emptyList()
+                    requestQuery.isNotBlank() -> {
+                        repository.universalSearch(
+                            query = requestQuery,
+                            volumeKind = requestVolume,
+                            currentPath = requestPath,
+                            searchInsidePdfAndText = state.searchInsidePdfContent,
+                            sortOrder = requestSortOrder,
+                            bookmarks = state.bookmarks,
+                            colorTags = state.colorTags
+                        )
+                    }
+                    requestCategory != FileCategory.ALL && requestVolume == StorageVolumeKind.INTERNAL -> {
+                        val cacheKey = CategoryCacheKey(requestCategory, requestSortOrder)
+                        val queried = repository.queryCategory(
+                            category = requestCategory,
+                            sortOrder = requestSortOrder,
+                            bookmarks = state.bookmarks,
+                            colorTags = state.colorTags
+                        )
+                        if (com.expressive.files.ui.components.isCategoryResultCurrent(
+                                requestGen = requestCategoryGen,
+                                activeGen = activeCategoryGeneration,
+                                requestCategory = requestCategory,
+                                currentCategory = _uiState.value.activeCategoryFilter
+                            )
+                        ) {
+                            categoryLruCache.put(cacheKey, queried)
+                            categoryLoadedAtMillis[cacheKey] = System.currentTimeMillis()
+                        }
+                        queried
+                    }
+                    else -> {
+                        repository.listDirectory(
+                            dirPath = requestPath,
+                            volumeKind = requestVolume,
+                            sortOrder = requestSortOrder,
+                            bookmarks = state.bookmarks,
+                            colorTags = state.colorTags,
+                            showHiddenFiles = requestShowHidden
+                        )
+                    }
                 }
-                requestCategory != FileCategory.ALL && requestVolume == StorageVolumeKind.INTERNAL -> {
-                    val queried = repository.queryCategory(
-                        category = requestCategory,
-                        sortOrder = requestSortOrder,
-                        bookmarks = state.bookmarks,
-                        colorTags = state.colorTags
-                    )
-                    categoryLruCache.put(requestCategory, queried)
-                    queried
-                }
-                else -> {
-                    repository.listDirectory(
-                        dirPath = requestPath,
-                        volumeKind = requestVolume,
-                        sortOrder = requestSortOrder,
-                        bookmarks = state.bookmarks,
-                        colorTags = state.colorTags,
-                        showHiddenFiles = requestShowHidden
-                    )
+            }
+            inFlightDirectoryLoad = requestContextKey to loaderDeferred
+            val items = try {
+                loaderDeferred.await()
+            } finally {
+                val curFlight = inFlightDirectoryLoad
+                if (curFlight?.second === loaderDeferred) {
+                    inFlightDirectoryLoad = null
                 }
             }
             val filteredByTag = (if (requestColorTag != null) {
@@ -2907,6 +3759,13 @@ class FileManagerViewModel(application: Application, private val savedState: and
                 } else current.categoryStates
 
                 val isStillActiveRequest = current.activeCategoryFilter == requestCategory &&
+                    (requestCategory == FileCategory.ALL ||
+                        com.expressive.files.ui.components.isCategoryResultCurrent(
+                            requestGen = requestCategoryGen,
+                            activeGen = activeCategoryGeneration,
+                            requestCategory = requestCategory,
+                            currentCategory = current.activeCategoryFilter
+                        )) &&
                     current.currentPath == requestPath &&
                     current.searchQuery == requestQuery &&
                     current.currentVolumeKind == requestVolume &&
@@ -2915,16 +3774,33 @@ class FileManagerViewModel(application: Application, private val savedState: and
                     current.showHiddenFiles == requestShowHidden
 
                 if (isStillActiveRequest) {
+                    val visuallyEquivalent = BuildConfig.ENABLE_COLD_START_OPT &&
+                        loadedContextKey == requestContextKey &&
+                        requestQuery.isBlank() &&
+                        com.expressive.files.ui.components.areFileListsVisuallyEquivalent(
+                            current.directoryItems,
+                            filteredByTag
+                        )
                     if (requestQuery.isBlank()) {
                         loadedContextKey = requestContextKey
-                        shouldBumpPaging = true
+                        if (!visuallyEquivalent) {
+                            shouldBumpPaging = true
+                        }
                     }
-                    current.copy(
-                        directoryItems = filteredByTag,
-                        categoryStates = updatedCategoryStates,
-                        isLoading = false,
-                        isSearchingPdfContent = false
-                    ).syncActiveTab(itemsOverride = filteredByTag)
+                    if (visuallyEquivalent) {
+                        current.copy(
+                            categoryStates = updatedCategoryStates,
+                            isLoading = false,
+                            isSearchingPdfContent = false
+                        )
+                    } else {
+                        current.copy(
+                            directoryItems = filteredByTag,
+                            categoryStates = updatedCategoryStates,
+                            isLoading = false,
+                            isSearchingPdfContent = false
+                        ).syncActiveTab(itemsOverride = filteredByTag)
+                    }
                 } else {
                     current.copy(categoryStates = updatedCategoryStates)
                 }
@@ -3022,6 +3898,9 @@ class FileManagerViewModel(application: Application, private val savedState: and
     fun removeAudioQueueIndex(index: Int) = audioPlayer.removeFromQueue(index)
 
     override fun onCleared() {
+        localSearchDebouncer.close()
+        globalSearchDebouncer.close()
+        unregisterMemoryTrim?.invoke()
         unregisterMediaObserver?.invoke()
         mediaObserverJob?.cancel()
         audioPlayer.release()

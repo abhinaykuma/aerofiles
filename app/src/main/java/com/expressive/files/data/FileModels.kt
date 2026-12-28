@@ -418,7 +418,7 @@ enum class DocsCompressorMode(val title: String, val subtitle: String) {
 }
 
 enum class ImageEditMode(val title: String, val subtitle: String) {
-    TARGET_KB("Target KB Compressor", "Compress image to an exact target KB size"),
+    TARGET_KB("Target KB", "Shrink or enlarge the file to an exact size"),
     PIXEL_COMPRESS("Pixel Compressor", "Scale pixel resolution & compression density"),
     DIMENSION_RESIZE("Dimension Resizer", "Change exact width × height dimensions"),
     CONVERT_FORMAT("Format Converter", "Convert photos between JPG, JPEG, PNG, WEBP & BMP")
@@ -491,11 +491,20 @@ data class AudioPlaybackState(
 }
 
 @Immutable
+enum class CleanerLoadStatus {
+    IDLE,
+    SCANNING,
+    LOADED,
+    ERROR
+}
+
+@Immutable
 data class FileManagerUiState(
     val hasAllFilesAccess: Boolean = false,
     val hasMediaAccess: Boolean = false,
     val isLoading: Boolean = false,
     val isSearchingPdfContent: Boolean = false,
+    val launchReady: Boolean = false,
     val currentDestination: AppDestination = AppDestination.HOME,
     val currentVolumeId: String = "internal",
     val currentVolumeKind: StorageVolumeKind = StorageVolumeKind.INTERNAL,
@@ -524,10 +533,14 @@ data class FileManagerUiState(
     val homeSectionOrder: List<HomeSection> = HomeSection.entries,
     val hasBackHistory: Boolean = false,
     val cleanupSuggestions: List<CleanupSuggestion> = emptyList(),
+    val cleanupScanStatus: CleanerLoadStatus = CleanerLoadStatus.IDLE,
+    val cleanupScanError: String? = null,
     val duplicateGroups: List<DuplicateGroup> = emptyList(),
     val messagingCleaning: Boolean = false,
     val messagingStatus: String? = null,
     val messagingClutter: List<MessagingClutterGroup> = emptyList(),
+    val messagingScanStatus: CleanerLoadStatus = CleanerLoadStatus.IDLE,
+    val messagingScanError: String? = null,
     val installedApps: List<InstalledAppInfo> = emptyList(),
     val janitorRules: List<JanitorRule> = emptyList(),
     val janitorLogs: List<JanitorLogEntry> = emptyList(),

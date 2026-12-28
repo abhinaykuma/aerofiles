@@ -18,8 +18,13 @@ import android.os.Build
 import android.provider.OpenableColumns
 import androidx.exifinterface.media.ExifInterface
 import com.expressive.files.domain.fileops.AtomicFileOperations
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlin.math.max
+import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -59,6 +64,11 @@ data class CompressedImageResult(
     val outputBytes: Long,
     val width: Int,
     val height: Int
+)
+
+data class BatchImageConversionResult(
+    val outputs: List<CompressedImageResult>,
+    val failures: List<Pair<String, String>>
 )
 
 /**
@@ -262,7 +272,9 @@ object ImageProcessor {
             try {
                 val originalBytes = staged.sizeBytes
                 val baseName = staged.displayName
-                val targetBytes = (targetKb.coerceAtLeast(5)) * 1024L
+                require(targetKb in 1..999999)
+                val targetBytes = targetKb * 1024L
+                val webp = outputFormat == ImageOutputFormat.WEBP
                 var working: Bitmap = decodeOrientedBitmapFromStagedFile(staged.file, maxEdge = 3072)
                     ?: throw IllegalStateException("Unable to decode image (${staged.displayName})")
 
@@ -271,14 +283,14 @@ object ImageProcessor {
                     val fmt = resolveLossyFormat(outputFormat)
                     var bestBytes: ByteArray? = null
                     var attempts = 0
-                    while (attempts < 8) {
+                    while (attempts < 24) {
                         var low = 12
                         var high = 96
                         var localBest: ByteArray? = null
                         while (low <= high) {
                             val mid = (low + high) / 2
                             val encoded = encodeBitmap(cur, fmt, mid)
-                            if (encoded.size <= targetBytes) {
+                            if (fitsImageTarget(encoded.size, targetBytes, webp)) {
                                 localBest = encoded
                                 low = mid + 1
                             } else {
@@ -291,11 +303,11 @@ object ImageProcessor {
                         }
                         val minAt10 = encodeBitmap(cur, fmt, 10)
                         bestBytes = minAt10
-                        if (minAt10.size <= targetBytes || cur.width <= 120 || cur.height <= 120) {
+                        if (fitsImageTarget(minAt10.size, targetBytes, webp) || maxOf(cur.width, cur.height) <= 32) {
                             break
                         }
-                        val nextW = (cur.width * 0.80f).toInt().coerceAtLeast(96)
-                        val nextH = (cur.height * 0.80f).toInt().coerceAtLeast(96)
+                        val nextW = (cur.width * 0.80f).toInt().coerceAtLeast(1)
+                        val nextH = (cur.height * 0.80f).toInt().coerceAtLeast(1)
                         val scaled = cur.scale(nextW, nextH, true)
                         if (scaled !== cur) cur.recycle()
                         cur = scaled
@@ -305,7 +317,11 @@ object ImageProcessor {
 
                     val finalBytes = bestBytes ?: encodeBitmap(cur, fmt, 80)
                     val chosenExt = if (outputFormat == ImageOutputFormat.JPEG) "jpeg" else fmtExt(fmt)
-                    val outFile = writeOutputImage(context, "${baseName}_${targetKb}kb", chosenExt, finalBytes)
+                    val outFile = createOutputImageFile(context, "${baseName}_${targetKb}kb", chosenExt)
+                    AtomicFileOperations.atomicWrite(outFile, expectedBytes = targetBytes) { output ->
+                        exactImageSize(finalBytes, targetBytes, webp, output)
+                    }
+                    ToolOutputs.record(context, outFile)
                     CompressedImageResult(
                         outputFile = outFile,
                         originalBytes = originalBytes,
@@ -413,34 +429,156 @@ object ImageProcessor {
         context: Context,
         sourceUriOrPath: String,
         outputFormat: ImageOutputFormat,
-        quality: Int = 94
+        quality: Int = 94,
+        webpLossless: Boolean = false,
+        maxResizeEdgePx: Int? = null,
+        preserveTransparency: Boolean = true
     ): Result<CompressedImageResult> = withContext(Dispatchers.IO) {
-        runCatching {
+        try {
+            ensureActive()
             val staged = stageImageSource(context, sourceUriOrPath)
             try {
                 val originalBytes = staged.sizeBytes
                 val baseName = staged.displayName
-                val original = decodeOrientedBitmapFromStagedFile(staged.file, maxEdge = 3072)
+                val decoded = decodeOrientedBitmapFromStagedFile(staged.file, maxEdge = 3072)
                     ?: throw IllegalStateException("Unable to decode image (${staged.displayName})")
+                val prepared = scaleDownBitmapIfNeeded(decoded, maxResizeEdgePx)
                 try {
+                    ensureActive()
                     val outFile = createOutputImageFile(context, "${baseName}_converted", outputFormat.ext)
-                    writeFormattedToFile(original, outputFormat, quality.coerceIn(15, 100), outFile)
+                    writeFormattedToFile(
+                        bitmap = prepared,
+                        fmt = outputFormat,
+                        quality = quality.coerceIn(15, 100),
+                        outFile = outFile,
+                        webpLossless = webpLossless,
+                        preserveTransparency = preserveTransparency
+                    )
                     ToolOutputs.record(context, outFile)
-                    CompressedImageResult(
-                        outputFile = outFile,
-                        originalBytes = originalBytes,
-                        outputBytes = outFile.length(),
-                        width = original.width,
-                        height = original.height
+                    Result.success(
+                        CompressedImageResult(
+                            outputFile = outFile,
+                            originalBytes = originalBytes,
+                            outputBytes = outFile.length(),
+                            width = prepared.width,
+                            height = prepared.height
+                        )
                     )
                 } finally {
-                    if (!original.isRecycled) original.recycle()
+                    if (prepared !== decoded && !decoded.isRecycled) decoded.recycle()
+                    if (!prepared.isRecycled) prepared.recycle()
                 }
             } finally {
                 if (staged.isTemp) staged.file.delete()
             }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Result.failure(t)
         }
     }
+
+    /**
+     * Sequentially converts multiple photos into separate non-destructive output files inside
+     * AeroFiles' tool output directory, holding at most one decoded bitmap in memory at a time.
+     */
+    suspend fun convertBatch(
+        context: Context,
+        sources: List<String>,
+        outputFormat: ImageOutputFormat,
+        quality: Int = 94,
+        webpLossless: Boolean = false,
+        maxResizeEdgePx: Int? = null,
+        preserveTransparency: Boolean = true,
+        onProgress: (completed: Int, total: Int) -> Unit = { _, _ -> }
+    ): BatchImageConversionResult = withContext(Dispatchers.IO) {
+        val outputs = mutableListOf<CompressedImageResult>()
+        val failures = mutableListOf<Pair<String, String>>()
+        val uniqueSources = sources.distinct()
+        uniqueSources.forEachIndexed { index, src ->
+            ensureActive()
+            val res = convertPhotoFormat(
+                context = context,
+                sourceUriOrPath = src,
+                outputFormat = outputFormat,
+                quality = quality,
+                webpLossless = webpLossless,
+                maxResizeEdgePx = maxResizeEdgePx,
+                preserveTransparency = preserveTransparency
+            )
+            res.onSuccess { outputs += it }
+                .onFailure { err -> failures += src to (err.message ?: "Conversion failed") }
+            onProgress(index + 1, uniqueSources.size)
+        }
+        BatchImageConversionResult(outputs = outputs, failures = failures)
+    }
+
+    internal fun calculateCompressionSavingsPercent(originalBytes: Long, outputBytes: Long): Int {
+        if (originalBytes <= 0L) return 0
+        return (((originalBytes - outputBytes) * 100.0) / originalBytes).roundToInt()
+    }
+
+    internal fun estimateConvertedSizeBytes(
+        width: Int,
+        height: Int,
+        originalBytes: Long,
+        fmt: ImageOutputFormat,
+        quality: Int,
+        webpLossless: Boolean,
+        maxResizeEdgePx: Int? = null
+    ): Long {
+        val w = width.coerceAtLeast(1)
+        val h = height.coerceAtLeast(1)
+        val scaleFactor = if (maxResizeEdgePx != null && maxResizeEdgePx > 0 && max(w, h) > maxResizeEdgePx) {
+            val r = maxResizeEdgePx.toDouble() / max(w, h).toDouble()
+            r * r
+        } else {
+            1.0
+        }
+        val basePixels = (w.toDouble() * h.toDouble() * scaleFactor).coerceAtLeast(1.0)
+        val qNorm = (quality.coerceIn(15, 100) / 100.0)
+        val estimated = when (fmt) {
+            ImageOutputFormat.BMP -> (basePixels * 3.0 + 54.0).roundToLong()
+            ImageOutputFormat.ICO -> (minOf(basePixels, 256.0 * 256.0) * 1.4).roundToLong()
+            ImageOutputFormat.PNG -> if (originalBytes > 0L) {
+                (originalBytes * scaleFactor * 1.35).roundToLong().coerceAtLeast((basePixels * 0.45).roundToLong())
+            } else {
+                (basePixels * 0.9).roundToLong()
+            }
+            ImageOutputFormat.WEBP -> if (webpLossless) {
+                if (originalBytes > 0L) {
+                    (originalBytes * scaleFactor * 1.10).roundToLong().coerceAtLeast((basePixels * 0.35).roundToLong())
+                } else {
+                    (basePixels * 0.65).roundToLong()
+                }
+            } else {
+                val factor = 0.08 + 0.36 * (qNorm * qNorm)
+                (basePixels * factor).roundToLong().coerceAtLeast(2048L)
+            }
+            ImageOutputFormat.JPG, ImageOutputFormat.JPEG -> {
+                val factor = 0.11 + 0.45 * (qNorm * qNorm)
+                (basePixels * factor).roundToLong().coerceAtLeast(2048L)
+            }
+        }
+        return estimated.coerceAtLeast(512L)
+    }
+
+    internal fun isNativeWebpLosslessSupported(sdkInt: Int = Build.VERSION.SDK_INT): Boolean =
+        sdkInt >= Build.VERSION_CODES.R
+
+    internal fun effectiveWebpQuality(
+        quality: Int,
+        lossless: Boolean,
+        sdkInt: Int = Build.VERSION.SDK_INT
+    ): Int = if (lossless && sdkInt < Build.VERSION_CODES.R) 100 else quality.coerceIn(15, 100)
+
+    internal fun resolveWebpCompressFormat(lossless: Boolean): Bitmap.CompressFormat =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            if (lossless) Bitmap.CompressFormat.WEBP_LOSSLESS else Bitmap.CompressFormat.WEBP_LOSSY
+        } else {
+            @Suppress("DEPRECATION")
+            Bitmap.CompressFormat.WEBP
+        }
 
     fun buildPhotoColorMatrix(
         brightness: Float = 0f,
@@ -910,25 +1048,60 @@ object ImageProcessor {
             ((src[pos + 2].toInt() and 0xFF) shl 16) or
             ((src[pos + 3].toInt() and 0xFF) shl 24)
 
+    private fun scaleDownBitmapIfNeeded(bitmap: Bitmap, maxEdgePx: Int?): Bitmap {
+        val target = maxEdgePx?.takeIf { it > 0 } ?: return bitmap
+        val maxSide = max(bitmap.width, bitmap.height)
+        if (maxSide <= target) return bitmap
+        val ratio = target.toFloat() / maxSide.toFloat()
+        val outW = (bitmap.width * ratio).roundToInt().coerceAtLeast(1)
+        val outH = (bitmap.height * ratio).roundToInt().coerceAtLeast(1)
+        return bitmap.scale(outW, outH, true)
+    }
+
+    private fun flattenAlphaIfNeeded(bitmap: Bitmap, flattenToWhite: Boolean): Bitmap {
+        if (!flattenToWhite || !bitmap.hasAlpha()) return bitmap
+        val out = createBitmap(bitmap.width, bitmap.height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        canvas.drawColor(Color.WHITE)
+        canvas.drawBitmap(bitmap, 0f, 0f, null)
+        return out
+    }
+
     private fun writeFormattedToFile(
         bitmap: Bitmap,
         fmt: ImageOutputFormat,
         quality: Int,
-        outFile: File
+        outFile: File,
+        webpLossless: Boolean = false,
+        preserveTransparency: Boolean = true
     ) {
-        val encBitmap = ensureSoftwareArgb8888(bitmap)
+        val soft = ensureSoftwareArgb8888(bitmap)
+        val targetSupportsAlpha = fmt == ImageOutputFormat.PNG ||
+            fmt == ImageOutputFormat.WEBP ||
+            fmt == ImageOutputFormat.ICO
+        val prepared = flattenAlphaIfNeeded(
+            soft,
+            flattenToWhite = !targetSupportsAlpha || !preserveTransparency
+        )
+        val effectiveQuality = if (
+            fmt == ImageOutputFormat.WEBP && webpLossless && Build.VERSION.SDK_INT < Build.VERSION_CODES.R
+        ) {
+            100
+        } else {
+            quality
+        }
         try {
             when (fmt) {
-                ImageOutputFormat.ICO -> writeIcoFile(encBitmap, outFile)
+                ImageOutputFormat.ICO -> writeIcoFile(prepared, outFile)
                 ImageOutputFormat.BMP -> AtomicFileOperations.atomicWrite(outFile) { fos ->
                     val bos = BufferedOutputStream(fos)
-                    writeBmpToStream(encBitmap, bos)
+                    writeBmpToStream(prepared, bos)
                     bos.flush()
                 }
                 else -> {
-                    val compressFmt = resolveCompressFormat(fmt)
+                    val compressFmt = resolveCompressFormat(fmt, webpLossless = webpLossless)
                     AtomicFileOperations.atomicWrite(outFile) { fos ->
-                        val ok = encBitmap.compress(compressFmt, quality, fos)
+                        val ok = prepared.compress(compressFmt, effectiveQuality, fos)
                         if (!ok) {
                             throw IllegalStateException("Failed to encode image as ${fmt.ext.uppercase()}")
                         }
@@ -936,7 +1109,8 @@ object ImageProcessor {
                 }
             }
         } finally {
-            if (encBitmap !== bitmap && !encBitmap.isRecycled) encBitmap.recycle()
+            if (prepared !== soft && !prepared.isRecycled) prepared.recycle()
+            if (soft !== bitmap && !soft.isRecycled) soft.recycle()
         }
     }
 
@@ -997,15 +1171,13 @@ object ImageProcessor {
         dst[pos + 3] = ((v ushr 24) and 0xFF).toByte()
     }
 
-    private fun resolveCompressFormat(fmt: ImageOutputFormat): Bitmap.CompressFormat = when (fmt) {
+    private fun resolveCompressFormat(
+        fmt: ImageOutputFormat,
+        webpLossless: Boolean = false
+    ): Bitmap.CompressFormat = when (fmt) {
         ImageOutputFormat.PNG -> Bitmap.CompressFormat.PNG
         ImageOutputFormat.JPG, ImageOutputFormat.JPEG -> Bitmap.CompressFormat.JPEG
-        ImageOutputFormat.WEBP -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            Bitmap.CompressFormat.WEBP_LOSSY
-        } else {
-            @Suppress("DEPRECATION")
-            Bitmap.CompressFormat.WEBP
-        }
+        ImageOutputFormat.WEBP -> resolveWebpCompressFormat(lossless = webpLossless)
         ImageOutputFormat.ICO, ImageOutputFormat.BMP -> Bitmap.CompressFormat.PNG
     }
 

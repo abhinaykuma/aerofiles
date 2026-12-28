@@ -13,6 +13,32 @@ val keystoreProps = Properties().apply {
     }
 }
 
+fun requireValidReleaseSigning(): Triple<File, String, Pair<String, String>> {
+    if (!keystorePropsFile.exists()) {
+        throw GradleException(
+            "Release signing requires keystore.properties at the project root; refusing to fall back to debug signing."
+        )
+    }
+    val storeFilePath = keystoreProps.getProperty("storeFile")?.trim().orEmpty()
+    val storePassword = keystoreProps.getProperty("storePassword")?.trim().orEmpty()
+    val keyAlias = keystoreProps.getProperty("keyAlias")?.trim().orEmpty()
+    val keyPassword = keystoreProps.getProperty("keyPassword")?.trim().orEmpty()
+    if (storeFilePath.isEmpty()) {
+        throw GradleException("Release signing failed: keystore.properties is missing storeFile.")
+    }
+    val resolvedStoreFile = rootProject.file(storeFilePath)
+    if (!resolvedStoreFile.isFile) {
+        throw GradleException("Release signing failed: keystore file does not exist at '${resolvedStoreFile.path}'.")
+    }
+    if (keyAlias.isEmpty()) {
+        throw GradleException("Release signing failed: keystore.properties is missing keyAlias.")
+    }
+    if (storePassword.isEmpty() || keyPassword.isEmpty()) {
+        throw GradleException("Release signing failed: keystore.properties is missing required signing passwords.")
+    }
+    return Triple(resolvedStoreFile, storePassword, keyAlias to keyPassword)
+}
+
 android {
     namespace = "com.expressive.files"
     compileSdk {
@@ -23,8 +49,15 @@ android {
         applicationId = "com.expressive.files"
         minSdk = 26
         targetSdk = 37
-        versionCode = 24
-        versionName = "3.1"
+        versionCode = 26
+        versionName = "3.2"
+
+        val privacyPolicyUrl = (providers.gradleProperty("AEROFILES_PRIVACY_POLICY_URL").orNull ?: "").trim()
+        val playStoreUrl = (providers.gradleProperty("AEROFILES_PLAY_STORE_URL").orNull ?: "").trim()
+        buildConfigField("boolean", "IS_PLAY_STORE", "false")
+        buildConfigField("boolean", "ENABLE_COLD_START_OPT", "false")
+        buildConfigField("String", "PRIVACY_POLICY_URL", "\"${privacyPolicyUrl.replace("\"", "\\\"")}\"")
+        buildConfigField("String", "PLAY_STORE_URL", "\"${playStoreUrl.replace("\"", "\\\"")}\"")
 
         vectorDrawables {
             useSupportLibrary = true
@@ -35,13 +68,49 @@ android {
     productFlavors {
         create("full") {
             dimension = "distribution"
+            targetSdk = 37
             buildConfigField("boolean", "ENABLE_SELF_UPDATER", "true")
             buildConfigField("boolean", "HAS_GMS_SCANNER", "true")
+            buildConfigField("boolean", "IS_PLAY_STORE", "false")
+            buildConfigField("boolean", "ENABLE_COLD_START_OPT", "true")
         }
         create("foss") {
             dimension = "distribution"
+            targetSdk = 37
             buildConfigField("boolean", "ENABLE_SELF_UPDATER", "false")
             buildConfigField("boolean", "HAS_GMS_SCANNER", "false")
+            buildConfigField("boolean", "IS_PLAY_STORE", "false")
+        }
+        create("play") {
+            dimension = "distribution"
+            applicationId = "com.abhinay.aerofiles"
+            targetSdk = 36
+            buildConfigField("boolean", "ENABLE_SELF_UPDATER", "false")
+            buildConfigField("boolean", "HAS_GMS_SCANNER", "true")
+            buildConfigField("boolean", "IS_PLAY_STORE", "true")
+        }
+    }
+
+    sourceSets {
+        getByName("full") {
+            java.directories.addAll(listOf("src/gms/java", "src/nonPlay/java"))
+            kotlin.directories.addAll(listOf("src/gms/java", "src/nonPlay/java"))
+        }
+        getByName("foss") {
+            java.directories.add("src/nonPlay/java")
+            kotlin.directories.add("src/nonPlay/java")
+        }
+        getByName("play") {
+            java.directories.add("src/gms/java")
+            kotlin.directories.add("src/gms/java")
+        }
+        getByName("testFull") {
+            java.directories.add("src/testNonPlay/java")
+            kotlin.directories.add("src/testNonPlay/java")
+        }
+        getByName("testFoss") {
+            java.directories.add("src/testNonPlay/java")
+            kotlin.directories.add("src/testNonPlay/java")
         }
     }
 
@@ -53,12 +122,12 @@ android {
 
     signingConfigs {
         create("release") {
-            val storeFilePath = keystoreProps.getProperty("storeFile")
+            val storeFilePath = keystoreProps.getProperty("storeFile")?.trim()
             if (!storeFilePath.isNullOrBlank()) {
                 storeFile = rootProject.file(storeFilePath)
-                storePassword = keystoreProps.getProperty("storePassword")
-                keyAlias = keystoreProps.getProperty("keyAlias")
-                keyPassword = keystoreProps.getProperty("keyPassword")
+                storePassword = keystoreProps.getProperty("storePassword")?.trim()
+                keyAlias = keystoreProps.getProperty("keyAlias")?.trim()
+                keyPassword = keystoreProps.getProperty("keyPassword")?.trim()
                 enableV1Signing = true
                 enableV2Signing = true
                 enableV3Signing = true
@@ -70,11 +139,7 @@ android {
         release {
             isDebuggable = false
             isMinifyEnabled = false
-            signingConfig = if (keystorePropsFile.exists()) {
-                signingConfigs.getByName("release")
-            } else {
-                signingConfigs.getByName("debug")
-            }
+            signingConfig = signingConfigs.getByName("release")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -117,6 +182,31 @@ android {
                 "META-INF/LGPL2.1",
                 "META-INF/INDEX.LIST",
                 "META-INF/io.netty.versions.properties"
+            )
+        }
+    }
+}
+
+androidComponents {
+    beforeVariants(selector().withBuildType("release")) { variantBuilder ->
+        val optimizeForPlay = ("distribution" to "play") in variantBuilder.productFlavors
+        variantBuilder.isMinifyEnabled = optimizeForPlay
+        variantBuilder.shrinkResources = optimizeForPlay
+    }
+}
+
+gradle.taskGraph.whenReady {
+    val signingRelease = allTasks.any { task ->
+        task.project.path == ":app" && task.name.matches(
+            Regex("(package|sign|validateSigning)(Full|Foss|Play)Release(Bundle)?")
+        )
+    }
+    if (signingRelease) {
+        requireValidReleaseSigning()
+        val releaseSigning = android.buildTypes.getByName("release").signingConfig
+        if (releaseSigning == null || releaseSigning.name == "debug" || releaseSigning.storeFile?.isFile != true) {
+            throw GradleException(
+                "Release refuses to use debug or missing signing configuration."
             )
         }
     }
@@ -213,6 +303,8 @@ dependencies {
 
     "fullImplementation"(libs.mlkit.document.scanner)
     "fullImplementation"(libs.mlkit.text.recognition)
+    "playImplementation"(libs.mlkit.document.scanner)
+    "playImplementation"(libs.mlkit.text.recognition)
     implementation(libs.nanohttpd)
     implementation(libs.smbj) {
         exclude(group = "org.slf4j", module = "slf4j-api")

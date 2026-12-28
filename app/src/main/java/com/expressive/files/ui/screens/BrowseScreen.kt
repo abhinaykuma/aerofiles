@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -59,8 +58,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
+import com.expressive.files.ui.components.swipeTabs
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -109,6 +114,7 @@ fun BrowseScreen(
     onSelectCategoryFilter: (FileCategory) -> Unit,
     onSelectColorTagFilter: (ColorTag?) -> Unit,
     onSearchQueryChange: (String) -> Unit,
+    onSearchSubmit: () -> Unit = {},
     onTogglePdfContentSearch: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenSortSheet: () -> Unit,
@@ -132,6 +138,9 @@ fun BrowseScreen(
     onAddTab: () -> Unit = {},
     onSelectTab: (Int) -> Unit = {},
     onCloseTab: (Int) -> Unit = {},
+    scrollPositionStore: com.expressive.files.ui.components.FolderScrollPositionStore? = null,
+    isBinDeleting: Boolean = false,
+    onShredExactBinTargets: ((List<String>) -> Unit)? = null,
     onRecoverFile: (FileItem) -> Unit = {},
     onRecoverAllFromBin: () -> Unit = {},
     onDeleteAllFromBin: () -> Unit = {},
@@ -141,6 +150,24 @@ fun BrowseScreen(
     onLockVault: () -> Unit = {},
 ) {
     val corner = LocalExpressiveCornerRadius.current
+    val tabIndex = state.activeBrowserTabIndex
+    val tabId = state.browserTabs.getOrNull(tabIndex)?.id
+    var lastIndex by remember { mutableIntStateOf(tabIndex) }
+    val slide = remember { Animatable(0f) }
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    LaunchedEffect(tabId, tabIndex) {
+        val direction = tabIndex.compareTo(lastIndex)
+        lastIndex = tabIndex
+        if (direction != 0) {
+            slide.snapTo(direction * if (rtl) -1f else 1f)
+        }
+        slide.animateTo(0f, MotionSpecs.effectsSpring())
+    }
+    // Keep only scroll positions for open tabs. Switching tabs does not share a list offset.
+    val positions = state.browserTabs.map { tab ->
+        androidx.compose.runtime.key(tab.id) { rememberLazyListState() to rememberLazyGridState() }
+    }
+    val fileMotion = Modifier.graphicsLayer { translationX = slide.value * 20.dp.toPx() }
     val scrollController = rememberReactiveScrollController(maxCollapsePx = 180f)
     val isAudioMode = state.activeCategoryFilter == FileCategory.AUDIO &&
         !state.isDualPane &&
@@ -222,10 +249,12 @@ fun BrowseScreen(
         !(state.isLoading && state.directoryItems.isEmpty())
     val gridColumns = state.appearance.gridColumns.coerceIn(2, 4)
     val showFileExtensions = state.appearance.showFileExtensions
-    val snapshotItems = if (usePagedSource) pagedFiles?.itemSnapshotList?.items else null
-    val itemKeys = remember(usePagedSource, snapshotItems, visibleItems) {
-        if (usePagedSource && snapshotItems != null) {
-            snapshotItems.map { it.path }
+    val pagedCount = if (usePagedSource) (pagedFiles?.itemCount ?: 0) else 0
+    val itemKeys = remember(state.isSelectionMode, usePagedSource, pagedCount, visibleItems) {
+        if (!state.isSelectionMode) {
+            emptyList()
+        } else if (usePagedSource) {
+            pagedFiles?.itemSnapshotList?.items.orEmpty().map { it.path }
         } else {
             visibleItems.map { it.path }
         }
@@ -252,7 +281,7 @@ fun BrowseScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            if (state.pathBreadcrumbs.size > 1) {
+            if (com.expressive.files.BuildConfig.ENABLE_COLD_START_OPT || state.pathBreadcrumbs.size > 1) {
                 BouncyIconButton(
                     onClick = onNavigateUp,
                     icon = Icons.AutoMirrored.Rounded.ArrowBack,
@@ -262,6 +291,7 @@ fun BrowseScreen(
             SearchPillBar(
                 query = state.searchQuery,
                 onQueryChange = onSearchQueryChange,
+                onSearchSubmit = onSearchSubmit,
                 placeholder = "Search files & documents…",
                 modifier = Modifier.weight(1f)
             )
@@ -289,9 +319,19 @@ fun BrowseScreen(
         // Multi-Tab Strip (Copy/Cut in one tab, switch tab, Paste in another)
         if (state.browserTabs.isNotEmpty()) {
             Row(Modifier.fillMaxWidth().padding(end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                val strip = rememberLazyListState()
+                LaunchedEffect(tabId, tabIndex) {
+                    val layout = strip.layoutInfo
+                    val item = layout.visibleItemsInfo.firstOrNull { it.index == tabIndex }
+                    if (item == null || item.offset < 0 || item.offset + item.size > layout.viewportEndOffset) {
+                        strip.animateScrollToItem(tabIndex)
+                    }
+                }
                 LazyRow(
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    state = strip,
+                    userScrollEnabled = false,
+                    modifier = Modifier.weight(1f).swipeTabs(tabIndex, state.browserTabs.size, onSelectTab),
+                    contentPadding = PaddingValues(start = 16.dp, end = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -300,21 +340,23 @@ fun BrowseScreen(
                         key = { _, tab -> tab.id },
                         contentType = { _, _ -> "browser_tab" }
                     ) { idx, tab ->
-                        val isActive = idx == state.activeBrowserTabIndex
+                        val isActive = idx == tabIndex
+                        val colors = MaterialTheme.colorScheme
+                        val surface by animateColorAsState(
+                            if (isActive) colors.primaryContainer else colors.surfaceContainerLow,
+                            MotionSpecs.colorSpring(), label = "Folder tab"
+                        )
+                        val foreground by animateColorAsState(
+                            if (isActive) colors.onPrimaryContainer else colors.onSurfaceVariant,
+                            MotionSpecs.colorSpring(), label = "Folder tab label"
+                        )
                         Surface(
                             shape = CircleShape,
-                            color = if (isActive) {
-                                MaterialTheme.colorScheme.primaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainerLow
-                            },
-                            contentColor = if (isActive) {
-                                MaterialTheme.colorScheme.onPrimaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
+                            color = surface,
+                            contentColor = foreground,
                             modifier = Modifier
-                                .defaultMinSize(minWidth = 136.dp)
+                                .bouncyItemPlacement(this)
+                                .widthIn(min = 136.dp, max = 180.dp)
                                 .clip(CircleShape)
                                 .bouncyClick(pressedScale = 0.94f) { onSelectTab(idx) }
                         ) {
@@ -384,26 +426,9 @@ fun BrowseScreen(
                             }
                         }
                     }
-                    item(key = "add_browser_tab") {
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.secondaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .bouncyClick(pressedScale = 0.92f, onClick = onAddTab)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(Icons.Rounded.Add, contentDescription = "New tab", modifier = Modifier.size(18.dp))
-                                Text("Tab", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-                            }
-                        }
-                    }
                 }
+                BouncyIconButton(onClick = onAddTab, icon = Icons.Rounded.Add,
+                    contentDescription = "New tab", size = 38.dp)
                 BouncyIconButton(onClick = onOpenSettings, icon = Icons.Rounded.Settings,
                     contentDescription = "Settings", size = 38.dp)
             }
@@ -679,14 +704,36 @@ fun BrowseScreen(
                             text = "Restore all",
                             modifier = Modifier.fillMaxWidth()
                         )
-                        BouncyButton(
-                            onClick = { showEmptyBinDialog = true },
-                            leadingIcon = Icons.Rounded.DeleteForever,
-                            text = "Delete all permanently",
-                            containerColor = MaterialTheme.colorScheme.errorContainer,
-                            contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                        if (com.expressive.files.BuildConfig.ENABLE_COLD_START_OPT) {
+                            val binScope = com.expressive.files.ui.components.resolveBinDeletionScope(
+                                isTrashVolume = state.currentVolumeKind == StorageVolumeKind.TRASH,
+                                searchQuery = state.searchQuery,
+                                activeColorTagFilter = state.activeColorTagFilter,
+                                activeCategoryFilter = state.activeCategoryFilter,
+                                visibleItems = visibleItems,
+                                directoryItems = state.directoryItems,
+                                hasTrashAccess = state.currentPath.isNotBlank(),
+                                isDeletionInProgress = isBinDeleting
+                            )
+                            com.expressive.files.ui.components.HoldToDeleteButton(
+                                scope = binScope,
+                                isDeleting = isBinDeleting,
+                                onCommitDelete = { frozenPaths ->
+                                    val shredder = onShredExactBinTargets
+                                    if (shredder != null) shredder(frozenPaths) else onDeleteAllFromBin()
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        } else {
+                            BouncyButton(
+                                onClick = { showEmptyBinDialog = true },
+                                leadingIcon = Icons.Rounded.DeleteForever,
+                                text = "Delete all permanently",
+                                containerColor = MaterialTheme.colorScheme.errorContainer,
+                                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
                     }
                 }
             }
@@ -847,8 +894,21 @@ fun BrowseScreen(
                 }
             }
         } else if (state.isGridView) {
-            val gridState = rememberLazyGridState()
+            val gridState = positions.getOrNull(tabIndex)?.second ?: rememberLazyGridState()
+            val listStateForBind = positions.getOrNull(tabIndex)?.first ?: rememberLazyListState()
+            val activeTabId = state.browserTabs.getOrNull(tabIndex)?.id ?: "tab_default"
             val pFiles = pagedFiles?.takeIf { usePagedSource }
+            com.expressive.files.ui.components.BindFolderScrollPosition(
+                store = scrollPositionStore,
+                tabId = activeTabId,
+                volumeKind = state.currentVolumeKind,
+                path = state.currentPath,
+                category = state.activeCategoryFilter,
+                isGridView = true,
+                listState = listStateForBind,
+                gridState = gridState,
+                itemCount = pFiles?.itemCount ?: visibleItems.size
+            )
             if (!usePagedSource && visibleItems.isEmpty() && !state.isLoading && !isPagedLoading) {
                 Box(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
                     EmptyDirectoryCard(state = state, isAudioMode = isAudioMode, corner = corner)
@@ -857,7 +917,7 @@ fun BrowseScreen(
                 LazyVerticalGrid(
                     state = gridState,
                     columns = GridCells.Fixed(gridColumns),
-                    modifier = Modifier
+                    modifier = fileMotion
                         .fillMaxSize()
                         .nestedScroll(scrollController)
                         .photoGridDragSelect(
@@ -921,9 +981,22 @@ fun BrowseScreen(
                 }
             }
         } else {
-            val listState = rememberLazyListState()
+            val listState = positions.getOrNull(tabIndex)?.first ?: rememberLazyListState()
+            val gridStateForBind = positions.getOrNull(tabIndex)?.second ?: rememberLazyGridState()
+            val activeTabId = state.browserTabs.getOrNull(tabIndex)?.id ?: "tab_default"
             val pFiles = pagedFiles?.takeIf { usePagedSource }
-            Box(modifier = Modifier.fillMaxSize()) {
+            com.expressive.files.ui.components.BindFolderScrollPosition(
+                store = scrollPositionStore,
+                tabId = activeTabId,
+                volumeKind = state.currentVolumeKind,
+                path = state.currentPath,
+                category = state.activeCategoryFilter,
+                isGridView = false,
+                listState = listState,
+                gridState = gridStateForBind,
+                itemCount = pFiles?.itemCount ?: visibleItems.size
+            )
+            Box(modifier = fileMotion.fillMaxSize()) {
                 LazyColumn(
                     state = listState,
                     modifier = Modifier

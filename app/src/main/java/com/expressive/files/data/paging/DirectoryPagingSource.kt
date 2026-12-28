@@ -54,7 +54,7 @@ class DirectoryPagingSource(
             val startIndex = (params.key ?: 0).coerceIn(0, allItems.size)
             val sliceCount = params.loadSize.coerceAtLeast(pageSize)
             val endIndex = (startIndex + sliceCount).coerceAtMost(allItems.size)
-            val slice = if (startIndex < endIndex) allItems.subList(startIndex, endIndex) else emptyList()
+            val slice = if (startIndex < endIndex) allItems.subList(startIndex, endIndex).toList() else emptyList()
 
             val prevKey = if (startIndex > 0) (startIndex - pageSize).coerceAtLeast(0) else null
             val nextKey = if (endIndex < allItems.size) endIndex else null

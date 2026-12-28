@@ -15,9 +15,9 @@ import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
-import androidx.compose.animation.AnimatedContent
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.togetherWith
+import com.expressive.files.ui.components.DestinationPager
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -49,6 +49,7 @@ import androidx.paging.compose.collectAsLazyPagingItems
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,10 +73,15 @@ import com.expressive.files.data.StorageVolumeKind
 import com.expressive.files.ui.components.AudioMiniPlayerBar
 import com.expressive.files.ui.components.AudioNowPlayingScreen
 import com.expressive.files.ui.components.BouncyFab
+import com.expressive.files.ui.components.CategoryRevealCoordinator
+import com.expressive.files.ui.components.navigationTabs
 import com.expressive.files.ui.components.ExpressiveNavDestination
 import com.expressive.files.ui.components.ExpressiveNavigationBar
 import com.expressive.files.ui.components.FileActionSheets
 import com.expressive.files.ui.components.FloatingSelectionPill
+import com.expressive.files.ui.components.FolderScrollPositionStore
+import com.expressive.files.ui.components.rootPage
+import com.expressive.files.ui.components.resolveBeyondViewportPageCount
 import com.expressive.files.ui.components.TransferProgressAndConflictOverlay
 import com.expressive.files.ui.components.UniversalFileViewerDialog
 import com.expressive.files.ui.components.VaultUnlockFullScreen
@@ -94,7 +100,9 @@ import com.expressive.files.BuildConfig
 import com.expressive.files.platform.DocumentScanPlatform
 import com.expressive.files.ui.theme.BouncyFileManagerTheme
 import com.expressive.files.ui.viewmodel.FileManagerViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 @Composable
 fun FyloExpressiveApp(
@@ -106,6 +114,8 @@ fun FyloExpressiveApp(
     onConsumedExternalUri: () -> Unit = {}
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    // Compose the navigation bar and pager with the resolved route on their first frame.
+    if (!state.launchReady) return
     val audioDetails by viewModel.audioTrackDetails.collectAsStateWithLifecycle()
     val transferQueueTasks by viewModel.transferQueueTasks.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -182,8 +192,17 @@ fun FyloExpressiveApp(
             val appIntent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
                 data = "package:${context.packageName}".toUri()
             }
-            runCatching { settingsLauncher.launch(appIntent) }
-                .onFailure { settingsLauncher.launch(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) }
+            val launched = runCatching { settingsLauncher.launch(appIntent); true }.getOrDefault(false) ||
+                runCatching { settingsLauncher.launch(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)); true }.getOrDefault(false) ||
+                runCatching {
+                    settingsLauncher.launch(
+                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${context.packageName}".toUri())
+                    )
+                    true
+                }.getOrDefault(false)
+            if (!launched) {
+                viewModel.showStatus("Storage settings screen is unavailable on this device. Open Android Settings → Apps → AeroFiles → Permissions.")
+            }
         } else {
             val perms = arrayOf(
                 Manifest.permission.READ_EXTERNAL_STORAGE,
@@ -300,16 +319,30 @@ fun FyloExpressiveApp(
     }
 
     val guidance = remember(context) {
-        context.getSharedPreferences("permission_guidance", android.content.Context.MODE_PRIVATE)
+        if (BuildConfig.ENABLE_COLD_START_OPT) null
+        else context.getSharedPreferences("permission_guidance", android.content.Context.MODE_PRIVATE)
     }
     LaunchedEffect(Unit) {
-        if (externalOpenUri == null && !openUpdateFromNotification && state.activeSheet is ActiveSheet.None &&
-            !guidance.getBoolean("shown", false) && !StoragePermissionHelper.hasAllFilesAccess(context)) {
+        val shouldPrompt = if (BuildConfig.ENABLE_COLD_START_OPT) {
+            withContext(Dispatchers.IO) {
+                val prefs = context.getSharedPreferences("permission_guidance", android.content.Context.MODE_PRIVATE)
+                !prefs.getBoolean("shown", false) && !StoragePermissionHelper.hasAllFilesAccess(context)
+            }
+        } else {
+            guidance?.getBoolean("shown", false) == false && !StoragePermissionHelper.hasAllFilesAccess(context)
+        }
+        if (externalOpenUri == null && !openUpdateFromNotification && state.activeSheet is ActiveSheet.None && shouldPrompt) {
             viewModel.openSheet(ActiveSheet.PermissionOnboarding)
         }
     }
     val requestMediaAccess: () -> Unit = {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        if (BuildConfig.IS_PLAY_STORE) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !StoragePermissionHelper.hasNotificationPermission(context)) {
+                mediaPermissionLauncher.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
+            } else {
+                requestStorageAccess()
+            }
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val needed = buildList {
                 if (!StoragePermissionHelper.hasMediaAccess(context)) {
                     add(Manifest.permission.READ_MEDIA_IMAGES)
@@ -348,11 +381,14 @@ fun FyloExpressiveApp(
         }
     }
 
-    val destinations = listOf(
-        ExpressiveNavDestination(AppDestination.HOME, AppDestination.HOME.label, Icons.Rounded.Home, Icons.Outlined.Home),
-        ExpressiveNavDestination(AppDestination.BROWSE, AppDestination.BROWSE.label, Icons.Rounded.Folder, Icons.Outlined.Folder),
-        ExpressiveNavDestination(AppDestination.TOOLS, AppDestination.TOOLS.label, Icons.Rounded.Build, Icons.Outlined.Build)
-    )
+    val tabs = remember { navigationTabs(BuildConfig.ENABLE_COLD_START_OPT) }
+    val destinations = remember(tabs) {
+        listOf(
+            ExpressiveNavDestination(AppDestination.HOME, AppDestination.HOME.label, Icons.Rounded.Home, Icons.Outlined.Home),
+            ExpressiveNavDestination(AppDestination.BROWSE, AppDestination.BROWSE.label, Icons.Rounded.Folder, Icons.Outlined.Folder),
+            ExpressiveNavDestination(AppDestination.TOOLS, AppDestination.TOOLS.label, Icons.Rounded.Build, Icons.Outlined.Build)
+        ).filter { it.route in tabs }
+    }
 
     BouncyFileManagerTheme(
         themeMode = state.appearance.themeMode,
@@ -363,7 +399,26 @@ fun FyloExpressiveApp(
         uiDensity = state.appearance.uiDensity,
         motionFeel = state.appearance.motionFeel
     ) {
-        val showNewFolderFab = !state.isSelectionMode &&
+        // The restored view model is the source of truth, including Start in Files.
+        val pager = remember { PagerState(currentPage = rootPage(state.currentDestination, tabs)) { tabs.size } }
+        val refreshing by viewModel.pullRefreshing.collectAsStateWithLifecycle()
+        val idleWarmupReady by viewModel.idleWarmupReady.collectAsStateWithLifecycle()
+        val isBinDeleting by viewModel.isBinDeleteInFlight.collectAsStateWithLifecycle()
+        val categoryRevealCoordinator = remember { CategoryRevealCoordinator() }
+        val scrollPositionStore = remember { FolderScrollPositionStore() }
+        val knownTabIds = remember { mutableStateOf<Set<String>>(emptySet()) }
+        LaunchedEffect(state.browserTabs) {
+            val currentIds = state.browserTabs.mapTo(HashSet()) { it.id }
+            val removed = knownTabIds.value - currentIds
+            if (removed.isNotEmpty()) {
+                removed.forEach(scrollPositionStore::clearTab)
+            }
+            knownTabIds.value = currentIds
+        }
+        val gesturesEnabled = !state.isSelectionMode && state.activeSheet is ActiveSheet.None &&
+            !state.showSettings && !state.showGlobalSearch && !state.showVaultUnlock &&
+            !(state.currentVolumeKind == StorageVolumeKind.VAULT && !state.isVaultUnlocked)
+        val showNewFolderFab = !state.isSelectionMode && !categoryRevealCoordinator.isRevealingOrPending &&
             state.currentDestination == AppDestination.BROWSE &&
             !(state.currentVolumeKind == StorageVolumeKind.VAULT && !state.isVaultUnlocked) &&
             state.hasAllFilesAccess
@@ -411,6 +466,7 @@ fun FyloExpressiveApp(
                             ExpressiveNavigationBar(
                                 destinations = destinations,
                                 currentRoute = state.currentDestination,
+                                pagePosition = { if (state.currentDestination !in tabs) 0f else pager.currentPage + pager.currentPageOffsetFraction },
                                 floating = state.appearance.navBarFloating,
                                 showLabels = state.appearance.showNavBarLabels,
                                 onSelect = viewModel::selectDestination
@@ -477,23 +533,41 @@ fun FyloExpressiveApp(
                     .fillMaxSize()
                     .padding(bottom = innerPadding.calculateBottomPadding())
             ) {
-                AnimatedContent(
-                    targetState = state.currentDestination,
-                    transitionSpec = { MotionSpecs.PopEnter togetherWith MotionSpecs.PopExit },
-                    label = "destinationTransition"
-                ) { destination ->
-                    when (destination) {
-                        AppDestination.HOME -> HomeScreen(
-                            state = state,
-                            onRequestPermission = { viewModel.openSheet(ActiveSheet.PermissionOnboarding) },
-                            onOpenSearch = viewModel::openGlobalSearch,
-                            onOpenSettings = viewModel::openSettings,
-                            onToggleStorageExpanded = viewModel::toggleStorageCardExpanded,
-                            onMoveHomeSection = viewModel::moveHomeSection,
-                            onResetHomeSectionOrder = viewModel::resetHomeSectionOrder,
-                            onOpenVolume = { vol -> viewModel.openVolume(vol, promptBiometricVault) },
-                            onOpenCategory = viewModel::openCategoryInBrowser,
-                            onSwapCategories = viewModel::swapSmartCategories,
+                DestinationPager(
+                        tabs = tabs,
+                        reveal = categoryRevealCoordinator,
+                        category = state.activeCategoryFilter,
+                        motionFeel = state.appearance.motionFeel,
+                        pager = pager,
+                        current = state.currentDestination,
+                        enabled = gesturesEnabled,
+                        refreshing = refreshing,
+                        select = viewModel::selectDestination,
+                        refresh = viewModel::refreshFromPull,
+                        beyondViewportPageCount = resolveBeyondViewportPageCount(
+                            enableOpt = BuildConfig.ENABLE_COLD_START_OPT,
+                            startupSettled = idleWarmupReady
+                        ),
+                    ) { destination ->
+                        when (destination) {
+                            AppDestination.HOME -> HomeScreen(
+                                state = state,
+                                onRequestPermission = { viewModel.openSheet(ActiveSheet.PermissionOnboarding) },
+                                onOpenSearch = viewModel::openGlobalSearch,
+                                onOpenSettings = viewModel::openSettings,
+                                onToggleStorageExpanded = viewModel::toggleStorageCardExpanded,
+                                onMoveHomeSection = viewModel::moveHomeSection,
+                                onResetHomeSectionOrder = viewModel::resetHomeSectionOrder,
+                                onOpenVolume = { vol -> viewModel.openVolume(vol, promptBiometricVault) },
+                                onOpenCategory = viewModel::openCategoryInBrowser,
+                                onOpenCategoryWithOrigin = { cat, origin ->
+                                    if (BuildConfig.ENABLE_COLD_START_OPT && state.currentDestination == AppDestination.HOME &&
+                                        !state.isVaultUnlocked) {
+                                        categoryRevealCoordinator.requestReveal(cat, origin)
+                                    }
+                                    viewModel.openCategoryInBrowser(cat)
+                                },
+                                onSwapCategories = viewModel::swapSmartCategories,
                             onResetCategoryOrder = viewModel::resetSmartCategoryOrder,
                             onOpenAutoOrganize = { viewModel.openSheet(ActiveSheet.AutoOrganize) },
                             onOpenDuplicates = viewModel::openDuplicateFinder,
@@ -504,22 +578,43 @@ fun FyloExpressiveApp(
                         )
 
                         AppDestination.BROWSE -> {
-                            val pagedDirectoryFiles = viewModel.pagedDirectoryItems.collectAsLazyPagingItems()
+                            val hideOffscreenVault = BuildConfig.ENABLE_COLD_START_OPT &&
+                                state.currentDestination != AppDestination.BROWSE &&
+                                state.currentVolumeKind == StorageVolumeKind.VAULT &&
+                                !state.isVaultUnlocked
+                            val pagedDirectoryFiles = if (hideOffscreenVault) {
+                                null
+                            } else {
+                                viewModel.pagedDirectoryItems.collectAsLazyPagingItems()
+                            }
+                            val browseState = if (hideOffscreenVault) {
+                                state.copy(directoryItems = emptyList(), selectedPaths = emptySet())
+                            } else {
+                                state
+                            }
                             BrowseScreen(
-                                state = state,
+                                state = browseState,
                                 pagedFiles = pagedDirectoryFiles,
+                                scrollPositionStore = scrollPositionStore,
+                                isBinDeleting = isBinDeleting,
+                                onShredExactBinTargets = viewModel::shredExactFromTrash,
                                 onRequestStoragePermission = { viewModel.openSheet(ActiveSheet.PermissionOnboarding) },
                                 onSelectVolume = { vol -> viewModel.openVolume(vol, promptBiometricVault) },
                                 onSelectCategoryFilter = viewModel::setCategoryFilter,
                                 onSelectColorTagFilter = viewModel::setColorTagFilter,
                                 onSearchQueryChange = viewModel::updateSearchQuery,
+                                onSearchSubmit = viewModel::submitSearchQuery,
                                 onTogglePdfContentSearch = viewModel::toggleSearchInsidePdf,
                                 onOpenSettings = viewModel::openSettings,
                                 onOpenSortSheet = { viewModel.openSheet(ActiveSheet.SortOptions) },
                                 onToggleGridView = viewModel::toggleGridView,
                                 onToggleDualPane = viewModel::toggleDualPane,
                                 onBreadcrumbClick = viewModel::navigateToBreadcrumb,
-                                onNavigateUp = { viewModel.navigateUp() },
+                                onNavigateUp = {
+                                    if (BuildConfig.ENABLE_COLD_START_OPT && state.pathBreadcrumbs.size <= 1) {
+                                        viewModel.handleSystemBack()
+                                    } else viewModel.navigateUp()
+                                },
                                 onOpenFileOrFolder = viewModel::openFileOrFolder,
                                 onOpenFileDetails = { viewModel.openSheet(ActiveSheet.FileDetails(it)) },
                                 onSelectionChange = viewModel::setSelectionPaths,
@@ -588,10 +683,10 @@ fun FyloExpressiveApp(
                                     DocsToolEntry.PRINT_PDF -> printPdfPicker.launch(arrayOf("application/pdf"))
                                 }
                             },
-                            onOpenSupport = viewModel::openSupport,
-                            onOpenPrivacyPolicy = { viewModel.openSheet(ActiveSheet.PrivacyPolicy) }
-                        )
-                    }
+                        onOpenSupport = viewModel::openSupport,
+                        onOpenPrivacyPolicy = { viewModel.openSheet(ActiveSheet.PrivacyPolicy) }
+                    )
+                }
                 }
 
                 AnimatedVisibility(
@@ -654,6 +749,7 @@ fun FyloExpressiveApp(
                 GlobalSearchOverlay(
                     state = state,
                     onQueryChange = viewModel::updateGlobalSearchQuery,
+                    onSearchSubmit = viewModel::submitGlobalSearchQuery,
                     onClose = viewModel::closeGlobalSearch,
                     onOpenFile = { file ->
                         if (file.isDirectory) {
@@ -677,6 +773,9 @@ fun FyloExpressiveApp(
                     state = state,
                     onBack = viewModel::closeSettings,
                     onRefreshStorage = { viewModel.refreshAll() },
+                    onEnsureCleanersLoaded = viewModel::ensureCleanersLoaded,
+                    onRetryCleanupScan = viewModel::retryCleanupScan,
+                    onRetryMessagingScan = viewModel::retryMessagingScan,
                     onOpenAutomation = viewModel::openAutomationOverlay,
                     onOpenApkInspector = viewModel::openApkInspector,
                     onOpenCompressDocs = {
@@ -815,9 +914,17 @@ fun FyloExpressiveApp(
             vaultSettings = state.vaultSettings,
             onDismiss = {
                 if (state.activeSheet is ActiveSheet.PermissionOnboarding) {
-                    guidance.edit { putBoolean("shown", true) }
+                    val prefs = guidance ?: context.getSharedPreferences("permission_guidance", android.content.Context.MODE_PRIVATE)
+                    prefs.edit { putBoolean("shown", true) }
                 }
                 viewModel.dismissSheet()
+            },
+            onOpenPrivacyPolicy = {
+                if (state.activeSheet is ActiveSheet.PermissionOnboarding) {
+                    val prefs = guidance ?: context.getSharedPreferences("permission_guidance", android.content.Context.MODE_PRIVATE)
+                    prefs.edit { putBoolean("shown", true) }
+                }
+                viewModel.openSheet(ActiveSheet.PrivacyPolicy)
             },
             onRequestAllFilesAccess = requestStorageAccess,
             onRequestMediaAccess = requestMediaAccess,
@@ -857,16 +964,18 @@ fun FyloExpressiveApp(
             onToggleWifiServer = viewModel::toggleWifiTransferServer,
             onSaveJanitorRule = viewModel::saveJanitorRule,
             onStartAppUpdate = {
-                viewModel.startUpdateDownloadAndInstall(
-                    onNeedInstallPermission = { settingsIntent ->
-                        unknownSourcesLauncher.launch(settingsIntent)
-                    },
-                    onLaunchInstaller = { installIntent ->
-                        runCatching { context.startActivity(installIntent) }.onFailure { err ->
-                            viewModel.showStatus("Installer launch failed: ${err.message}")
+                if (BuildConfig.ENABLE_SELF_UPDATER) {
+                    viewModel.startUpdateDownloadAndInstall(
+                        onNeedInstallPermission = { settingsIntent ->
+                            unknownSourcesLauncher.launch(settingsIntent)
+                        },
+                        onLaunchInstaller = { installIntent ->
+                            runCatching { context.startActivity(installIntent) }.onFailure { err ->
+                                viewModel.showStatus("Installer launch failed: ${err.message}")
+                            }
                         }
-                    }
-                )
+                    )
+                }
             },
             onDismissUpdate = viewModel::dismissUpdatePrompt,
             onSaveVaultSetup = viewModel::saveVaultConfiguration,

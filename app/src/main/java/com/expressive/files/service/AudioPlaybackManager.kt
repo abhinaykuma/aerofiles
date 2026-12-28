@@ -805,6 +805,15 @@ class AudioPlaybackManager(
         }
     }.getOrNull()
 
+    fun trimMemoryCaches(level: Int) {
+        @Suppress("DEPRECATION")
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_MODERATE) {
+            detailsCache.evictAll()
+        } else if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            detailsCache.trimToSize(detailsCache.maxSize() / 2)
+        }
+    }
+
     fun release() {
         positionTickerJob?.cancel()
         positionTickerJob = null

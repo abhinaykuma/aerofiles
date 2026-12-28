@@ -176,14 +176,8 @@ fun ToolsScreen(
         }
 
         item(key = "image_edit_tools_grid", contentType = "docs_grid") {
-            val imageTools = listOf(
-                Triple("Target KB Pictures", ImageEditMode.TARGET_KB, Icons.Rounded.Compress),
-                Triple("Dimension Resizer", ImageEditMode.DIMENSION_RESIZE, Icons.Rounded.AspectRatio),
-                Triple("Format Converter", ImageEditMode.CONVERT_FORMAT, Icons.Rounded.SwapHoriz),
-                Triple("Pixel Compressor", ImageEditMode.PIXEL_COMPRESS, Icons.Rounded.PhotoSizeSelectLarge)
-            )
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                imageTools.chunked(3).forEach { rowTools ->
+                ImageEditStudioRows.forEach { rowTools ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -274,6 +268,13 @@ fun ToolsScreen(
         }
     }
 }
+
+private val ImageEditStudioRows: List<List<Triple<String, ImageEditMode, ImageVector>>> = listOf(
+    Triple("Target KB Pictures", ImageEditMode.TARGET_KB, Icons.Rounded.Compress),
+    Triple("Dimension Resizer", ImageEditMode.DIMENSION_RESIZE, Icons.Rounded.AspectRatio),
+    Triple("Format Converter", ImageEditMode.CONVERT_FORMAT, Icons.Rounded.SwapHoriz),
+    Triple("Pixel Compressor", ImageEditMode.PIXEL_COMPRESS, Icons.Rounded.PhotoSizeSelectLarge)
+).chunked(3)
 
 @Composable
 private fun DocsToolSectionGrid(

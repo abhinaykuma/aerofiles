@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Environment
 import androidx.core.content.ContextCompat
+import com.expressive.files.BuildConfig
 
 /**
  * Single source of truth for scoped storage, all-files access, media permissions,
@@ -17,14 +18,15 @@ object StoragePermissionHelper {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             Environment.isExternalStorageManager()
         } else {
-            ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.READ_EXTERNAL_STORAGE
-            ) == PackageManager.PERMISSION_GRANTED && hasPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            hasPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) &&
+                hasPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE)
         }
     }
 
     fun hasMediaAccess(context: Context): Boolean {
+        if (BuildConfig.IS_PLAY_STORE) {
+            return hasAllFilesAccess(context)
+        }
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             (Build.VERSION.SDK_INT >= 34 && hasPermission(context, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)) ||
                 hasPermission(context, Manifest.permission.READ_MEDIA_IMAGES) ||

@@ -1,6 +1,8 @@
 package com.expressive.files.data
 
+import android.content.ComponentCallbacks2
 import android.content.Context
+import android.util.LruCache
 import com.expressive.files.data.security.NetworkSecretsStore
 import com.expressive.files.domain.fileops.AtomicFileOperations
 import com.hierynomus.msdtyp.AccessMask
@@ -30,16 +32,39 @@ import kotlin.coroutines.CoroutineContext
  * legacy `EncryptedSharedPreferences`.
  */
 class NetworkRepository(private val context: Context) {
-    // Sardine credentials are mutable. Never share an authenticated instance across accounts.
-    private val sardineClients = android.util.LruCache<Triple<String, String, String>, OkHttpSardine>(4)
+    private data class CachedRemoteListing(
+        val fetchedAtMillis: Long,
+        val entries: List<RemoteEntry>
+    )
 
-    @Synchronized
-    private fun webDavClient(config: NetworkConnectionConfig, password: String): OkHttpSardine {
-        val key = Triple("${config.host}:${config.port}", config.username, password)
-        return sardineClients.get(key) ?: OkHttpSardine().also {
-            if (config.username.isNotBlank()) it.setCredentials(config.username, password)
-            sardineClients.put(key, it)
+    // Bounded remote listing cache (max 16 directories, 15s TTL) to avoid repeating SMB/FTP/WebDAV round-trips.
+    private val remoteListingCache = LruCache<String, CachedRemoteListing>(16)
+
+    fun invalidateRemoteListingCache() {
+        synchronized(remoteListingCache) { remoteListingCache.evictAll() }
+    }
+
+    @Suppress("DEPRECATION")
+    fun trimMemoryCaches(level: Int) {
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE) {
+            invalidateRemoteListingCache()
+        } else if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+            level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
+        ) {
+            synchronized(remoteListingCache) { remoteListingCache.trimToSize(remoteListingCache.maxSize() / 2) }
         }
+    }
+
+    private fun webDavClient(config: NetworkConnectionConfig, password: String): OkHttpSardine =
+        OkHttpSardine().also { if (config.username.isNotBlank()) it.setCredentials(config.username, password) }
+
+    private fun webDavScheme(config: NetworkConnectionConfig): String {
+        val http = config.host.startsWith("http://", ignoreCase = true) ||
+            (config.port == 80 && !config.host.startsWith("https://", ignoreCase = true))
+        require(!http || !com.expressive.files.BuildConfig.IS_PLAY_STORE) {
+            "Use HTTPS for WebDAV in the Google Play edition."
+        }
+        return if (http) "http" else "https"
     }
 
 
@@ -64,15 +89,28 @@ class NetworkRepository(private val context: Context) {
     suspend fun listRemoteDirectory(
         config: NetworkConnectionConfig,
         password: String,
-        subPath: String = ""
+        subPath: String = "",
+        forceRefresh: Boolean = false
     ): Result<List<RemoteEntry>> = withContext(Dispatchers.IO) {
+        val cacheKey = "${config.id}|${config.protocol}|${config.host}:${config.port}|${config.shareOrBasePath}|$subPath"
+        val cacheable = config.username.isBlank() && password.isEmpty()
+        if (cacheable && !forceRefresh) {
+            val cached = synchronized(remoteListingCache) { remoteListingCache.get(cacheKey) }
+            if (cached != null && (System.currentTimeMillis() - cached.fetchedAtMillis) <= 15_000L) {
+                return@withContext Result.success(cached.entries)
+            }
+        }
         runCatching {
-            when (config.protocol) {
+            val listed = when (config.protocol) {
                 NetworkProtocol.SMB.name -> listSmb(config, password, subPath)
                 NetworkProtocol.FTP.name -> listFtp(config, password, subPath)
                 NetworkProtocol.WEBDAV.name -> listWebDav(config, password, subPath)
                 else -> emptyList()
             }
+            if (cacheable) synchronized(remoteListingCache) {
+                remoteListingCache.put(cacheKey, CachedRemoteListing(System.currentTimeMillis(), listed))
+            }
+            listed
         }
     }
 
@@ -262,8 +300,9 @@ class NetworkRepository(private val context: Context) {
     ) {
         val sardine = webDavClient(config, password)
         val fullUrl = if (remotePath.startsWith("http")) remotePath else {
-            val scheme = if (config.port == 443) "https" else "http"
-            "$scheme://${config.host}:${config.port}$remotePath"
+            val cleanHost = config.host.removePrefix("https://").removePrefix("http://").trimEnd('/')
+            val scheme = webDavScheme(config)
+            "$scheme://$cleanHost:${config.port}$remotePath"
         }
         sardine.get(fullUrl).use { input ->
             AtomicFileOperations.atomicWrite(outFile, allowEmpty = true) { output ->
@@ -284,7 +323,7 @@ class NetworkRepository(private val context: Context) {
 
     private fun buildWebDavUrl(config: NetworkConnectionConfig, subPath: String): String {
         val cleanHost = config.host.removePrefix("https://").removePrefix("http://").trimEnd('/')
-        val scheme = if (config.host.startsWith("http://") || config.port == 80) "http" else "https"
+        val scheme = webDavScheme(config)
         val base = config.shareOrBasePath.trim('/').let { if (it.isEmpty()) "" else "/$it" }
         val sub = subPath.trim('/').let { if (it.isEmpty()) "" else "/$it" }
         return "$scheme://$cleanHost:${config.port}$base$sub/"

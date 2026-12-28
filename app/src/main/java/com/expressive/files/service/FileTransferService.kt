@@ -409,9 +409,9 @@ class FileTransferService : Service() {
     companion object {
         private const val CHANNEL_ID = "aerofiles_transfers"
         private const val NOTIFICATION_ID = 7301
-        private const val ACTION_START_TRANSFER = "com.expressive.files.action.START_TRANSFER"
-        private const val ACTION_TOGGLE_PAUSE = "com.expressive.files.action.TOGGLE_PAUSE"
-        private const val ACTION_CANCEL = "com.expressive.files.action.CANCEL"
+        private const val ACTION_START_TRANSFER = "${com.expressive.files.BuildConfig.APPLICATION_ID}.action.START_TRANSFER"
+        private const val ACTION_TOGGLE_PAUSE = "${com.expressive.files.BuildConfig.APPLICATION_ID}.action.TOGGLE_PAUSE"
+        private const val ACTION_CANCEL = "${com.expressive.files.BuildConfig.APPLICATION_ID}.action.CANCEL"
         private const val EXTRA_SOURCES = "extra_sources"
         private const val EXTRA_DEST_DIR = "extra_dest_dir"
         private const val EXTRA_IS_MOVE = "extra_is_move"

@@ -3,6 +3,8 @@ package com.expressive.files.data
 import java.net.URLEncoder
 
 internal object Support {
+    const val entryTitle = "Support AeroFiles"
+    const val entrySubtitle = "Share the app or leave a tip"
     const val repository = "https://github.com/abhinaykuma/aerofiles"
     const val release = "$repository/releases/latest"
     const val shareText = "Try AeroFiles, a free, open-source Android file manager with PDF tools, an encrypted Vault and Wi-Fi transfers. Download Full or FOSS here\n$release"

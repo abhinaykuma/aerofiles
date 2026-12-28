@@ -117,7 +117,10 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.common.PlaybackException
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.expressive.files.data.FileItem
@@ -135,6 +138,21 @@ import java.io.File
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
+
+// A codec can initialize successfully, then fail on the first input buffer.
+// Keep the retry scoped to this player. Media3 queries codecs on its playback thread.
+internal class VideoDecoderFallback {
+    @Volatile
+    var softwareOnly = false
+        private set
+
+    fun retry(errorCode: Int): Boolean {
+        if (softwareOnly || (errorCode != PlaybackException.ERROR_CODE_DECODING_FAILED &&
+                errorCode != PlaybackException.ERROR_CODE_DECODER_INIT_FAILED)) return false
+        softwareOnly = true
+        return true
+    }
+}
 
 @OptIn(UnstableApi::class)
 private enum class VlcAspectMode(val label: String, val resizeMode: Int, val fixedRatio: Float?) {
@@ -183,8 +201,17 @@ fun VlcVideoPlayerScreen(
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val bookmarks = remember(context) { VideoBookmarks(context) }
     val key = remember(identity, file.sizeBytes) { videoBookmarkKey(identity, file.sizeBytes) }
-    val exoPlayer = remember(file.path, file.contentUri, key) {
-        ExoPlayer.Builder(context).build()
+    val fallback = remember(file.path, file.contentUri, key) { VideoDecoderFallback() }
+    val exoPlayer = remember(fallback) {
+        val renderers = DefaultRenderersFactory(context)
+            .setEnableDecoderFallback(true)
+            .setMediaCodecSelector { mime, secure, tunneling ->
+                val available = MediaCodecSelector.DEFAULT.getDecoderInfos(mime, secure, tunneling)
+                if (fallback.softwareOnly && MimeTypes.isVideo(mime)) {
+                    available.filter { it.softwareOnly }.ifEmpty { available }
+                } else available
+            }
+        ExoPlayer.Builder(context, renderers).build()
     }
 
     var isPlaying by remember(exoPlayer) { mutableStateOf(false) }
@@ -237,6 +264,15 @@ fun VlcVideoPlayerScreen(
 
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
+            override fun onPlayerError(error: PlaybackException) {
+                if (fallback.retry(error.errorCode)) {
+                    // Reprepare the same item at its current position, keeping pause state.
+                    exoPlayer.prepare()
+                } else {
+                    onStatusMessage("Couldn’t play this video. Check file access and format.")
+                }
+            }
+
             override fun onIsPlayingChanged(playing: Boolean) {
                 if (!playing) checkpoint()
                 isPlaying = playing

@@ -1294,9 +1294,7 @@ private fun shareFilesList(
     onError: (String) -> Unit
 ) {
     val items = files.mapNotNull { file ->
-        runCatching {
-            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file) to "application/pdf"
-        }.getOrNull()
+        FileOpener.resolveShareUri(context, file, "application/pdf")?.let { it to "application/pdf" }
     }
     FileOpener.shareMultiple(context, items).onFailure { err ->
         onError(err.message ?: "Unable to share PDF")

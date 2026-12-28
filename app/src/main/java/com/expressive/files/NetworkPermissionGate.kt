@@ -4,9 +4,9 @@ package com.expressive.files
 internal class NetworkPermissionGate {
     private var pending: (() -> Unit)? = null
 
-    fun request(sdk: Int, granted: Boolean, action: () -> Unit): Boolean {
+    fun request(sdk: Int, targetSdk: Int, granted: Boolean, action: () -> Unit): Boolean {
         if (pending != null) return false
-        if (sdk < 37 || granted) {
+        if (sdk < 37 || targetSdk < 37 || granted) {
             action()
             return false
         }

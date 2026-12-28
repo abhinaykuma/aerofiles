@@ -1,6 +1,8 @@
 package com.expressive.files.ui.components
 
 import androidx.core.net.toUri
+import android.app.ActivityManager
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
@@ -15,16 +17,24 @@ import coil3.disk.DiskCache
 import coil3.fetch.Fetcher
 import coil3.fetch.ImageFetchResult
 import coil3.request.Options
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 
 internal data class VideoPreview(val path: String, val uri: String?, val edge: Int, val key: String)
 
-internal class VideoPreviewFactory : Fetcher.Factory<VideoPreview> {
-    private val slots = Semaphore(3)
+internal class VideoPreviewFactory(context: Context? = null) : Fetcher.Factory<VideoPreview> {
+    private val maxConcurrentDecodes: Int = run {
+        val am = context?.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        if (am?.isLowRamDevice == true) 2 else 3
+    }
+    private val slots = Semaphore(maxConcurrentDecodes)
+    private val inFlight = ConcurrentHashMap<String, CompletableDeferred<Bitmap?>>()
 
     override fun create(data: VideoPreview, options: Options, imageLoader: ImageLoader) = Fetcher {
         withContext(Dispatchers.IO) {
@@ -32,14 +42,41 @@ internal class VideoPreviewFactory : Fetcher.Factory<VideoPreview> {
             val cached = runCatching {
                 cache?.openSnapshot(data.key)?.use { BitmapFactory.decodeFile(it.data.toString()) }
             }.getOrNull()
-            val bitmap = cached ?: slots.withPermit {
-                ensureActive()
-                val frame = thumbnail(data, options)
-                ensureActive()
-                if (frame != null) cache?.store(data.key, frame)
-                frame
+            if (cached != null) {
+                return@withContext ImageFetchResult(cached.asImage(), true, DataSource.DISK)
             }
-            bitmap?.let { ImageFetchResult(it.asImage(), true, DataSource.DISK) }
+
+            val leader = CompletableDeferred<Bitmap?>()
+            val existing = inFlight.putIfAbsent(data.key, leader)
+            if (existing != null) {
+                return@withContext existing.await()?.let {
+                    ImageFetchResult(it.asImage(), true, DataSource.MEMORY)
+                }
+            }
+
+            try {
+                val frame = slots.withPermit {
+                    ensureActive()
+                    runCatching {
+                        cache?.openSnapshot(data.key)?.use { BitmapFactory.decodeFile(it.data.toString()) }
+                    }.getOrNull()?.let { return@withPermit it }
+
+                    val decoded = thumbnail(data, options)
+                    ensureActive()
+                    if (decoded != null) cache?.store(data.key, decoded)
+                    decoded
+                }
+                leader.complete(frame)
+                frame?.let { ImageFetchResult(it.asImage(), true, DataSource.DISK) }
+            } catch (ce: CancellationException) {
+                leader.complete(null)
+                throw ce
+            } catch (_: Throwable) {
+                leader.complete(null)
+                null
+            } finally {
+                inFlight.remove(data.key, leader)
+            }
         }
     }
 

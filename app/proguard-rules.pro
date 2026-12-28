@@ -145,8 +145,9 @@
 -dontwarn androidx.work.**
 
 # =====================================================================
-# App Services & Encrypted Preferences / Biometrics
+# App Services, Providers & Encrypted Preferences / Biometrics
 # =====================================================================
 -keep class com.expressive.files.service.** { *; }
+-keep class com.expressive.files.data.SafeShareContentProvider { *; }
 -keep class com.google.crypto.tink.** { *; }
 -dontwarn com.google.crypto.tink.**

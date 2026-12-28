@@ -2,6 +2,7 @@ package com.expressive.files.ui.screens
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
+import com.expressive.files.ui.components.captureRootCenter
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -19,8 +20,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.layout.LazyLayoutCacheWindow
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -71,21 +77,21 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import com.expressive.files.BuildConfig
 import com.expressive.files.data.CategoryBucket
+import com.expressive.files.data.CleanerLoadStatus
 import com.expressive.files.data.FileCategory
 import com.expressive.files.data.FileItem
 import com.expressive.files.data.FileManagerUiState
@@ -102,11 +108,10 @@ import com.expressive.files.ui.components.ColorTagBadge
 import com.expressive.files.ui.components.FileThumbnailBox
 import com.expressive.files.ui.motion.MotionSpecs
 import com.expressive.files.ui.motion.bouncyClick
-import com.expressive.files.ui.reactive.rememberReactiveScrollController
-import com.expressive.files.ui.reactive.velocityTilt
 import com.expressive.files.ui.theme.LocalExpressiveCornerRadius
 import com.expressive.files.ui.theme.LocalUiDensity
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun HomeScreen(
     state: FileManagerUiState,
@@ -119,6 +124,7 @@ fun HomeScreen(
     onSwapCategories: (Int, Int) -> Unit,
     onResetCategoryOrder: () -> Unit,
     modifier: Modifier = Modifier,
+    onOpenCategoryWithOrigin: ((FileCategory, Offset?) -> Unit)? = null,
     onMoveHomeSection: (HomeSection, Int) -> Unit = { _, _ -> },
     onResetHomeSectionOrder: () -> Unit = {},
     onOpenAutoOrganize: () -> Unit,
@@ -132,12 +138,14 @@ fun HomeScreen(
     val haptic = LocalHapticFeedback.current
     val recentsPreview = remember(state.recentFiles) { state.recentFiles.take(15) }
     var reorderSections by remember { mutableStateOf(false) }
-    val scrollController = rememberReactiveScrollController()
+    // Keep recently visited sections warm for a reverse fling. Prefetch only part
+    // of a viewport so the first frame doesn't need all fifteen recent previews.
+    val cacheWindow = remember { LazyLayoutCacheWindow(aheadFraction = 0.75f, behindFraction = 2f) }
 
     LazyColumn(
+        cacheWindow = cacheWindow,
         modifier = modifier
             .fillMaxSize()
-            .nestedScroll(scrollController)
             .statusBarsPadding(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 128.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -297,7 +305,6 @@ fun HomeScreen(
                             expanded = state.isStorageCardExpanded,
                             onToggleExpand = onToggleStorageExpanded,
                             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                            modifier = Modifier.velocityTilt(scrollController, tiltFactor = 0.55f),
                             header = {
                                 Column {
                                     Row(
@@ -320,10 +327,12 @@ fun HomeScreen(
                                         Column {
                                             Text("Space Analyzer", style = MaterialTheme.typography.titleMedium)
                                             Text(
-                                                text = if (primary != null && total > 0L) {
-                                                    "${primary.freeLabel} free of ${primary.totalLabel}"
-                                                } else {
-                                                    "Scanning storage…"
+                                                text = when {
+                                                    !state.hasAllFilesAccess && !state.hasMediaAccess ->
+                                                        "Grant storage access to measure usage"
+                                                    primary != null && total > 0L ->
+                                                        "${primary.freeLabel} free of ${primary.totalLabel}"
+                                                    else -> "Scanning storage…"
                                                 },
                                                 style = MaterialTheme.typography.bodyMedium,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -368,12 +377,21 @@ fun HomeScreen(
                                     val maxBytes = topBuckets.maxOf { it.totalBytes }.coerceAtLeast(1L)
                                     topBuckets.forEach { bucket ->
                                         val sliceFrac = (bucket.totalBytes.toFloat() / maxBytes.toFloat()).coerceIn(0.03f, 1f)
+                                        var rowOrigin by remember(bucket.category) { mutableStateOf<Offset?>(null) }
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
+                                                .captureRootCenter { rowOrigin = it }
                                                 .clip(RoundedCornerShape(14.dp))
                                                 .background(MaterialTheme.colorScheme.surfaceContainer)
-                                                .bouncyClick(pressedScale = 0.97f) { onOpenCategory(bucket.category) }
+                                                .bouncyClick(pressedScale = 0.97f) {
+                                                    val withOrigin = onOpenCategoryWithOrigin
+                                                    if (withOrigin != null) {
+                                                        withOrigin(bucket.category, rowOrigin)
+                                                    } else {
+                                                        onOpenCategory(bucket.category)
+                                                    }
+                                                }
                                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
@@ -422,7 +440,17 @@ fun HomeScreen(
                                     )
                                 }
 
-                                if (state.selectedCleanupBytes > 0L) {
+                                if (BuildConfig.ENABLE_COLD_START_OPT &&
+                                    state.hasAllFilesAccess &&
+                                    state.cleanupScanStatus == CleanerLoadStatus.SCANNING &&
+                                    state.cleanupSuggestions.isEmpty()
+                                ) {
+                                    Text(
+                                        text = "Checking storage clutter…",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                } else if (state.selectedCleanupBytes > 0L) {
                                     BouncyButton(
                                         onClick = onQuickClean,
                                         leadingIcon = Icons.Rounded.CleaningServices,
@@ -450,8 +478,11 @@ fun HomeScreen(
                     }
 
                     item(key = "volumes_row", contentType = "volumes") {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            items(state.volumes, key = { it.id }, contentType = { "volume_card" }) { vol ->
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()).height(IntrinsicSize.Min),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            state.volumes.forEach { vol ->
                                 VolumeCard(
                                     volume = vol,
                                     isVaultUnlocked = state.isVaultUnlocked,
@@ -491,20 +522,30 @@ fun HomeScreen(
                     item(key = "categories_grid", contentType = "category_grid") {
                         val buckets = state.categoryBuckets
                         val latestBuckets by rememberUpdatedState(buckets)
-                        val tileRects = remember { HashMap<Int, Rect>() }
+                        val tiles = remember(buckets.size) { HashMap<Int, LayoutCoordinates>() }
                         var gridCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
                         var draggedIdx by remember { mutableStateOf<Int?>(null) }
                         var targetIdx by remember { mutableStateOf<Int?>(null) }
                         var dragOffset by remember { mutableStateOf(Offset.Zero) }
 
-                        val bucketRows = buckets.chunked(3)
+                        val bucketRows = remember(buckets) { buckets.chunked(3) }
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .onGloballyPositioned { gridCoords = it }
+                                .onPlaced { gridCoords = it }
                                 .pointerInput(buckets.size) {
+                                    val tileRects = HashMap<Int, Rect>()
                                     detectDragGesturesAfterLongPress(
                                         onDragStart = { startPos ->
+                                            // Snapshot untransformed hit targets once, before drag scaling starts.
+                                            val grid = gridCoords ?: return@detectDragGesturesAfterLongPress
+                                            if (!grid.isAttached) return@detectDragGesturesAfterLongPress
+                                            tileRects.clear()
+                                            tiles.forEach { (index, tile) ->
+                                                if (tile.isAttached) {
+                                                    tileRects[index] = grid.localBoundingBoxOf(tile, clipBounds = false)
+                                                }
+                                            }
                                             val hitIdx = tileRects.entries.firstOrNull { (_, r) -> r.contains(startPos) }?.key
                                             if (hitIdx != null && hitIdx in latestBuckets.indices) {
                                                 draggedIdx = hitIdx
@@ -570,25 +611,17 @@ fun HomeScreen(
                                             CategoryBucketTile(
                                                 bucket = bucket,
                                                 corner = corner,
+                                                hasStorageAccess = state.hasAllFilesAccess || state.hasMediaAccess,
                                                 isDragged = isDragged,
                                                 isDropTarget = isDropTarget,
                                                 onClick = { onOpenCategory(bucket.category) },
+                                                onClickWithOrigin = onOpenCategoryWithOrigin?.let { handler ->
+                                                    { origin -> handler(bucket.category, origin) }
+                                                },
                                                 modifier = Modifier
                                                     .weight(1f)
                                                     .zIndex(if (isDragged) 12f else 0f)
-                                                    .onGloballyPositioned { coords ->
-                                                        val parent = gridCoords
-                                                        if (parent != null && parent.isAttached && coords.isAttached) {
-                                                            val topLeft = parent.localPositionOf(coords, Offset.Zero)
-                                                            val nextRect = Rect(
-                                                                topLeft,
-                                                                Size(coords.size.width.toFloat(), coords.size.height.toFloat())
-                                                            )
-                                                            if (tileRects[globalIdx] != nextRect) {
-                                                                tileRects[globalIdx] = nextRect
-                                                            }
-                                                        }
-                                                    }
+                                                    .onPlaced { tiles[globalIdx] = it }
                                                     .graphicsLayer {
                                                         scaleX = tileScale
                                                         scaleY = tileScale
@@ -647,7 +680,6 @@ fun HomeScreen(
                                 onClick = { onOpenFile(file) },
                                 onDetails = { onOpenFileDetails(file) },
                                 onToggleBookmark = { onToggleBookmark(file.path) },
-                                modifier = Modifier.velocityTilt(scrollController, tiltFactor = 0.5f)
                             )
                         }
                     }
@@ -689,6 +721,7 @@ private fun VolumeCard(
     Surface(
         modifier = Modifier
             .width(154.dp)
+            .fillMaxHeight()
             .clip(shape)
             .bouncyClick(onClick = onClick),
         shape = shape,
@@ -707,6 +740,7 @@ private fun VolumeCard(
             }
             Spacer(modifier = Modifier.height(12.dp))
             Text(volume.label, style = MaterialTheme.typography.titleSmall)
+            Spacer(Modifier.weight(1f))
             Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = contentColor.copy(alpha = 0.72f))
         }
     }
@@ -717,12 +751,15 @@ private fun CategoryBucketTile(
     bucket: CategoryBucket,
     corner: androidx.compose.ui.unit.Dp,
     modifier: Modifier = Modifier,
+    hasStorageAccess: Boolean = true,
     isDragged: Boolean = false,
     isDropTarget: Boolean = false,
     onClick: () -> Unit,
+    onClickWithOrigin: ((Offset?) -> Unit)? = null,
 ) {
     val shape = RoundedCornerShape(corner)
     val accent = categoryAccent(bucket.category)
+    var centerInRoot by remember(bucket.category) { mutableStateOf<Offset?>(null) }
     val cardColor by animateColorAsState(
         targetValue = when {
             isDragged -> MaterialTheme.colorScheme.surfaceContainerHigh
@@ -734,6 +771,7 @@ private fun CategoryBucketTile(
     )
     Surface(
         modifier = modifier
+            .captureRootCenter { centerInRoot = it }
             .clip(shape)
             .then(
                 if (isDragged || isDropTarget) {
@@ -746,7 +784,9 @@ private fun CategoryBucketTile(
                     Modifier
                 }
             )
-            .bouncyClick(onClick = onClick),
+            .bouncyClick(onClick = {
+                if (onClickWithOrigin != null) onClickWithOrigin(centerInRoot) else onClick()
+            }),
         shape = shape,
         color = cardColor,
         tonalElevation = if (isDragged) 6.dp else 0.dp,
@@ -770,7 +810,12 @@ private fun CategoryBucketTile(
             Spacer(modifier = Modifier.height(8.dp))
             Text(bucket.label, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
-                text = if (bucket.itemCount == 1) "1 file" else "${bucket.itemCount} files",
+                text = when {
+                    !hasStorageAccess && bucket.category != FileCategory.BOOKMARKS && bucket.itemCount == 0 ->
+                        "Access needed"
+                    bucket.itemCount == 1 -> "1 file"
+                    else -> "${bucket.itemCount} files"
+                },
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,

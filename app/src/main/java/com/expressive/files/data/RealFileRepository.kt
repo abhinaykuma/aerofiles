@@ -3,11 +3,15 @@ package com.expressive.files.data
 import androidx.core.net.toUri
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.first
+import android.app.ActivityManager
+import android.content.ContentResolver
 import android.content.ContentUris
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.Environment
 import android.os.StatFs
 import android.os.storage.StorageManager
@@ -39,6 +43,7 @@ import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.nio.file.FileVisitResult
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.SimpleFileVisitor
 import java.nio.file.StandardOpenOption
@@ -86,9 +91,33 @@ class RealFileRepository(
         scanMedia = ::scanMedia
     )
 
+    private val isLowRamDevice: Boolean by lazy {
+        runCatching {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            am?.isLowRamDevice == true
+        }.getOrDefault(false)
+    }
+
+    private data class CachedDirectorySnapshot(
+        val dirModifiedMillis: Long,
+        val cachedAtMillis: Long,
+        val items: List<FileItem>
+    )
+
     // Incremental in-memory PDF/text index: path -> (lastModifiedMillis, extractedLowerText)
-    private val contentIndexCache = object : android.util.LruCache<String, Pair<Long, String>>(8 * 1024 * 1024) {
+    private val contentIndexCache = object : android.util.LruCache<String, Pair<Long, String>>(
+        if (isLowRamDevice) 3 * 1024 * 1024 else 8 * 1024 * 1024
+    ) {
         override fun sizeOf(key: String, value: Pair<Long, String>) = 64 + 2 * (key.length + value.second.length)
+    }
+
+    // Bounded directory snapshot cache keyed by "$canonicalOrAbsPath|$showHiddenFiles" and costed by item count.
+    // Vault listings are never stored here; writes and MediaObserver events invalidate affected paths immediately.
+    private val directorySnapshotCache = object : android.util.LruCache<String, CachedDirectorySnapshot>(
+        if (isLowRamDevice) 4_000 else 10_000
+    ) {
+        override fun sizeOf(key: String, value: CachedDirectorySnapshot): Int =
+            value.items.size.coerceAtLeast(1)
     }
 
     // Warmed file-catalog cache to avoid redundant full MediaStore + 3500-file disk walks per keystroke
@@ -97,6 +126,64 @@ class RealFileRepository(
 
     @Volatile
     private var cachedCandidatesAtMillis: Long = 0L
+
+    private val docGroupCategories = setOf(
+        FileCategory.DOCUMENTS,
+        FileCategory.PDFS,
+        FileCategory.WORD,
+        FileCategory.PPT,
+        FileCategory.EXCEL,
+        FileCategory.EBOOKS
+    )
+
+    fun invalidateDirectoryCache(vararg paths: String) {
+        if (paths.isEmpty()) {
+            invalidateAllCaches()
+            return
+        }
+        val prefixes = paths.filter { it.isNotBlank() }.flatMap { raw ->
+            val f = File(raw)
+            listOfNotNull(raw, f.parent).distinct()
+        }.toSet()
+        synchronized(directorySnapshotCache) {
+            val snapshotKeys = directorySnapshotCache.snapshot().keys
+            for (cacheKey in snapshotKeys) {
+                val dirPart = cacheKey.substringBefore('|')
+                if (dirPart in prefixes) {
+                    directorySnapshotCache.remove(cacheKey)
+                }
+            }
+        }
+        cachedSearchCandidates = emptyList()
+        cachedCandidatesAtMillis = 0L
+    }
+
+    fun invalidateAllCaches() {
+        synchronized(directorySnapshotCache) {
+            directorySnapshotCache.evictAll()
+        }
+        cachedSearchCandidates = emptyList()
+        cachedCandidatesAtMillis = 0L
+    }
+
+    @Suppress("DEPRECATION")
+    fun trimMemoryCaches(level: Int) {
+        when {
+            level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE -> {
+                invalidateAllCaches()
+                contentIndexCache.evictAll()
+            }
+            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+                level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> {
+                synchronized(directorySnapshotCache) {
+                    directorySnapshotCache.trimToSize(directorySnapshotCache.maxSize() / 2)
+                }
+                contentIndexCache.trimToSize(contentIndexCache.maxSize() / 2)
+                cachedSearchCandidates = emptyList()
+                cachedCandidatesAtMillis = 0L
+            }
+        }
+    }
 
     @Volatile
     private var pdfBoxInitialized = false
@@ -195,9 +282,12 @@ class RealFileRepository(
             itemCount = vaultFiles.size
         )
 
-        // Managed Bin (.trash)
+        // Managed Bin (.trash) — reuse persisted TrashMetadata sizes in O(1) before falling back to tree walk
         val trashFiles = trashDir.listFiles().orEmpty()
-        val trashBytes = trashFiles.sumOf { directorySize(it) }
+        val trashMeta = if (trashFiles.isNotEmpty()) dataStore.getTrashMetadata() else emptyMap()
+        val trashBytes = trashFiles.sumOf { f ->
+            trashMeta[f.absolutePath]?.sizeBytes ?: if (f.isFile) f.length() else directorySize(f)
+        }
         volumes += StorageVolumeInfo(
             id = "trash",
             label = "Bin",
@@ -249,11 +339,20 @@ class RealFileRepository(
             emptyList()
         }
 
+        val byPath = allIndexed.associateBy { it.path }
+        val downloadsByPath = downloadsList.associateBy { it.path }
         val recents = mergeRecentOutputs(allIndexed, bookmarks, colorTags)
         val bookmarked = bookmarks.mapNotNull { path ->
-            val f = File(path)
-            if (f.exists() && !AtomicFileOperations.isSameOrDescendant(vaultDir, f)) fileToItem(f, StorageVolumeKind.INTERNAL, bookmarks, colorTags) else null
+            byPath[path] ?: downloadsByPath[path] ?: run {
+                val f = File(path)
+                if (f.exists() && !AtomicFileOperations.isSameOrDescendant(vaultDir, f)) {
+                    fileToItem(f, StorageVolumeKind.INTERNAL, bookmarks, colorTags)
+                } else null
+            }
         }.distinctBy { it.path }
+
+        val groupedByCategory = allIndexed.groupBy { it.category }
+        val allDocItems = docGroupCategories.flatMap { cat -> groupedByCategory[cat].orEmpty() }
 
         val bucketCategories = listOf(
             FileCategory.IMAGES,
@@ -277,17 +376,8 @@ class RealFileRepository(
                 FileCategory.DOWNLOADS -> downloadsList
                 FileCategory.RECENTS -> recents
                 FileCategory.BOOKMARKS -> bookmarked
-                FileCategory.DOCUMENTS -> allIndexed.filter {
-                    it.category in setOf(
-                        FileCategory.DOCUMENTS,
-                        FileCategory.PDFS,
-                        FileCategory.WORD,
-                        FileCategory.PPT,
-                        FileCategory.EXCEL,
-                        FileCategory.EBOOKS
-                    )
-                }
-                else -> allIndexed.filter { it.category == cat }
+                FileCategory.DOCUMENTS -> allDocItems
+                else -> groupedByCategory[cat].orEmpty()
             }
             val bytes = matching.sumOf { it.sizeBytes }
             CategoryBucket(
@@ -326,9 +416,97 @@ class RealFileRepository(
         }
         val dir = File(dirPath)
         if (!dir.exists() || !dir.isDirectory) return@withContext emptyList()
+        val cacheKey = "${dir.absolutePath}|${showHiddenFiles && volumeKind != StorageVolumeKind.TRASH}"
+        val dirMod = dir.lastModified()
+        val now = System.currentTimeMillis()
+        if (volumeKind != StorageVolumeKind.TRASH) {
+            val cached = synchronized(directorySnapshotCache) { directorySnapshotCache.get(cacheKey) }
+            if (cached != null &&
+                cached.dirModifiedMillis == dirMod &&
+                (now - cached.cachedAtMillis) <= 30_000L
+            ) {
+                val hydrated = applyBookmarksAndTags(cached.items, bookmarks, colorTags)
+                return@withContext sortItems(hydrated, sortOrder)
+            }
+        }
+
         val trashMeta = if (volumeKind == StorageVolumeKind.TRASH) dataStore.getTrashMetadata() else emptyMap()
-        val mapped = dir.listFiles().orEmpty()
-            .filter { showHiddenFiles || !it.name.startsWith(".") || volumeKind == StorageVolumeKind.TRASH }
+        val mapped = enumerateDirectoryNio(dir, volumeKind, showHiddenFiles, bookmarks, colorTags, trashMeta)
+            .distinctBy { it.path }
+
+        if (volumeKind != StorageVolumeKind.TRASH && mapped.size <= directorySnapshotCache.maxSize()) {
+            synchronized(directorySnapshotCache) {
+                directorySnapshotCache.put(
+                    cacheKey,
+                    CachedDirectorySnapshot(
+                        dirModifiedMillis = dirMod,
+                        cachedAtMillis = System.currentTimeMillis(),
+                        items = mapped
+                    )
+                )
+            }
+        }
+        sortItems(mapped, sortOrder)
+    }
+
+    private fun applyBookmarksAndTags(
+        items: List<FileItem>,
+        bookmarks: Set<String>,
+        colorTags: Map<String, ColorTag>
+    ): List<FileItem> = items.map { item ->
+        val bookmarked = item.path in bookmarks
+        val tag = colorTags[item.path]
+        if (bookmarked == item.isBookmarked && tag == item.colorTag) item
+        else item.copy(isBookmarked = bookmarked, colorTag = tag)
+    }
+
+    private fun enumerateDirectoryNio(
+        dir: File,
+        volumeKind: StorageVolumeKind,
+        showHiddenFiles: Boolean,
+        bookmarks: Set<String>,
+        colorTags: Map<String, ColorTag>,
+        trashMeta: Map<String, TrashMetadata>
+    ): List<FileItem> {
+        val includeHidden = showHiddenFiles || volumeKind == StorageVolumeKind.TRASH
+        val parentPath = dir.absolutePath
+        val items = ArrayList<FileItem>(64)
+        val nioOk = runCatching {
+            Files.newDirectoryStream(dir.toPath()).use { stream ->
+                for (entry in stream) {
+                    val file = entry.toFile()
+                    val name = file.name
+                    if (!includeHidden && name.startsWith(".")) continue
+                    val rawAttrs = Files.readAttributes(entry, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+                    val attrs = if (rawAttrs.isSymbolicLink) {
+                        runCatching { Files.readAttributes(entry, BasicFileAttributes::class.java) }.getOrDefault(rawAttrs)
+                    } else {
+                        rawAttrs
+                    }
+                    val item = attributesToItem(
+                        file = file,
+                        parentPath = parentPath,
+                        isDir = attrs.isDirectory,
+                        sizeBytes = if (attrs.isDirectory) 0L else attrs.size(),
+                        modifiedMillis = attrs.lastModifiedTime().toMillis(),
+                        volumeKind = volumeKind,
+                        bookmarks = bookmarks,
+                        colorTags = colorTags
+                    )
+                    val meta = trashMeta[item.path]
+                    items += if (meta != null) {
+                        item.copy(formattedDate = "Deleted ${formatRelativeDate(meta.deletedAtMillis)}")
+                    } else {
+                        item
+                    }
+                }
+            }
+            true
+        }.getOrDefault(false)
+        if (nioOk) return items
+
+        return dir.listFiles().orEmpty()
+            .filter { includeHidden || !it.name.startsWith(".") }
             .map { file ->
                 val item = fileToItem(file, volumeKind, bookmarks, colorTags)
                 val meta = trashMeta[file.absolutePath]
@@ -338,7 +516,6 @@ class RealFileRepository(
                     item
                 }
             }
-        sortItems(mapped.distinctBy { it.path }, sortOrder)
     }
 
     suspend fun queryCategory(
@@ -406,7 +583,11 @@ class RealFileRepository(
                 val f = File(path)
                 if (f.exists() && !AtomicFileOperations.isSameOrDescendant(vaultDir, f)) fileToItem(f, StorageVolumeKind.INTERNAL, bookmarks, colorTags) else null
             }
-            FileCategory.RECENTS -> mergeRecentOutputs(queryAllMediaStoreFiles(bookmarks, colorTags), bookmarks, colorTags)
+            FileCategory.RECENTS -> mergeRecentOutputs(
+                queryAllMediaStoreFiles(bookmarks, colorTags, perStoreLimit = 60),
+                bookmarks,
+                colorTags
+            )
             else -> queryIndexedDocumentOrPackageCategory(category, bookmarks, colorTags)
         }
         if (category == FileCategory.RECENTS) items else sortItems(items.distinctBy { it.path }, sortOrder)
@@ -1006,13 +1187,32 @@ class RealFileRepository(
             )
         }
         runCatching {
-            context.contentResolver.query(
-                uri,
-                projection,
-                effectiveSelection,
-                selectionArgs,
-                "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
-            )?.use { cursor ->
+            val cursor = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && limit != Int.MAX_VALUE) {
+                val args = Bundle().apply {
+                    if (!effectiveSelection.isNullOrBlank()) {
+                        putString(ContentResolver.QUERY_ARG_SQL_SELECTION, effectiveSelection)
+                    }
+                    if (!selectionArgs.isNullOrEmpty()) {
+                        putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, selectionArgs)
+                    }
+                    putStringArray(
+                        ContentResolver.QUERY_ARG_SORT_COLUMNS,
+                        arrayOf(MediaStore.MediaColumns.DATE_MODIFIED, MediaStore.MediaColumns._ID)
+                    )
+                    putInt(ContentResolver.QUERY_ARG_SORT_DIRECTION, ContentResolver.QUERY_SORT_DIRECTION_DESCENDING)
+                    putInt(ContentResolver.QUERY_ARG_LIMIT, limit)
+                }
+                context.contentResolver.query(uri, projection, args, null)
+            } else {
+                context.contentResolver.query(
+                    uri,
+                    projection,
+                    effectiveSelection,
+                    selectionArgs,
+                    "${MediaStore.MediaColumns.DATE_MODIFIED} DESC, ${MediaStore.MediaColumns._ID} DESC"
+                )
+            }
+            cursor?.use { cursor ->
                 val idCol = cursor.getColumnIndex(MediaStore.MediaColumns._ID)
                 val nameCol = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
                 val dataCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
@@ -1042,8 +1242,7 @@ class RealFileRepository(
                     val contentUri = ContentUris.withAppendedId(uri, id).toString()
                     val key = path.ifBlank { contentUri }
                     if (allFilesAccess && path.isNotBlank()) {
-                        val f = File(path)
-                        if (!f.exists() || f.isDirectory) continue
+                        if (!File(path).isFile) continue
                     }
                     if (!seenKeys.add(key)) continue
 
@@ -1143,7 +1342,8 @@ class RealFileRepository(
 
     private fun queryAllMediaStoreFiles(
         bookmarks: Set<String>,
-        colorTags: Map<String, ColorTag>
+        colorTags: Map<String, ColorTag>,
+        perStoreLimit: Int = Int.MAX_VALUE
     ): List<FileItem> {
         val collected = LinkedHashMap<String, FileItem>()
         // Query specialized media stores first so rich duration/artist/album metadata is preserved
@@ -1156,27 +1356,36 @@ class RealFileRepository(
                 uri = uri,
                 forcedCategory = forced,
                 bookmarks = bookmarks,
-                colorTags = colorTags
+                colorTags = colorTags,
+                limit = perStoreLimit
             ).forEach { collected.putIfAbsent(it.path, it) }
         }
 
-        // Only index non-A/V documents/packages/archives from MediaStore.Files so Images/Video/Audio counts stay exact
+        // Only index non-A/V documents/packages/archives from MediaStore.Files in SQL so Images/Video/Audio rows
+        // are filtered natively in MediaProvider instead of crossing Binder twice.
         val docCategories = setOf(
             FileCategory.DOCUMENTS, FileCategory.PDFS, FileCategory.WORD, FileCategory.PPT,
             FileCategory.EXCEL, FileCategory.EBOOKS, FileCategory.APKS, FileCategory.ARCHIVES
         )
+        val nonMediaSelection =
+            "${MediaStore.Files.FileColumns.MEDIA_TYPE} NOT IN (" +
+                "${MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE}, " +
+                "${MediaStore.Files.FileColumns.MEDIA_TYPE_AUDIO}, " +
+                "${MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO})"
         querySingleMediaStoreUri(
             uri = MediaStore.Files.getContentUri("external"),
             forcedCategory = null,
             bookmarks = bookmarks,
-            colorTags = colorTags
+            colorTags = colorTags,
+            selection = nonMediaSelection,
+            limit = perStoreLimit
         ).forEach { item ->
             if (item.category in docCategories) {
                 collected.putIfAbsent(item.path, item)
             }
         }
 
-        if (hasAllFilesAccess()) {
+        if (perStoreLimit == Int.MAX_VALUE && hasAllFilesAccess()) {
             supplementPublicDirs(collected, bookmarks, colorTags) { true }
         }
 
@@ -1214,7 +1423,10 @@ class RealFileRepository(
                     changedPaths += target.absolutePath
                 }
             }
-            if (changedPaths.isNotEmpty()) scanMedia(changedPaths)
+            if (changedPaths.isNotEmpty()) {
+                invalidateDirectoryCache(folderPath)
+                scanMedia(changedPaths)
+            }
             moved
         }
     }
@@ -1405,6 +1617,7 @@ class RealFileRepository(
             val target = File(parentPath, safeName)
             if (target.exists()) throw IllegalStateException("\"$safeName\" already exists")
             if (!target.mkdirs()) throw IllegalStateException("Cannot create folder here")
+            invalidateDirectoryCache(parentPath)
             val scanPaths = mutableListOf(target.absolutePath)
             collectMediaScanPaths(target, scanPaths)
             scanMedia(scanPaths.distinct())
@@ -1433,10 +1646,12 @@ class RealFileRepository(
                 collectMediaScanPaths(src, mediaPaths)
                 if (!src.renameTo(dest)) throw IllegalStateException("Rename failed")
                 collectMediaScanPaths(dest, mediaPaths)
+                invalidateDirectoryCache(parent.absolutePath, path, dest.absolutePath)
                 scanMedia(mediaPaths.distinct())
                 return@runCatching dest
             }
             if (!src.renameTo(dest)) throw IllegalStateException("Rename failed")
+            invalidateDirectoryCache(parent.absolutePath)
             scanMedia(listOf(path, dest.absolutePath))
             dest
         }
@@ -1499,7 +1714,10 @@ class RealFileRepository(
                     if (move) scanPaths.addAll(oldNested)
                 }
             }
-            if (scanPaths.isNotEmpty()) scanMedia(scanPaths)
+            if (scanPaths.isNotEmpty()) {
+                invalidateAllCaches()
+                scanMedia(scanPaths)
+            }
             count
         }
     }
@@ -1568,6 +1786,7 @@ class RealFileRepository(
                     }
                 }
             } finally {
+                if (count > 0) invalidateAllCaches()
                 scanPaths.chunked(500).forEach { scanMedia(it) }
             }
             count
@@ -1597,6 +1816,7 @@ class RealFileRepository(
             val moved = com.expressive.files.domain.fileops.AtomicFileOperations.atomicMove(src, target)
             if (!moved) throw IllegalStateException("Could not restore \"${src.name}\"")
             dataStore.updateTrashMetadata(trashPath)
+            invalidateDirectoryCache(target.absolutePath)
 
             val scanPaths = mutableListOf(target.absolutePath)
             collectMediaScanPaths(target, scanPaths)
@@ -1626,7 +1846,10 @@ class RealFileRepository(
                 }
             }
 
-            if (scanned.isNotEmpty()) scanMedia(scanned)
+            if (scanned.isNotEmpty()) {
+                invalidateAllCaches()
+                scanMedia(scanned)
+            }
             restored
         }
     }
@@ -1649,7 +1872,10 @@ class RealFileRepository(
                 count++
             }
 
-            if (scanPaths.isNotEmpty()) scanMedia(scanPaths)
+            if (scanPaths.isNotEmpty()) {
+                invalidateAllCaches()
+                scanMedia(scanPaths)
+            }
             count
         }
     }
@@ -1682,7 +1908,9 @@ class RealFileRepository(
         if (!settings.isConfigured || settings.recoveryRequired) {
             return Result.failure(IllegalStateException("Set up the Vault lock before adding files"))
         }
-        return vaultDelegate.encryptIntoVault(sourcePath)
+        return vaultDelegate.encryptIntoVault(sourcePath).also { res ->
+            if (res.isSuccess) invalidateDirectoryCache(sourcePath)
+        }
     }
 
     suspend fun readVaultTextPreview(vaultPath: String, maxBytes: Int = 256_000): Result<Pair<String, Boolean>> =
@@ -1692,7 +1920,9 @@ class RealFileRepository(
         vaultDelegate.decryptVaultFileToCache(vaultPath)
 
     suspend fun restoreFromVault(vaultPath: String): Result<String> =
-        vaultDelegate.restoreFromVault(vaultPath)
+        vaultDelegate.restoreFromVault(vaultPath).also { res ->
+            res.onSuccess { restoredPath -> invalidateDirectoryCache(restoredPath) }
+        }
 
     private fun listVaultItems(
         bookmarks: Set<String>,
@@ -1705,13 +1935,17 @@ class RealFileRepository(
         sourcePaths: List<String>,
         destDirPath: String,
         archiveName: String
-    ): Result<File> = archiveDelegate.compressToZip(sourcePaths, destDirPath, archiveName)
+    ): Result<File> = archiveDelegate.compressToZip(sourcePaths, destDirPath, archiveName).also { res ->
+        if (res.isSuccess) invalidateDirectoryCache(destDirPath)
+    }
 
     suspend fun listArchiveEntries(archivePath: String): List<ArchiveEntryInfo> =
         archiveDelegate.listArchiveEntries(archivePath)
 
     suspend fun extractArchive(archivePath: String, destParentPath: String): Result<File> =
-        archiveDelegate.extractArchive(archivePath, destParentPath)
+        archiveDelegate.extractArchive(archivePath, destParentPath).also { res ->
+            if (res.isSuccess) invalidateDirectoryCache(destParentPath)
+        }
 
     suspend fun readTextPreview(
         filePath: String,
@@ -1750,11 +1984,33 @@ class RealFileRepository(
         colorTags: Map<String, ColorTag>
     ): FileItem {
         val isDir = file.isDirectory
+        val size = if (isDir) 0L else file.length()
+        val mod = file.lastModified()
+        return attributesToItem(
+            file = file,
+            parentPath = file.parent ?: "",
+            isDir = isDir,
+            sizeBytes = size,
+            modifiedMillis = mod,
+            volumeKind = volumeKind,
+            bookmarks = bookmarks,
+            colorTags = colorTags
+        )
+    }
+
+    private fun attributesToItem(
+        file: File,
+        parentPath: String,
+        isDir: Boolean,
+        sizeBytes: Long,
+        modifiedMillis: Long,
+        volumeKind: StorageVolumeKind,
+        bookmarks: Set<String>,
+        colorTags: Map<String, ColorTag>
+    ): FileItem {
         val cat = if (isDir) FileCategory.ALL else inferCategory(file.name)
         val ext = if (isDir) "" else file.name.substringAfterLast('.', "").lowercase()
         val mime = if (isDir) "inode/directory" else FileOpener.resolveMimeType(file.name)
-        val size = if (isDir) 0L else file.length()
-        val mod = file.lastModified()
         val thumb = if (!isDir && (cat == FileCategory.IMAGES || cat == FileCategory.VIDEOS)) {
             Uri.fromFile(file).toString()
         } else null
@@ -1762,16 +2018,16 @@ class RealFileRepository(
             id = file.absolutePath,
             name = file.name,
             path = file.absolutePath,
-            parentPath = file.parent ?: "",
+            parentPath = parentPath,
             volumeKind = volumeKind,
             isDirectory = isDir,
             category = cat,
             extension = ext,
             mimeCategory = if (isDir) "folder" else mimeCategoryFor(cat, mime),
-            sizeBytes = size,
-            formattedSize = if (isDir) "Folder" else formatFileSize(size),
-            modifiedMillis = mod,
-            formattedDate = formatRelativeDate(mod),
+            sizeBytes = sizeBytes,
+            formattedSize = if (isDir) "Folder" else formatFileSize(sizeBytes),
+            modifiedMillis = modifiedMillis,
+            formattedDate = formatRelativeDate(modifiedMillis),
             mimeType = mime,
             childCount = 0,
             thumbnailUri = thumb,

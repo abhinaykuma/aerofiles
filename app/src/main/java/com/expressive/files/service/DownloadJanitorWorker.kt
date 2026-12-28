@@ -50,20 +50,23 @@ class DownloadJanitorWorker(
         val dataStore = PreferencesDataStore(applicationContext)
         val repo = RealFileRepository(applicationContext, dataStore)
 
-        if (!StoragePermissionHelper.hasAllFilesAccess(applicationContext)) return@withContext Result.retry()
-
+        val allRules = dataStore.getJanitorRules()
         val singleRuleId = inputData.getString(KEY_SINGLE_RULE_ID)
         val filterTrigger = inputData.getString(KEY_TRIGGER_FILTER)?.let {
             runCatching { JanitorTriggerType.valueOf(it) }.getOrNull()
         }
 
-        val allRules = dataStore.getJanitorRules()
         val rulesToRun = when {
             singleRuleId != null -> allRules.filter { it.id == singleRuleId }
             filterTrigger != null -> allRules.filter { it.isEnabled && it.triggerType == filterTrigger }
             else -> allRules.filter { it.isEnabled }
         }
         if (rulesToRun.isEmpty()) return@withContext Result.success()
+
+        // Avoid endless WorkManager retry battery drain when All Files Access is denied/revoked.
+        if (!StoragePermissionHelper.hasAllFilesAccess(applicationContext)) {
+            return@withContext Result.failure()
+        }
 
         val now = System.currentTimeMillis()
         var lastLogTimestamp = 0L

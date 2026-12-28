@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- Primary shared storage for user-selected files (no root-path or broad private directories) -->
+    <external-path
+        name="shared_storage"
+        path="." />
+    <!-- Scoped app external Documents exports (explicitly excludes .trash) -->
+    <external-files-path
+        name="exports"
+        path="Documents" />
+    <!-- Narrow app-private tool exports fallback (explicitly excludes vault, vault_meta, datastore) -->
+    <files-path
+        name="safe_exports"
+        path="AeroFiles" />
+    <!-- Narrow temporary share staging folder (explicitly excludes vault_preview and crash logs) -->
+    <cache-path
+        name="shared_staging"
+        path="shared_staging" />
+</paths>

@@ -62,6 +62,8 @@ import com.expressive.files.data.AppUpdateUiState
 import com.expressive.files.data.ColorTag
 import com.expressive.files.data.DuplicateGroup
 import com.expressive.files.data.FileCategory
+import com.expressive.files.platform.DistributionPackages
+import com.expressive.files.platform.DistributionUpdater
 import com.expressive.files.data.FileItem
 import com.expressive.files.data.InstalledAppInfo
 import com.expressive.files.data.JanitorRule
@@ -91,6 +93,7 @@ fun FileActionSheets(
     updateState: AppUpdateUiState,
     vaultSettings: VaultSecuritySettings,
     onDismiss: () -> Unit,
+    onOpenPrivacyPolicy: () -> Unit = {},
     onRequestAllFilesAccess: () -> Unit,
     onRequestMediaAccess: () -> Unit,
     onSelectSortOrder: (SortOrder) -> Unit,
@@ -165,6 +168,7 @@ fun FileActionSheets(
                         onDismiss()
                         onRequestAllFilesAccess()
                     },
+                    onOpenPrivacyPolicy = onOpenPrivacyPolicy,
                     onDismiss = onDismiss
                 )
 
@@ -232,7 +236,7 @@ fun FileActionSheets(
                     onClose = onDismiss
                 )
 
-                is ActiveSheet.ApkInspector -> ApkInspectorSheetContent(
+                is ActiveSheet.ApkInspector -> DistributionPackages.ApkInspectorSheet(
                     apps = installedApps,
                     onExportApk = onExportApk,
                     onInstallApk = onInstallApk
@@ -265,7 +269,7 @@ fun FileActionSheets(
                     onCancel = onDismiss
                 )
 
-                is ActiveSheet.AppUpdate -> AppUpdateSheetContent(
+                is ActiveSheet.AppUpdate -> DistributionUpdater.AppUpdateSheet(
                     updateState = updateState,
                     onUpdateNow = onStartAppUpdate,
                     onLater = onDismissUpdate
@@ -365,8 +369,16 @@ fun FileActionSheets(
 }
 
 @Composable
-private fun PermissionSheetContent(onGrant: () -> Unit, onMedia: () -> Unit, onDismiss: () -> Unit) {
+private fun PermissionSheetContent(
+    onGrant: () -> Unit,
+    onMedia: () -> Unit,
+    onOpenPrivacyPolicy: () -> Unit,
+    onDismiss: () -> Unit
+) {
     val modern = android.os.Build.VERSION.SDK_INT >= 30
+    val isPlay = com.expressive.files.BuildConfig.IS_PLAY_STORE
+    var showLearnMore by remember { mutableStateOf(false) }
+
     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
         Box(
             modifier = Modifier
@@ -378,34 +390,79 @@ private fun PermissionSheetContent(onGrant: () -> Unit, onMedia: () -> Unit, onD
             Icon(Icons.Rounded.FolderOpen, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
         }
         Spacer(modifier = Modifier.height(14.dp))
-        Text("Choose your access", style = MaterialTheme.typography.titleLarge)
+        Text(if (isPlay) "Allow file access" else "Choose your access", style = MaterialTheme.typography.titleLarge)
         Spacer(modifier = Modifier.height(8.dp))
         Text(
-            if (modern) "All files access lets AeroFiles read, change and delete files across shared storage, including Downloads and messaging folders. Enable it for folder management, search, cleanup and file transfers."
-            else "Storage access lets AeroFiles read, move and delete shared files, including documents, downloads and messaging folders.",
+            text = "AeroFiles needs access to your shared storage so you can browse folders, move and copy files, manage documents, find duplicates and restore deleted files. Your files stay on your device unless you choose to share or transfer them.",
             style = MaterialTheme.typography.bodyMedium
         )
-        Spacer(modifier = Modifier.height(10.dp))
-        Text("Installed apps", style = MaterialTheme.typography.titleSmall)
-        Text("APK Inspector can list installed apps to show versions and export APKs. This list stays on your device. Android handles app visibility separately, without a permission prompt.",
-            style = MaterialTheme.typography.bodyMedium)
+        if (!isPlay) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Text("Installed apps", style = MaterialTheme.typography.titleSmall)
+            Text("APK Inspector can list installed apps to show versions and export APKs. This list stays on your device. Android handles app visibility separately, without a permission prompt.",
+                style = MaterialTheme.typography.bodyMedium)
+        }
+        AnimatedVisibility(visible = showLearnMore) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                modifier = Modifier.fillMaxWidth().padding(top = 12.dp)
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = if (modern) "Why All files access is requested" else "Why storage access is requested",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = if (modern) {
+                            "A file manager handles arbitrary folders, ZIP archives, office documents, duplicates, and managed Bin recovery across shared storage, which cannot be performed reliably with single-file pickers alone. If you choose Not now, you can still use the Private Vault, PDF picker tools, Network shares, Crash diagnostics, and Settings."
+                        } else {
+                            "Android 8–10 requires read and write storage permission to organize folders and documents. If you decline, you can still use Private Vault and Settings anytime."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    BouncyButton(
+                        onClick = onOpenPrivacyPolicy,
+                        text = "Read Privacy Policy",
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        }
         Spacer(modifier = Modifier.height(14.dp))
-        BouncyButton(onClick = onGrant, leadingIcon = Icons.Rounded.FolderOpen,
-            text = if (modern) "Open storage settings" else "Allow storage access", modifier = Modifier.fillMaxWidth())
-        if (android.os.Build.VERSION.SDK_INT >= 33) {
+        BouncyButton(
+            onClick = onGrant,
+            leadingIcon = Icons.Rounded.FolderOpen,
+            text = if (isPlay) "Allow file access" else if (modern) "Open storage settings" else "Allow storage access",
+            modifier = Modifier.fillMaxWidth()
+        )
+        if (!isPlay && android.os.Build.VERSION.SDK_INT >= 33) {
             Spacer(modifier = Modifier.height(10.dp))
             Text("For media browsing only, choose photos, videos or music instead. Notifications show transfer progress and can be declined.",
                 style = MaterialTheme.typography.bodyMedium)
             BouncyButton(onClick = onMedia, text = "Choose media access", modifier = Modifier.fillMaxWidth())
         }
         Spacer(modifier = Modifier.height(8.dp))
-        BouncyButton(
-            onClick = onDismiss,
-            text = "Later",
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            contentColor = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.fillMaxWidth()
-        )
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            BouncyButton(
+                onClick = { showLearnMore = !showLearnMore },
+                text = if (showLearnMore) "Hide details" else "Learn more",
+                containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                modifier = Modifier.weight(1f)
+            )
+            BouncyButton(
+                onClick = onDismiss,
+                text = if (isPlay) "Not now" else "Later",
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f)
+            )
+        }
     }
 }
 
@@ -468,16 +525,25 @@ private fun FileDetailsSheetContent(
 
     if (!file.isDirectory) {
         Spacer(modifier = Modifier.height(12.dp))
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            BouncyButton(onClick = onOpenBuiltIn, leadingIcon = Icons.Rounded.Visibility, text = "Open Viewer", modifier = Modifier.weight(1f))
-                if (!file.isEncrypted) BouncyButton(
-                onClick = onOpenExternal,
-                leadingIcon = Icons.AutoMirrored.Rounded.OpenInNew,
-                text = if (file.category == FileCategory.APKS) "Install APK" else "Open With…",
-                containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                modifier = Modifier.weight(1f)
+        val isPlayRestrictedApk = file.category == FileCategory.APKS && !DistributionPackages.allowApkInstallIntents
+        if (isPlayRestrictedApk) {
+            Text(
+                text = "Local APK package file. You can browse, rename, copy, move, share, or move it to Bin.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+        } else {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                BouncyButton(onClick = onOpenBuiltIn, leadingIcon = Icons.Rounded.Visibility, text = "Open Viewer", modifier = Modifier.weight(1f))
+                if (!file.isEncrypted) BouncyButton(
+                    onClick = onOpenExternal,
+                    leadingIcon = Icons.AutoMirrored.Rounded.OpenInNew,
+                    text = if (file.category == FileCategory.APKS) "Install APK" else "Open With…",
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.weight(1f)
+                )
+            }
         }
     }
 

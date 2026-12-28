@@ -11,7 +11,6 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
-import androidx.compose.runtime.Immutable
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -35,31 +34,6 @@ import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.TimeUnit
-
-@Immutable
-data class AppUpdateInfo(
-    val versionTag: String,
-    val versionName: String,
-    val changelog: String,
-    val downloadUrl: String,
-    val assetName: String,
-    val assetSizeBytes: Long,
-    val expectedSha256: String? = null
-)
-
-@Immutable
-data class AppUpdateUiState(
-    val isChecking: Boolean = false,
-    val availableUpdate: AppUpdateInfo? = null,
-    val isDownloading: Boolean = false,
-    val downloadProgress: Float = 0f,
-    val downloadedBytes: Long = 0L,
-    val totalDownloadBytes: Long = 0L,
-    val downloadedApkPath: String? = null,
-    val awaitingInstallPermission: Boolean = false,
-    val statusLabel: String = "v${BuildConfig.VERSION_NAME} • Up to date",
-    val errorMessage: String? = null
-)
 
 /**
  * Non-blocking GitHub Releases updater targeting abhinaykuma/aerofiles.
@@ -112,15 +86,17 @@ object UpdateChecker {
                         val asset = assets.optJSONObject(i) ?: continue
                         val name = asset.optString("name", "")
                         val lower = name.lowercase()
-                        if ("foss" in lower || "fdroid" in lower) continue
+                        if ("foss" in lower || "fdroid" in lower || "play" in lower) continue
                         val url = asset.optString("browser_download_url", "")
                         if (lower.endsWith(".sha256") || lower.endsWith(".sha256sum")) {
-                            if (shaAssetUrl.isEmpty() || "full" in lower) shaAssetUrl = url
+                            if (shaAssetUrl.isEmpty() || "full" in lower || "github" in lower) shaAssetUrl = url
                             continue
                         }
                         if (!lower.endsWith(".apk")) continue
                         val size = asset.optLong("size", 0L)
-                        if (apkUrl.isEmpty() || ("full" in lower && "full" !in apkName.lowercase())) {
+                        val isPreferredGithub = "full" in lower || "github" in lower
+                        val currentPreferred = "full" in apkName.lowercase() || "github" in apkName.lowercase()
+                        if (apkUrl.isEmpty() || (isPreferredGithub && !currentPreferred)) {
                             apkUrl = url
                             apkName = name
                             apkSize = size
@@ -267,7 +243,8 @@ object UpdateChecker {
             }
         }
         val labeledLine = lines.firstOrNull { line ->
-            ("sha-256" in line.lowercase() || "sha256" in line.lowercase()) && "foss" !in line.lowercase()
+            val lower = line.lowercase()
+            ("sha-256" in lower || "sha256" in lower) && "foss" !in lower && "play" !in lower
         } ?: return null
         return hexRegex.find(labeledLine)?.groupValues?.getOrNull(1)?.lowercase()
     }

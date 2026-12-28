@@ -1,11 +1,22 @@
 package com.expressive.files
 
 import com.expressive.files.data.*
+import com.expressive.files.ui.components.VideoDecoderFallback
 import com.expressive.files.ui.reactive.swipeCommits
 import org.junit.Assert.*
 import org.junit.Test
 
 class GitHubFeedbackTest {
+    @Test fun videoDecodeFailureRetriesOnlyOnceAndLeavesOtherErrorsAlone() {
+        val fallback = VideoDecoderFallback()
+        assertFalse(fallback.retry(androidx.media3.common.PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND))
+        assertFalse(fallback.softwareOnly)
+        assertTrue(fallback.retry(androidx.media3.common.PlaybackException.ERROR_CODE_DECODING_FAILED))
+        assertTrue(fallback.softwareOnly)
+        assertFalse(fallback.retry(androidx.media3.common.PlaybackException.ERROR_CODE_DECODING_FAILED))
+        assertFalse(fallback.retry(androidx.media3.common.PlaybackException.ERROR_CODE_DECODER_INIT_FAILED))
+    }
+
     @Test fun boundsOnlyDecodeReturnsNullEvenForAValidImage() {
         var probed = false
         assertTrue(readImageBounds({ byteArrayOf(42).inputStream() }) {

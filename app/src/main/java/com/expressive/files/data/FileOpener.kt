@@ -7,6 +7,7 @@ import android.content.Intent
 import android.net.Uri
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
+import com.expressive.files.platform.DistributionPackages
 import java.io.File
 
 object FileOpener {
@@ -152,26 +153,48 @@ object FileOpener {
         else -> mimeType.substringBefore('/').ifBlank { "file" }
     }
 
+    fun resolveShareUri(context: Context, physicalFile: File, mimeType: String = ""): Uri? {
+        val canonical = SharePathValidator.validateShareableFile(context, physicalFile).getOrNull() ?: return null
+        val fileProviderUri = runCatching {
+            FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                canonical
+            )
+        }.getOrNull()
+        if (fileProviderUri != null) return fileProviderUri
+        val resolvedMime = mimeType.ifBlank { resolveMimeType(canonical.name) }
+        return SafeShareContentProvider.createValidatedUri(context, canonical, resolvedMime)
+    }
+
     fun resolveContentUri(context: Context, file: FileItem): Uri? {
         if (file.isEncrypted || file.volumeKind == StorageVolumeKind.VAULT) return null
         val physical = File(file.path)
         if (physical.exists()) {
-            return runCatching {
-                FileProvider.getUriForFile(
-                    context,
-                    "${context.packageName}.fileprovider",
-                    physical
-                )
-            }.getOrNull()
+            resolveShareUri(context, physical, file.mimeType)?.let { return it }
         }
-        return file.contentUri?.let { it.toUri() }
+        return file.contentUri?.let { raw ->
+            val parsed = raw.toUri()
+            val blockedAuthority = parsed.authority.orEmpty()
+            if (blockedAuthority == "${context.packageName}.fileprovider" ||
+                blockedAuthority == "${context.packageName}.shareprovider"
+            ) null else parsed
+        }
     }
 
     fun openExternally(context: Context, file: FileItem): Result<Unit> {
+        val ext = file.name.substringAfterLast('.', "").lowercase()
+        val mime = file.mimeType.ifBlank { resolveMimeType(file.name) }
+        if (!DistributionPackages.allowApkInstallIntents &&
+            (ext in setOf("apk", "apks", "xapk") || mime.equals("application/vnd.android.package-archive", ignoreCase = true))
+        ) {
+            return Result.failure(
+                IllegalStateException("Installing APK packages is disabled in this edition. You can still manage, share, or delete the file.")
+            )
+        }
         val uri = resolveContentUri(context, file)
             ?: return Result.failure(IllegalStateException("File cannot be accessed: ${file.name}"))
 
-        val mime = file.mimeType.ifBlank { resolveMimeType(file.name) }
         val viewIntent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, mime)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)

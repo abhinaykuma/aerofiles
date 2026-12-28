@@ -601,6 +601,7 @@ data class ExpressiveNavDestination<T>(
 fun <T> ExpressiveNavigationBar(
     destinations: List<ExpressiveNavDestination<T>>,
     currentRoute: T,
+    pagePosition: () -> Float,
     floating: Boolean,
     modifier: Modifier = Modifier,
     showLabels: Boolean = true,
@@ -608,8 +609,6 @@ fun <T> ExpressiveNavigationBar(
 ) {
     val selectedIndex = destinations.indexOfFirst { it.route == currentRoute }.coerceAtLeast(0)
     val rtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
-    val density = LocalDensity.current
-
     val outerHorizontalPadding by animateDpAsState(
         targetValue = if (floating) 16.dp else 0.dp,
         animationSpec = MotionSpecs.effectsDpSpring(),
@@ -630,6 +629,7 @@ fun <T> ExpressiveNavigationBar(
     Box(
         modifier = modifier
             .fillMaxWidth()
+            .swipeTabs(selectedIndex, destinations.size) { onSelect(destinations[it].route) }
             .then(
                 if (floating) {
                     Modifier
@@ -661,19 +661,13 @@ fun <T> ExpressiveNavigationBar(
             ) {
                 val itemWidth = maxWidth / destinations.size.coerceAtLeast(1)
                 val pillWidth = (itemWidth - 10.dp).coerceAtLeast(56.dp)
-                val targetPillXPx = with(density) {
-                    (itemWidth * selectedIndex + (itemWidth - pillWidth) / 2f).toPx()
-                }
-
-                val animatedPillXPx by animateFloatAsState(
-                    targetValue = targetPillXPx,
-                    animationSpec = MotionSpecs.effectsSpring(visibilityThreshold = 0.5f),
-                    label = "navPillX"
-                )
 
                 Box(
                     modifier = Modifier
-                        .graphicsLayer { translationX = if (rtl) -animatedPillXPx else animatedPillXPx }
+                        .graphicsLayer {
+                            val x = itemWidth.toPx() * pagePosition() + (itemWidth - pillWidth).toPx() / 2f
+                            translationX = if (rtl) -x else x
+                        }
                         .width(pillWidth)
                         .fillMaxHeight()
                         .clip(CircleShape)
@@ -713,7 +707,7 @@ fun <T> ExpressiveNavigationBar(
                                     pressedScale = 0.96f,
                                     showIndication = false,
                                     role = Role.Tab,
-                                    onClick = { if (!isSelected) onSelect(dest.route) }
+                                    onClick = { if (dest.route != currentRoute) onSelect(dest.route) }
                                 ),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center

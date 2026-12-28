@@ -21,6 +21,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -72,11 +75,19 @@ fun ReactiveFileRow(
         hapticFeedback = haptic
     )
 
-    val norm = gestureState.normalizedProgress
-    val dx = gestureState.offsetPx
-    val morphedCorner = (baseCorner - (baseCorner - 14.dp) * norm).coerceAtLeast(10.dp)
-    val pillShape = RoundedCornerShape(morphedCorner)
-    val iconScale = 0.60f + (norm * 0.55f) // 0.6f -> 1.15f
+    val swipeDir by remember(gestureState) {
+        derivedStateOf {
+            when {
+                gestureState.offsetPx > 2f -> 1
+                gestureState.offsetPx < -2f -> -1
+                else -> 0
+            }
+        }
+    }
+    val thresholdCrossed by remember(gestureState) {
+        derivedStateOf { gestureState.isThresholdCrossed }
+    }
+    val pillShape = remember(baseCorner) { RoundedCornerShape(baseCorner) }
 
     Box(
         modifier = modifier
@@ -104,8 +115,9 @@ fun ReactiveFileRow(
                 )
             }
     ) {
-        // Revealed directional Material 3 Expressive backdrop pill (visible only while dragged)
-        if (dx > 2f) {
+        // Revealed directional Material 3 Expressive backdrop pill (visible only while dragged;
+        // scale/alpha updates happen strictly inside graphicsLayer to avoid drag recomposition).
+        if (swipeDir > 0) {
             Surface(
                 modifier = Modifier.matchParentSize(),
                 shape = pillShape,
@@ -125,20 +137,23 @@ fun ReactiveFileRow(
                         modifier = Modifier
                             .size(22.dp)
                             .graphicsLayer {
-                                scaleX = iconScale
-                                scaleY = iconScale
+                                val s = 0.60f + (gestureState.normalizedProgress * 0.55f)
+                                scaleX = s
+                                scaleY = s
                             }
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = if (gestureState.isThresholdCrossed) "Release to $rightActionLabel" else rightActionLabel,
+                        text = if (thresholdCrossed) "Release to $rightActionLabel" else rightActionLabel,
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.graphicsLayer { alpha = (0.4f + norm * 0.6f).coerceIn(0f, 1f) }
+                        modifier = Modifier.graphicsLayer {
+                            alpha = (0.4f + gestureState.normalizedProgress * 0.6f).coerceIn(0f, 1f)
+                        }
                     )
                 }
             }
-        } else if (dx < -2f) {
+        } else if (swipeDir < 0) {
             Surface(
                 modifier = Modifier.matchParentSize(),
                 shape = pillShape,
@@ -153,10 +168,12 @@ fun ReactiveFileRow(
                     horizontalArrangement = Arrangement.End
                 ) {
                     Text(
-                        text = if (gestureState.isThresholdCrossed) "Release for $leftActionLabel" else leftActionLabel,
+                        text = if (thresholdCrossed) "Release for $leftActionLabel" else leftActionLabel,
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.graphicsLayer { alpha = (0.4f + norm * 0.6f).coerceIn(0f, 1f) }
+                        modifier = Modifier.graphicsLayer {
+                            alpha = (0.4f + gestureState.normalizedProgress * 0.6f).coerceIn(0f, 1f)
+                        }
                     )
                     Spacer(Modifier.width(8.dp))
                     Icon(
@@ -165,8 +182,9 @@ fun ReactiveFileRow(
                         modifier = Modifier
                             .size(22.dp)
                             .graphicsLayer {
-                                scaleX = iconScale
-                                scaleY = iconScale
+                                val s = 0.60f + (gestureState.normalizedProgress * 0.55f)
+                                scaleX = s
+                                scaleY = s
                             }
                     )
                 }

@@ -56,13 +56,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.expressive.files.BuildConfig
-import com.expressive.files.data.AppUpdateUiState
 import com.expressive.files.data.DuplicateGroup
 import com.expressive.files.data.FileItem
 import com.expressive.files.data.ImageOutputFormat
 import com.expressive.files.data.ImageProcessor
-import com.expressive.files.data.InstalledAppInfo
 import com.expressive.files.data.NetworkConnectionConfig
 import com.expressive.files.data.NetworkProtocol
 import com.expressive.files.data.NetworkRepository
@@ -264,85 +261,6 @@ internal fun DuplicateFinderSheetContent(
 }
 
 @Composable
-internal fun ApkInspectorSheetContent(
-    apps: List<InstalledAppInfo>,
-    onExportApk: (InstalledAppInfo) -> Unit,
-    onInstallApk: (InstalledAppInfo) -> Unit
-) {
-    var query by remember { mutableStateOf("") }
-    var inspected by remember { mutableStateOf<InstalledAppInfo?>(null) }
-
-    val inspectedApp = inspected
-    if (inspectedApp != null) {
-        val app = inspectedApp
-        Text(app.appName, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(
-            "${app.packageName} • v${app.versionName} (${app.versionCode})",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        Spacer(modifier = Modifier.height(10.dp))
-        Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("APK Size: ${app.apkSizeLabel}", style = MaterialTheme.typography.bodyMedium)
-                Text("Signer SHA-256: ${app.signingSha256}", style = MaterialTheme.typography.bodyMedium)
-                Text("Permissions (${app.permissions.size}): ${app.permissions.take(6).joinToString { it.substringAfterLast('.') }}", style = MaterialTheme.typography.bodyMedium)
-            }
-        }
-        Spacer(modifier = Modifier.height(12.dp))
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            BouncyButton(onClick = { onExportApk(app) }, leadingIcon = Icons.Rounded.Download, text = "Export APK", modifier = Modifier.weight(1f))
-            BouncyButton(onClick = { onInstallApk(app) }, leadingIcon = Icons.Rounded.Android, text = "Reinstall", containerColor = MaterialTheme.colorScheme.secondaryContainer, contentColor = MaterialTheme.colorScheme.onSecondaryContainer, modifier = Modifier.weight(1f))
-        }
-        Spacer(modifier = Modifier.height(8.dp))
-        BouncyButton(onClick = { inspected = null }, text = "Back to App List", containerColor = MaterialTheme.colorScheme.surfaceContainerHigh, contentColor = MaterialTheme.colorScheme.onSurface, modifier = Modifier.fillMaxWidth())
-    } else {
-        Text("APK Inspector & Extractor (${apps.size})", style = MaterialTheme.typography.titleLarge)
-        Spacer(modifier = Modifier.height(10.dp))
-        OutlinedTextField(value = query, onValueChange = { query = it }, label = { Text("Filter installed apps") }, singleLine = true, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth())
-        Spacer(modifier = Modifier.height(10.dp))
-        val filtered = remember(apps, query) {
-            apps.filter { query.isBlank() || it.appName.contains(query, true) || it.packageName.contains(query, true) }
-        }
-        if (filtered.isEmpty()) {
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    text = if (apps.isEmpty()) "No installed APKs found." else "No installed apps matched \"$query\".",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(16.dp)
-                )
-            }
-        } else {
-            LazyColumn(modifier = Modifier.heightIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(filtered, key = { it.packageName }, contentType = { "apk_item" }) { app ->
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        modifier = Modifier.fillMaxWidth().bouncyClick(pressedScale = 0.97f) { inspected = app }
-                    ) {
-                        Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Rounded.Android, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(app.appName, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("${app.packageName} • ${app.apkSizeLabel}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
 private fun networkAction(): (() -> Unit) -> Unit {
     val context = LocalContext.current
     val gate = remember { NetworkPermissionGate() }
@@ -363,11 +281,15 @@ private fun networkAction(): (() -> Unit) -> Unit {
     }
     return { action ->
         denied = false
-        val granted = Build.VERSION.SDK_INT < 37 || ContextCompat.checkSelfPermission(
-            context, Manifest.permission.ACCESS_LOCAL_NETWORK
-        ) == PackageManager.PERMISSION_GRANTED
-        if (gate.request(Build.VERSION.SDK_INT, granted, action) && Build.VERSION.SDK_INT >= 37) {
-            launcher.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
+        val appTargetSdk = context.applicationInfo.targetSdkVersion
+        if (Build.VERSION.SDK_INT >= 37 && appTargetSdk >= 37) {
+            val permission = Manifest.permission.ACCESS_LOCAL_NETWORK
+            val granted = ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+            if (gate.request(Build.VERSION.SDK_INT, appTargetSdk, granted, action)) {
+                launcher.launch(permission)
+            }
+        } else {
+            action()
         }
     }
 }
@@ -446,6 +368,9 @@ internal fun NetworkBrowserSheetContent(onDownloaded: (String) -> Unit) {
                         label = p.label
                     )
                 }
+            }
+            if (protocol == NetworkProtocol.WEBDAV && com.expressive.files.BuildConfig.IS_PLAY_STORE) {
+                Text("Use an HTTPS WebDAV server (normally port 443).", style = MaterialTheme.typography.bodySmall)
             }
             if (protocol == NetworkProtocol.FTP) {
                 Text("FTP sends passwords and files without encryption. Use only on a trusted network.",
@@ -614,7 +539,9 @@ internal fun WifiTransferSheetContent(running: Boolean, url: String, error: Stri
             }
             if (protect) OutlinedTextField(
                 value = password, onValueChange = { password = it }, singleLine = true,
-                label = { Text("Session password (username aero)") },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Session password") },
+                supportingText = { Text("Username: aero") },
                 visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation()
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -639,129 +566,5 @@ internal fun WifiTransferSheetContent(running: Boolean, url: String, error: Stri
             contentColor = if (running) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onPrimary,
             modifier = Modifier.fillMaxWidth()
         )
-    }
-}
-
-@Composable
-internal fun AppUpdateSheetContent(
-    updateState: AppUpdateUiState,
-    onUpdateNow: () -> Unit,
-    onLater: () -> Unit
-) {
-    val info = updateState.availableUpdate ?: return
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(MaterialTheme.colorScheme.primaryContainer),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.SystemUpdate,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer
-                )
-            }
-            Spacer(modifier = Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text("AeroFiles Update Ready", style = MaterialTheme.typography.titleLarge)
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.primaryContainer
-                    ) {
-                        Text(
-                            text = info.versionTag,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
-                        )
-                    }
-                    Text(
-                        text = "Current v${BuildConfig.VERSION_NAME}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-        }
-
-        Surface(
-            shape = RoundedCornerShape(18.dp),
-            color = MaterialTheme.colorScheme.surfaceContainer,
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 220.dp)
-        ) {
-            Column(
-                modifier = Modifier
-                    .verticalScroll(rememberScrollState())
-                    .padding(14.dp)
-            ) {
-                Text("What's New", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = info.changelog,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-            }
-        }
-
-        if (updateState.isDownloading || updateState.downloadedApkPath != null) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                BouncyProgressBar(
-                    fraction = updateState.downloadProgress.coerceIn(0f, 1f),
-                    color = MaterialTheme.colorScheme.primary
-                )
-                val pct = (updateState.downloadProgress * 100f).toInt().coerceIn(0, 100)
-                val progressText = if (updateState.downloadedApkPath != null && !updateState.isDownloading) {
-                    "Downloaded (${formatFileSize(updateState.downloadedBytes)}) • Ready to install"
-                } else {
-                    "Downloading ${info.assetName} • $pct% (${formatFileSize(updateState.downloadedBytes)})"
-                }
-                Text(
-                    text = progressText,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-
-        updateState.errorMessage?.let { err ->
-            Text(
-                text = err,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error
-            )
-        }
-
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            BouncyButton(
-                onClick = onLater,
-                enabled = !updateState.isDownloading,
-                text = "Later",
-                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                contentColor = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.weight(1f)
-            )
-            BouncyButton(
-                onClick = onUpdateNow,
-                enabled = !updateState.isDownloading,
-                leadingIcon = Icons.Rounded.SystemUpdate,
-                text = when {
-                    updateState.isDownloading -> "Downloading…"
-                    updateState.downloadedApkPath != null -> "Install Now"
-                    updateState.errorMessage != null -> "Retry Download"
-                    else -> "Update Now"
-                },
-                modifier = Modifier.weight(1f)
-            )
-        }
     }
 }

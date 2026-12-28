@@ -62,7 +62,6 @@ fun AudioReactiveWaveformBar(
         )
     }
 
-    val liveEnergy = energyAnim.value
     val phaseRad = (positionMs / 240f)
 
     Canvas(
@@ -70,6 +69,7 @@ fun AudioReactiveWaveformBar(
             .fillMaxWidth()
             .height(28.dp)
     ) {
+        val liveEnergy = energyAnim.value
         val spacing = size.width / bars
         val barWidth = (spacing * 0.56f).coerceAtLeast(3f)
         val centerY = size.height / 2f
@@ -147,14 +147,15 @@ fun TransferFluidProgress(
     }
 
     val phase = (clampedProgress * 42f + speedMbps * 0.4f)
-    val amplitudeFactor = waveAmpAnim.value
-    val filledFraction = progressAnim.value
+    val wavePath = remember { Path() }
 
     Canvas(
         modifier = modifier
             .fillMaxWidth()
             .height(height)
     ) {
+        val amplitudeFactor = waveAmpAnim.value
+        val filledFraction = progressAnim.value
         val midY = size.height / 2f
         val strokePx = (size.height * 0.56f).coerceAtLeast(4f)
 
@@ -179,19 +180,18 @@ fun TransferFluidProgress(
                 )
             } else {
                 val maxWavePx = (size.height * 0.28f) * amplitudeFactor
-                val path = Path().apply {
-                    moveTo(0f, midY)
-                    val step = 10f
-                    var x = 0f
-                    while (x <= fillWidth) {
-                        val edgeTaper = sin(((x / fillWidth) * PI).toFloat()).coerceIn(0.2f, 1f)
-                        val y = midY + sin((x * 0.08f) + phase) * maxWavePx * edgeTaper
-                        lineTo(x, y)
-                        x += step
-                    }
+                wavePath.rewind()
+                wavePath.moveTo(0f, midY)
+                val step = 10f
+                var x = 0f
+                while (x <= fillWidth) {
+                    val edgeTaper = sin(((x / fillWidth) * PI).toFloat()).coerceIn(0.2f, 1f)
+                    val y = midY + sin((x * 0.08f) + phase) * maxWavePx * edgeTaper
+                    wavePath.lineTo(x, y)
+                    x += step
                 }
                 drawPath(
-                    path = path,
+                    path = wavePath,
                     brush = Brush.horizontalGradient(
                         colors = listOf(activeColor.copy(alpha = 0.85f), activeColor)
                     ),

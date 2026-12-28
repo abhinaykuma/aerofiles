@@ -8,11 +8,11 @@
 
 Find a document, resize a photo for a form, or send a PDF to your laptop. All from the same app.
 
-[![Download Full APK](https://img.shields.io/badge/Download-Full_APK-AD1645?style=for-the-badge&logo=android&logoColor=white)](https://github.com/abhinaykuma/aerofiles/releases/download/v3.1/aerofiles.v3.1.apk)
+[![Download Full APK](https://img.shields.io/badge/Download-Full_APK-AD1645?style=for-the-badge&logo=android&logoColor=white)](https://github.com/abhinaykuma/aerofiles/releases/download/v3.2/aerofiles.v3.2.apk)
 [![Download FOSS APK](https://img.shields.io/badge/Download-FOSS_APK-08665C?style=for-the-badge&logo=android&logoColor=white)](https://github.com/abhinaykuma/aerofiles/releases/download/v3.1/foss-aerofiles.v3.1.apk)
 [![Star AeroFiles on GitHub](https://img.shields.io/github/stars/abhinaykuma/aerofiles?style=for-the-badge&label=Star%20AeroFiles&logo=github&color=F6C453)](https://github.com/abhinaykuma/aerofiles#top)
 
-Android 8.0+ · [What's new in 3.1](https://github.com/abhinaykuma/aerofiles/releases/tag/v3.1) · [Choose an edition](#install-aerofiles) · [MIT license](LICENSE)
+Android 8.0+ · [What's new in 3.2](https://github.com/abhinaykuma/aerofiles/releases/tag/v3.2) · [Choose an edition](#install-aerofiles) · [MIT license](LICENSE)
 
 </div>
 
@@ -57,6 +57,13 @@ On a trusted Wi-Fi network, open **Settings → Wi-Fi PC Transfer**. Turn on **R
 
 [See the network settings](docs/screenshots/08_settings_network_security.jpg) · For shared folders, AeroFiles also supports SMB, FTP and WebDAV.
 
+## What changed in 3.2
+
+- **Two-tab bottom navigation.** **Overview** and **Tools** are now the two primary navigation tabs, keeping **Files** one tap away under Storage Volumes and Categories.
+- **Circular category reveal.** Tapping a category tile on Overview expands smoothly into the category list from the tile center without a horizontal page slide, alongside swipe navigation, animated folder tabs, and pull-to-refresh.
+- **Theme transitions and startup improvements.** Light and dark themes animate cleanly across the screen, while the Full edition trims cold-start background work and improves search and thumbnail responsiveness.
+- **Hold-to-delete Bin safeguard.** Emptying the Bin now uses a 3-second continuous hold so accidental taps cannot permanently shred files.
+
 ## What changed in 3.1
 
 - **Move files between folders.** Turn on dual pane in Files. Tap either folder name to pick a location, long-press a file, choose Copy or Move, then tap Paste in the other pane.
@@ -93,10 +100,10 @@ Choose one signed APK for Android 8.0 or later. Open the downloaded file on your
 
 | Edition | Which one should I get? |
 | --- | --- |
-| [**Full · v3.1**](https://github.com/abhinaykuma/aerofiles/releases/download/v3.1/aerofiles.v3.1.apk) | Includes Google ML Kit document scanning, OCR and in-app GitHub update checks. |
+| [**Full · v3.2**](https://github.com/abhinaykuma/aerofiles/releases/download/v3.2/aerofiles.v3.2.apk) | Includes Google ML Kit document scanning, OCR and in-app GitHub update checks. |
 | [**FOSS · v3.1**](https://github.com/abhinaykuma/aerofiles/releases/download/v3.1/foss-aerofiles.v3.1.apk) | Skips Google ML Kit and the built-in updater. You still get Image to PDF, the Vault and Wi-Fi transfer. |
 
-Using a signed v2.9 or v3.0 GitHub build? Install the same edition of v3.1 over it. **Keep the app installed if you have files in the Vault.** Uninstalling or clearing app data can destroy the keys needed to read them.
+Using a signed v2.9, v3.0 or v3.1 GitHub build? Install the Full edition of v3.2 over it (the FOSS edition remains at v3.1). **Keep the app installed if you have files in the Vault.** Uninstalling or clearing app data can destroy the keys needed to read them.
 
 [All releases and checksums](https://github.com/abhinaykuma/aerofiles/releases) · [Track releases with Obtainium](https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/abhinaykuma/aerofiles)
 
@@ -111,7 +118,7 @@ The Vault uses Google Tink streaming encryption and Android Keystore. Keep a sep
 AeroFiles uses Kotlin, Jetpack Compose and Material 3. For this branch, install Android SDK Platform 37.2 and JDK 21. The Gradle wrapper downloads the pinned Gradle version.
 
 ```sh
-git clone --branch release/v3.1 https://github.com/abhinaykuma/aerofiles.git
+git clone https://github.com/abhinaykuma/aerofiles.git
 cd aerofiles
 ./gradlew assembleFossDebug assembleFullDebug
 ./gradlew testFossDebugUnitTest testFullDebugUnitTest lintFullDebug lintFossDebug
