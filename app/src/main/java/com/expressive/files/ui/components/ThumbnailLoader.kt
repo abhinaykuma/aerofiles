@@ -43,7 +43,7 @@ import coil3.request.Options
 import coil3.request.allowHardware
 import coil3.request.crossfade
 import coil3.video.VideoFrameDecoder
-import com.expressive.files.data.videoPreviewKey
+import com.expressive.files.BuildConfig
 import com.expressive.files.data.FileCategory
 import com.expressive.files.data.FileItem
 import com.expressive.files.ui.screens.categoryAccent
@@ -103,10 +103,7 @@ private class FilePreviewKeyer : Keyer<FilePreviewKey> {
         "${data.path}|${data.extension}|${data.mimeCategory}|${data.modifiedMillis}|${data.sizeBytes}|${data.edgePx}"
 }
 
-/**
- * 120fps-safe asynchronous file thumbnail box.
- * Uses explicit `.size(decodeSizePx, decodeSizePx)` and `.crossfade(150)` with squircle fallback.
- */
+/** Use pixel-sized requests and keep the fallback local to the current preview. */
 @Composable
 fun FileThumbnailBox(
     file: FileItem,
@@ -115,15 +112,17 @@ fun FileThumbnailBox(
     decodeSizePx: Int = 256,
 ) {
     val context = LocalContext.current
-    val imageLoader = remember(context) { ThumbnailLoader.get(context) }
-
-    val supportsPreview = !file.isDirectory && !file.isEncrypted && (
-        file.category == FileCategory.IMAGES ||
-            file.category == FileCategory.VIDEOS ||
-            file.extension == "pdf" ||
-            file.extension == "apk" ||
-            file.category == FileCategory.AUDIO
-        )
+    val optimized = BuildConfig.OPTIMIZE_FILE_LISTINGS
+    val density = LocalDensity.current
+    val targetEdgePx = remember(size, decodeSizePx, density) {
+        val pixels = with(density) { size.roundToPx() }
+        if (optimized) previewEdge(pixels, decodeSizePx) else pixels.coerceIn(64, decodeSizePx)
+    }
+    val dataModel = if (optimized) {
+        remember(file, targetEdgePx) { file.previewModel(targetEdgePx) }
+    } else {
+        file.previewModel(targetEdgePx, blockVault = false)
+    }
 
     val containerColor = if (file.isDirectory) {
         MaterialTheme.colorScheme.secondaryContainer
@@ -131,12 +130,13 @@ fun FileThumbnailBox(
         categoryAccent(file.category).copy(alpha = 0.14f)
     }
 
-    val density = LocalDensity.current
-    val targetEdgePx = remember(size, decodeSizePx, density) {
-        with(density) { size.roundToPx() }.coerceIn(64, decodeSizePx)
+    var showFallback by if (optimized) {
+        remember(dataModel, file.path, file.modifiedMillis, file.sizeBytes, targetEdgePx) { mutableStateOf(false) }
+    } else {
+        remember(file.path, file.modifiedMillis, file.sizeBytes, file.thumbnailUri, dataModel != null) {
+            mutableStateOf(dataModel == null)
+        }
     }
-
-    var showFallback by remember(file.path, file.modifiedMillis, file.sizeBytes, file.thumbnailUri, supportsPreview) { mutableStateOf(!supportsPreview) }
 
     Box(
         modifier = modifier
@@ -145,25 +145,10 @@ fun FileThumbnailBox(
             .background(containerColor),
         contentAlignment = Alignment.Center
     ) {
-        if (supportsPreview && !showFallback) {
-            val dataModel: Any = when {
-                file.category == FileCategory.VIDEOS -> VideoPreview(
-                    file.path, file.thumbnailUri, targetEdgePx,
-                    videoPreviewKey(file.path, file.modifiedMillis, file.sizeBytes, targetEdgePx)
-                )
-                file.category == FileCategory.IMAGES ->
-                    file.thumbnailUri ?: file.path
-                else -> FilePreviewKey(
-                    path = file.path,
-                    extension = file.extension,
-                    mimeCategory = file.mimeCategory,
-                    modifiedMillis = file.modifiedMillis,
-                    sizeBytes = file.sizeBytes,
-                    edgePx = targetEdgePx
-                )
-            }
-
+        if (dataModel != null && !showFallback) {
+            val imageLoader = remember(context) { ThumbnailLoader.get(context) }
             val request = remember(
+                context,
                 dataModel,
                 file.path,
                 file.modifiedMillis,

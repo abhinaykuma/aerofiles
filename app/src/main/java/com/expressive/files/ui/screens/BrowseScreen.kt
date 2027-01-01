@@ -58,6 +58,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
+import androidx.compose.runtime.produceState
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -81,6 +83,9 @@ import androidx.paging.LoadState
 import androidx.paging.compose.LazyPagingItems
 import androidx.paging.compose.itemContentType
 import androidx.paging.compose.itemKey
+import com.expressive.files.BuildConfig
+import com.expressive.files.data.DirectoryListing
+import com.expressive.files.data.pathView
 import com.expressive.files.data.ColorTag
 import com.expressive.files.data.FileCategory
 import com.expressive.files.data.FileItem
@@ -163,9 +168,22 @@ fun BrowseScreen(
         }
         slide.animateTo(0f, MotionSpecs.effectsSpring())
     }
-    // Keep only scroll positions for open tabs. Switching tabs does not share a list offset.
-    val positions = state.browserTabs.map { tab ->
-        androidx.compose.runtime.key(tab.id) { rememberLazyListState() to rememberLazyGridState() }
+    val position = if (BuildConfig.ENABLE_COLD_START_OPT && scrollPositionStore != null) {
+        // Seed the active folder before its first measure. Do not allocate list and
+        // grid states for every inactive tab or borrow another category's offset.
+        val folder = com.expressive.files.ui.components.FolderScrollKey(
+            tabId ?: "tab_default", state.currentVolumeKind, state.currentPath, state.activeCategoryFilter
+        )
+        key(folder) {
+            val initial = remember { scrollPositionStore.get(folder) }
+            val index = initial?.index ?: 0
+            val offset = initial?.offset ?: 0
+            rememberLazyListState(index, offset) to rememberLazyGridState(index, offset)
+        }
+    } else {
+        state.browserTabs.map { tab ->
+            key(tab.id) { rememberLazyListState() to rememberLazyGridState() }
+        }.getOrNull(tabIndex)
     }
     val fileMotion = Modifier.graphicsLayer { translationX = slide.value * 20.dp.toPx() }
     val scrollController = rememberReactiveScrollController(maxCollapsePx = 180f)
@@ -189,74 +207,51 @@ fun BrowseScreen(
         activeAudioGroupTitle = null
     }
 
-    val audioBuckets = remember(state.directoryItems, isAudioMode) {
-        if (!isAudioMode) Triple(emptyList<AudioGroupBucket>(), emptyList<AudioGroupBucket>(), emptyList<AudioGroupBucket>())
-        else {
-            val albums = state.directoryItems
-                .groupBy { it.album?.takeIf { a -> a.isNotBlank() } ?: "Single / Unknown Album" }
-                .entries.sortedBy { it.key.lowercase() }
-                .map { (album, list) ->
-                    AudioGroupBucket(
-                        key = "album:$album",
-                        title = album,
-                        subtitle = "${list.firstOrNull()?.artist ?: "Various Artists"} • ${list.size} track(s)",
-                        tracks = list
-                    )
-                }
-            val artists = state.directoryItems
-                .groupBy { it.artist?.takeIf { a -> a.isNotBlank() } ?: "Unknown Artist" }
-                .entries.sortedBy { it.key.lowercase() }
-                .map { (artist, list) ->
-                    AudioGroupBucket(
-                        key = "artist:$artist",
-                        title = artist,
-                        subtitle = "${list.size} track(s)",
-                        tracks = list
-                    )
-                }
-            val folders = state.directoryItems
-                .groupBy { it.parentPath.ifBlank { "Device Audio" } }
-                .entries.sortedBy { it.key.substringAfterLast('/').lowercase() }
-                .map { (folderPath, list) ->
-                    AudioGroupBucket(
-                        key = "folder:$folderPath",
-                        title = folderPath.substringAfterLast('/').ifBlank { "Music" },
-                        subtitle = "${list.size} track(s)",
-                        tracks = list
-                    )
-                }
-            Triple(albums, artists, folders)
+    val optimized = BuildConfig.OPTIMIZE_FILE_LISTINGS
+    val listing = state.directoryItems
+    val listingKey = (listing as? DirectoryListing)?.identity ?: listing
+    val needsGroups = isAudioMode && activeAudioTab != AudioGroupTab.SONGS
+    // The current snapshot and tab own the job. A cancelled job cannot supply tracks to a new tab.
+    val groups: List<AudioGroupBucket>? = if (optimized) {
+        if (!needsGroups) emptyList() else key(listingKey, activeAudioTab) {
+            val tab = activeAudioTab
+            val result by produceState<AudioGroups?>(initialValue = null) {
+                value = prepareAudioGroups(listing, tab)
+            }
+            result
         }
+    } else {
+        val buckets = remember(listing, isAudioMode) {
+            if (!isAudioMode) emptyMap() else AudioGroupTab.entries.associateWith { groupTracks(listing, it) }
+        }
+        buckets[activeAudioTab].orEmpty()
     }
-
-    val visibleItems = remember(state.directoryItems, isAudioMode, activeAudioGroupKey, audioBuckets) {
-        val raw = if (!isAudioMode || activeAudioGroupKey == null) {
-            state.directoryItems
-        } else {
-            (audioBuckets.first + audioBuckets.second + audioBuckets.third)
-                .firstOrNull { it.key == activeAudioGroupKey }
-                ?.tracks
-                ?: state.directoryItems
+    val selectedGroup = activeAudioGroupKey
+    val visibleItems = if (optimized) {
+        if (!needsGroups || selectedGroup == null) listing
+        else (groups as? AudioGroups)?.tracksFor(selectedGroup).orEmpty()
+    } else {
+        remember(listing, isAudioMode, selectedGroup, groups) {
+            val raw = if (!isAudioMode || selectedGroup == null) listing
+            else groups?.firstOrNull { it.key == selectedGroup }?.tracks ?: listing
+            raw.distinctBy { it.path }
         }
-        raw.distinctBy { it.path }
     }
 
     val currentPlayingPath = state.audioState.currentTrack?.path
     val isPagedCandidate = !state.isDualPane && !isAudioMode && state.searchQuery.isBlank() && pagedFiles != null
-    val isPagedLoading = isPagedCandidate && pagedFiles?.loadState?.refresh is LoadState.Loading
+    val isPagedLoading = isPagedCandidate && pagedFiles.loadState.refresh is LoadState.Loading
     val usePagedSource = isPagedCandidate &&
-        (pagedFiles?.itemCount ?: 0) > 0 &&
+        pagedFiles.itemCount > 0 &&
         !(state.isLoading && state.directoryItems.isEmpty())
     val gridColumns = state.appearance.gridColumns.coerceIn(2, 4)
     val showFileExtensions = state.appearance.showFileExtensions
-    val pagedCount = if (usePagedSource) (pagedFiles?.itemCount ?: 0) else 0
-    val itemKeys = remember(state.isSelectionMode, usePagedSource, pagedCount, visibleItems) {
-        if (!state.isSelectionMode) {
-            emptyList()
-        } else if (usePagedSource) {
-            pagedFiles?.itemSnapshotList?.items.orEmpty().map { it.path }
-        } else {
-            visibleItems.map { it.path }
+    val selectionRows = if (state.isSelectionMode && usePagedSource) {
+        pagedFiles.itemSnapshotList.items
+    } else visibleItems
+    val itemKeys = if (!state.isSelectionMode) emptyList() else {
+        remember((selectionRows as? DirectoryListing)?.identity ?: selectionRows) {
+            if (optimized) selectionRows.pathView() else selectionRows.map { it.path }
         }
     }
 
@@ -824,7 +819,7 @@ fun BrowseScreen(
         } else if (state.isDualPane && state.canPasteHere) {
             DualBrowser(state, onOpenFileOrFolder, onToggleFileSelection, onRightFile,
                 onOpenLeft, onOpenRight, onStageRight, onPasteClipboard, onPasteRight)
-        } else if ((state.isLoading && state.directoryItems.isEmpty()) ||
+        } else if (groups == null || (state.isLoading && state.directoryItems.isEmpty()) ||
             (isPagedLoading && visibleItems.isEmpty() && !usePagedSource)
         ) {
             CategorySkeletonShimmer(
@@ -834,12 +829,6 @@ fun BrowseScreen(
                 modifier = Modifier.fillMaxSize()
             )
         } else if (isAudioMode && activeAudioTab != AudioGroupTab.SONGS && activeAudioGroupKey == null) {
-            val groups = when (activeAudioTab) {
-                AudioGroupTab.ALBUMS -> audioBuckets.first
-                AudioGroupTab.ARTISTS -> audioBuckets.second
-                AudioGroupTab.FOLDERS -> audioBuckets.third
-                AudioGroupTab.SONGS -> emptyList()
-            }
             if (groups.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize().padding(28.dp), contentAlignment = Alignment.Center) {
                     Text(
@@ -894,8 +883,8 @@ fun BrowseScreen(
                 }
             }
         } else if (state.isGridView) {
-            val gridState = positions.getOrNull(tabIndex)?.second ?: rememberLazyGridState()
-            val listStateForBind = positions.getOrNull(tabIndex)?.first ?: rememberLazyListState()
+            val gridState = position?.second ?: rememberLazyGridState()
+            val listStateForBind = position?.first ?: rememberLazyListState()
             val activeTabId = state.browserTabs.getOrNull(tabIndex)?.id ?: "tab_default"
             val pFiles = pagedFiles?.takeIf { usePagedSource }
             com.expressive.files.ui.components.BindFolderScrollPosition(
@@ -981,8 +970,8 @@ fun BrowseScreen(
                 }
             }
         } else {
-            val listState = positions.getOrNull(tabIndex)?.first ?: rememberLazyListState()
-            val gridStateForBind = positions.getOrNull(tabIndex)?.second ?: rememberLazyGridState()
+            val listState = position?.first ?: rememberLazyListState()
+            val gridStateForBind = position?.second ?: rememberLazyGridState()
             val activeTabId = state.browserTabs.getOrNull(tabIndex)?.id ?: "tab_default"
             val pFiles = pagedFiles?.takeIf { usePagedSource }
             com.expressive.files.ui.components.BindFolderScrollPosition(

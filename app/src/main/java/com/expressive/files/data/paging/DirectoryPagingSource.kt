@@ -5,6 +5,7 @@ import androidx.paging.PagingConfig
 import androidx.paging.PagingData
 import androidx.paging.PagingSource
 import androidx.paging.PagingState
+import com.expressive.files.data.DirectoryListing
 import com.expressive.files.data.FileItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -42,7 +43,9 @@ class DirectoryPagingSource(
 
     override suspend fun load(params: LoadParams<Int>): LoadResult<Int, FileItem> = withContext(Dispatchers.IO) {
         try {
-            val allItems = cachedSnapshot ?: snapshotProvider().distinctBy { it.path }.also { cachedSnapshot = it }
+            val allItems = cachedSnapshot ?: snapshotProvider().let { rows ->
+                if (rows is DirectoryListing) rows else rows.distinctBy { it.path }
+            }.also { cachedSnapshot = it }
             if (allItems.isEmpty()) {
                 return@withContext LoadResult.Page(
                     data = emptyList(),

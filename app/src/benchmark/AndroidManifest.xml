@@ -1,0 +1,10 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <application>
+        <!-- Macrobenchmark probes this receiver before launch, which can start the process. -->
+        <receiver
+            android:name="androidx.tracing.profiler.ConnectedProfilerTracingReceiver"
+            android:enabled="${aeroComposeTracing}"
+            tools:replace="android:enabled" />
+    </application>
+</manifest>

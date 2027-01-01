@@ -37,6 +37,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.contentColorFor
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -47,6 +48,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.Color
+import com.expressive.files.BuildConfig
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -135,12 +139,14 @@ internal fun FileListRowCard(
         UiDensity.STANDARD -> 13.dp
         UiDensity.COMFORTABLE -> 17.dp
     }
-    val bg by animateColorAsState(
-        targetValue = when {
-            selected -> MaterialTheme.colorScheme.primaryContainer
-            isPlaying -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f)
-            else -> MaterialTheme.colorScheme.surfaceContainerLow
-        },
+    val optimized = BuildConfig.OPTIMIZE_FILE_LISTINGS
+    val target = when {
+        selected -> MaterialTheme.colorScheme.primaryContainer
+        isPlaying -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f)
+        else -> MaterialTheme.colorScheme.surfaceContainerLow
+    }
+    val bg = animateColorAsState(
+        targetValue = target,
         animationSpec = MotionSpecs.colorSpring(),
         label = "fileRowBg"
     )
@@ -156,9 +162,12 @@ internal fun FileListRowCard(
                 pressedScale = if (file.category == FileCategory.AUDIO) 0.94f else 0.97f,
                 onLongClick = onLongClick,
                 onClick = onClick
-            ),
+            )
+            // Read the animated color in draw, so spring frames skip row composition.
+            .then(if (optimized) Modifier.drawBehind { drawRect(bg.value) } else Modifier),
         shape = shape,
-        color = bg
+        color = if (optimized) Color.Transparent else bg.value,
+        contentColor = contentColorFor(if (optimized) target else bg.value)
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = verticalPadding),
@@ -255,12 +264,14 @@ internal fun FileGridCard(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
-    val bg by animateColorAsState(
-        targetValue = when {
-            selected -> MaterialTheme.colorScheme.primaryContainer
-            isPlaying -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f)
-            else -> MaterialTheme.colorScheme.surfaceContainerLow
-        },
+    val optimized = BuildConfig.OPTIMIZE_FILE_LISTINGS
+    val target = when {
+        selected -> MaterialTheme.colorScheme.primaryContainer
+        isPlaying -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f)
+        else -> MaterialTheme.colorScheme.surfaceContainerLow
+    }
+    val bg = animateColorAsState(
+        targetValue = target,
         animationSpec = MotionSpecs.colorSpring(),
         label = "gridCardBg"
     )
@@ -271,9 +282,12 @@ internal fun FileGridCard(
             .fillMaxWidth()
             .clip(shape)
             .then(if (selected || isPlaying) Modifier.border(1.5.dp, MaterialTheme.colorScheme.primary, shape) else Modifier)
-            .bouncyClick(onLongClick = onLongClick, onClick = onClick),
+            .bouncyClick(onLongClick = onLongClick, onClick = onClick)
+            // Read the animated color in draw, so spring frames skip row composition.
+            .then(if (optimized) Modifier.drawBehind { drawRect(bg.value) } else Modifier),
         shape = shape,
-        color = bg
+        color = if (optimized) Color.Transparent else bg.value,
+        contentColor = contentColorFor(if (optimized) target else bg.value)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(

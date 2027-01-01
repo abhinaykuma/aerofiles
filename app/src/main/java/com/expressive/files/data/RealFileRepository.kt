@@ -1,5 +1,7 @@
 package com.expressive.files.data
 
+import com.expressive.files.BuildConfig
+
 import androidx.core.net.toUri
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.first
@@ -339,8 +341,13 @@ class RealFileRepository(
             emptyList()
         }
 
-        val byPath = allIndexed.associateBy { it.path }
-        val downloadsByPath = downloadsList.associateBy { it.path }
+        fun bookmarkLookup(rows: List<FileItem>): Map<String, FileItem> {
+            if (!BuildConfig.OPTIMIZE_FILE_LISTINGS) return rows.associateBy { it.path }
+            if (bookmarks.isEmpty()) return emptyMap()
+            return rows.asSequence().filter { it.path in bookmarks }.associateBy { it.path }
+        }
+        val byPath = bookmarkLookup(allIndexed)
+        val downloadsByPath = bookmarkLookup(downloadsList)
         val recents = mergeRecentOutputs(allIndexed, bookmarks, colorTags)
         val bookmarked = bookmarks.mapNotNull { path ->
             byPath[path] ?: downloadsByPath[path] ?: run {
@@ -350,9 +357,6 @@ class RealFileRepository(
                 } else null
             }
         }.distinctBy { it.path }
-
-        val groupedByCategory = allIndexed.groupBy { it.category }
-        val allDocItems = docGroupCategories.flatMap { cat -> groupedByCategory[cat].orEmpty() }
 
         val bucketCategories = listOf(
             FileCategory.IMAGES,
@@ -371,6 +375,15 @@ class RealFileRepository(
             FileCategory.BOOKMARKS
         )
 
+        if (BuildConfig.OPTIMIZE_FILE_LISTINGS) {
+            val totals = inventoryBuckets(
+                bucketCategories, docGroupCategories, allIndexed, downloadsList, recents, bookmarked
+            )
+            return@withContext DeviceInventory(totals, recents)
+        }
+
+        val groupedByCategory = allIndexed.groupBy { it.category }
+        val allDocItems = docGroupCategories.flatMap { cat -> groupedByCategory[cat].orEmpty() }
         val buckets = bucketCategories.map { cat ->
             val matching = when (cat) {
                 FileCategory.DOWNLOADS -> downloadsList
@@ -400,7 +413,8 @@ class RealFileRepository(
             if (!file.isFile || !file.canRead() || AtomicFileOperations.isSameOrDescendant(vaultDir, file)) null
             else fileToItem(file, StorageVolumeKind.INTERNAL, bookmarks, colorTags)
         }
-        (outputs + indexed).distinctBy { it.path }.sortedByDescending { it.modifiedMillis }.take(30)
+        if (BuildConfig.OPTIMIZE_FILE_LISTINGS) recentWindow(outputs, indexed)
+        else (outputs + indexed).distinctBy { it.path }.sortedByDescending { it.modifiedMillis }.take(30)
     }
 
     suspend fun listDirectory(
@@ -590,7 +604,14 @@ class RealFileRepository(
             )
             else -> queryIndexedDocumentOrPackageCategory(category, bookmarks, colorTags)
         }
-        if (category == FileCategory.RECENTS) items else sortItems(items.distinctBy { it.path }, sortOrder)
+        // Media and document queries merged by path already. Keep the defensive
+        // pass for raw filesystem/bookmark inputs and preserve the Recents order.
+        when {
+            category == FileCategory.RECENTS -> items
+            BuildConfig.OPTIMIZE_FILE_LISTINGS && category != FileCategory.DOWNLOADS &&
+                category != FileCategory.BOOKMARKS -> sortItems(items, sortOrder)
+            else -> sortItems(items.distinctBy { it.path }, sortOrder)
+        }
     }
 
     private fun extensionsForCategory(category: FileCategory): Set<String> = when (category) {
@@ -682,10 +703,12 @@ class RealFileRepository(
                 val children = node.listFiles() ?: continue
                 for (child in children) {
                     count++
-                    candidates.putIfAbsent(
-                        child.absolutePath,
-                        fileToItem(child, volumeKind, bookmarks, colorTags)
-                    )
+                    if (!BuildConfig.OPTIMIZE_FILE_LISTINGS || child.absolutePath !in candidates) {
+                        candidates.putIfAbsent(
+                            child.absolutePath,
+                            fileToItem(child, volumeKind, bookmarks, colorTags)
+                        )
+                    }
                     if (child.isDirectory && !child.name.startsWith(".") && count < 2000) {
                         queue.addLast(child)
                     }
@@ -711,7 +734,8 @@ class RealFileRepository(
                 }
             }
         }
-        sortItems(matches.distinctBy { it.path }, sortOrder)
+        // The candidate map is keyed by FileItem.path and each match is emitted once.
+        sortItems(if (BuildConfig.OPTIMIZE_FILE_LISTINGS) matches else matches.distinctBy { it.path }, sortOrder)
     }
 
     /**
@@ -1281,7 +1305,8 @@ class RealFileRepository(
                 }
             }
         }
-        return out.distinctBy { it.path }
+        // seenKeys above uses the same absolute path or content URI as FileItem.path.
+        return if (BuildConfig.OPTIMIZE_FILE_LISTINGS) out else out.distinctBy { it.path }
     }
 
     private fun buildMediaStoreSelection(callerSelection: String?): String? {

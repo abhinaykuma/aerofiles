@@ -3,6 +3,7 @@
 /.idea/
 /.kotlin/
 /app/build/
+/macrobenchmark/build/
 /app/build/intermediates/javac/debug/compileDebugJavaWithJavac/classes/
 /build/
 local.properties

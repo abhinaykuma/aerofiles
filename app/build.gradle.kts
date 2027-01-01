@@ -56,6 +56,7 @@ android {
         val playStoreUrl = (providers.gradleProperty("AEROFILES_PLAY_STORE_URL").orNull ?: "").trim()
         buildConfigField("boolean", "IS_PLAY_STORE", "false")
         buildConfigField("boolean", "ENABLE_COLD_START_OPT", "false")
+        buildConfigField("boolean", "OPTIMIZE_FILE_LISTINGS", "false")
         buildConfigField("String", "PRIVACY_POLICY_URL", "\"${privacyPolicyUrl.replace("\"", "\\\"")}\"")
         buildConfigField("String", "PLAY_STORE_URL", "\"${playStoreUrl.replace("\"", "\\\"")}\"")
 
@@ -68,11 +69,14 @@ android {
     productFlavors {
         create("full") {
             dimension = "distribution"
+            versionCode = 27
+            versionName = "3.3"
             targetSdk = 37
             buildConfigField("boolean", "ENABLE_SELF_UPDATER", "true")
             buildConfigField("boolean", "HAS_GMS_SCANNER", "true")
             buildConfigField("boolean", "IS_PLAY_STORE", "false")
             buildConfigField("boolean", "ENABLE_COLD_START_OPT", "true")
+            buildConfigField("boolean", "OPTIMIZE_FILE_LISTINGS", "true")
         }
         create("foss") {
             dimension = "distribution"
@@ -104,7 +108,11 @@ android {
             java.directories.add("src/gms/java")
             kotlin.directories.add("src/gms/java")
         }
+        listOf("debug", "release").forEach { type ->
+            getByName(type).kotlin.directories.add("src/regular/java")
+        }
         getByName("testFull") {
+            kotlin.directories.add("src/perfShared/java")
             java.directories.add("src/testNonPlay/java")
             kotlin.directories.add("src/testNonPlay/java")
         }
@@ -145,7 +153,19 @@ android {
                 "proguard-rules.pro"
             )
         }
+        create("benchmark") {
+            initWith(getByName("release"))
+            matchingFallbacks += "release"
+            signingConfig = signingConfigs.getByName("debug")
+            applicationIdSuffix = ".benchmark"
+            isDebuggable = false
+            isProfileable = true
+            manifestPlaceholders["aeroComposeTracing"] =
+                providers.gradleProperty("aeroComposeTracing").orNull == "true"
+        }
     }
+
+    sourceSets.getByName("benchmark").kotlin.directories.add("src/perfShared/java")
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -188,10 +208,22 @@ android {
 }
 
 androidComponents {
+    // The instrumentation target must stay free of the profiles it generates.
+    onVariants(selector().withBuildType("release").withFlavor("distribution" to "full")) { variant ->
+        checkNotNull(variant.sources.baselineProfiles)
+            .addStaticSourceDirectory("src/fullRelease/generated/baselineProfiles")
+    }
+
+    beforeVariants(selector().withBuildType("benchmark")) {
+        it.enable = ("distribution" to "full") in it.productFlavors
+    }
+
     beforeVariants(selector().withBuildType("release")) { variantBuilder ->
-        val optimizeForPlay = ("distribution" to "play") in variantBuilder.productFlavors
-        variantBuilder.isMinifyEnabled = optimizeForPlay
-        variantBuilder.shrinkResources = optimizeForPlay
+        val optimize = variantBuilder.productFlavors.any { (dimension, flavor) ->
+            dimension == "distribution" && (flavor == "full" || flavor == "play")
+        }
+        variantBuilder.isMinifyEnabled = optimize
+        variantBuilder.shrinkResources = optimize
     }
 }
 
@@ -318,5 +350,7 @@ dependencies {
 
     debugImplementation(libs.androidx.ui.tooling)
     testImplementation(libs.junit)
+    "benchmarkImplementation"("androidx.metrics:metrics-performance:1.0.0")
+    "benchmarkImplementation"("androidx.compose.runtime:runtime-tracing:1.13.1")
     testImplementation(libs.coroutines.test)
 }

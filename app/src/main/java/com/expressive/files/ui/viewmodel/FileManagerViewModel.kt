@@ -1,5 +1,7 @@
 package com.expressive.files.ui.viewmodel
 
+import com.expressive.files.perf.traceWork
+
 import androidx.core.content.edit
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.retryWhen
@@ -37,6 +39,7 @@ import com.expressive.files.data.CleanupSuggestion
 import com.expressive.files.data.ClipboardMode
 import com.expressive.files.data.ColorTag
 import com.expressive.files.data.DateFormatUtils
+import com.expressive.files.data.DirectoryListing
 import com.expressive.files.data.DocsProcessor
 import com.expressive.files.data.FileCategory
 import com.expressive.files.data.FileClipboard
@@ -241,7 +244,7 @@ class FileManagerViewModel(application: Application, private val savedState: and
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    val pagedDirectoryItems: Flow<PagingData<FileItem>> = combine(
+    private fun legacyDirectoryPages(): Flow<PagingData<FileItem>> = combine(
         _uiState.map {
             PagingKey(
                 path = it.currentPath,
@@ -314,6 +317,18 @@ class FileManagerViewModel(application: Application, private val savedState: and
         }
         .cachedIn(viewModelScope)
 
+    // Only the other distributions run a separate repository-backed pager.
+    val pagedDirectoryItems by lazy { legacyDirectoryPages() }
+
+    private suspend fun prepareListing(rows: List<FileItem>, tag: ColorTag?): List<FileItem> {
+        if (!BuildConfig.OPTIMIZE_FILE_LISTINGS) {
+            val filtered = if (tag == null) rows else rows.filter { it.colorTag == tag }
+            return filtered.distinctBy { it.path }
+        }
+        val listing = rows as? DirectoryListing ?: DirectoryListing.fromUnique(rows)
+        return if (tag == null) listing else withContext(Dispatchers.Default) { listing.forTag(tag) }
+    }
+
     private var listJob: Job? = null
     private var refreshJob: Job? = null
     private var globalSearchJob: Job? = null
@@ -358,12 +373,7 @@ class FileManagerViewModel(application: Application, private val savedState: and
                     bookmarks = state.bookmarks,
                     colorTags = state.colorTags
                 )
-                val filtered = if (req.colorTag != null) {
-                    searched.filter { it.colorTag == req.colorTag }
-                } else {
-                    searched
-                }
-                filtered.distinctBy { it.path }
+                prepareListing(searched, req.colorTag)
             }
         },
         onResult = { req, items ->
@@ -588,7 +598,7 @@ class FileManagerViewModel(application: Application, private val savedState: and
                         )
                     }
                 },
-                loadCache = { storageCache.loadCachedSnapshot() },
+                loadCache = { traceWork("Aero.cache") { storageCache.loadCachedSnapshot() } },
                 cacheAllowed = { access -> coldStart.shouldAcceptCachedSnapshot(access) }
             )
             val env = envDeferred.await()
@@ -1153,8 +1163,10 @@ class FileManagerViewModel(application: Application, private val savedState: and
                     if (state.isDualPane) reloadSecondaryPane()
                 }
 
-                val volumesDeferred = async { repository.loadStorageVolumes() }
-                val inventoryDeferred = async { repository.loadDeviceInventory(state.bookmarks, state.colorTags) }
+                val volumesDeferred = async { traceWork("Aero.volumes") { repository.loadStorageVolumes() } }
+                val inventoryDeferred = async {
+                    traceWork("Aero.inventory") { repository.loadDeviceInventory(state.bookmarks, state.colorTags) }
+                }
                 val volumes = volumesDeferred.await()
                 val inventory = inventoryDeferred.await()
 
@@ -1308,6 +1320,10 @@ class FileManagerViewModel(application: Application, private val savedState: and
             s.currentDestination != AppDestination.HOME ||
             (s.currentDestination == AppDestination.BROWSE &&
                 (s.activeCategoryFilter != FileCategory.ALL || s.pathBreadcrumbs.size > 1 || s.searchQuery.isNotBlank()))
+
+    fun canReturnFromCategory(): Boolean =
+        _uiState.value.currentDestination == AppDestination.BROWSE &&
+            com.expressive.files.ui.components.canReverseCategory(_uiState.value, navBackStack.lastOrNull()?.destination)
 
     fun handleSystemBack(): Boolean {
         val s = _uiState.value
@@ -1511,7 +1527,12 @@ class FileManagerViewModel(application: Application, private val savedState: and
         }
         val tag = if (jumpToBrowser) null else currentState.activeColorTagFilter
         val filteredCached = if (cachedSorted != null) {
-            if (tag != null) cachedSorted.filter { it.colorTag == tag } else cachedSorted
+            when {
+                tag == null -> cachedSorted
+                cachedSorted is DirectoryListing && currentState.colorTags.isEmpty() -> emptyList()
+                cachedSorted is DirectoryListing -> cachedSorted.forTag(tag)
+                else -> cachedSorted.filter { it.colorTag == tag }
+            }
         } else {
             emptyList()
         }
@@ -1635,7 +1656,8 @@ class FileManagerViewModel(application: Application, private val savedState: and
             val targetItems = if (target.currentVolumeKind == StorageVolumeKind.VAULT) {
                 emptyList()
             } else {
-                target.directoryItems.distinctBy { it.path }
+                if (target.directoryItems is DirectoryListing) target.directoryItems
+                else target.directoryItems.distinctBy { it.path }
             }
             val nextState = synced.copy(
                 activeBrowserTabIndex = index,
@@ -3700,12 +3722,19 @@ class FileManagerViewModel(application: Application, private val savedState: and
                     }
                     requestCategory != FileCategory.ALL && requestVolume == StorageVolumeKind.INTERNAL -> {
                         val cacheKey = CategoryCacheKey(requestCategory, requestSortOrder)
-                        val queried = repository.queryCategory(
+                        val raw = repository.queryCategory(
                             category = requestCategory,
                             sortOrder = requestSortOrder,
                             bookmarks = state.bookmarks,
                             colorTags = state.colorTags
                         )
+                        val queried = if (BuildConfig.OPTIMIZE_FILE_LISTINGS) {
+                            if (state.colorTags.isEmpty() || raw.size > categoryLruCache.maxSize()) {
+                                DirectoryListing.fromUnique(raw)
+                            } else withContext(Dispatchers.Default) {
+                                DirectoryListing.fromUnique(raw, indexTags = true)
+                            }
+                        } else raw
                         if (com.expressive.files.ui.components.isCategoryResultCurrent(
                                 requestGen = requestCategoryGen,
                                 activeGen = activeCategoryGeneration,
@@ -3732,18 +3761,21 @@ class FileManagerViewModel(application: Application, private val savedState: and
             }
             inFlightDirectoryLoad = requestContextKey to loaderDeferred
             val items = try {
-                loaderDeferred.await()
+                traceWork("Aero.listWait") { loaderDeferred.await() }
             } finally {
                 val curFlight = inFlightDirectoryLoad
                 if (curFlight?.second === loaderDeferred) {
                     inFlightDirectoryLoad = null
                 }
             }
-            val filteredByTag = (if (requestColorTag != null) {
-                items.filter { it.colorTag == requestColorTag }
-            } else {
-                items
-            }).distinctBy { it.path }
+            val filteredByTag = prepareListing(items, requestColorTag)
+            val previous = _uiState.value.directoryItems
+            val unchanged = BuildConfig.OPTIMIZE_FILE_LISTINGS &&
+                loadedContextKey == requestContextKey && requestQuery.isBlank() &&
+                withContext(Dispatchers.Default) {
+                    // Include metadata such as artist, album, URI and thumbnail in freshness checks.
+                    previous == filteredByTag
+                }
 
             var shouldBumpPaging = false
             _uiState.update { current ->
@@ -3752,7 +3784,7 @@ class FileManagerViewModel(application: Application, private val savedState: and
                     current.categoryStates + (
                         requestCategory to CategoryUiState(
                             isLoading = false,
-                            items = filteredByTag,
+                            items = if (unchanged && previous === current.directoryItems) previous else filteredByTag,
                             loadedAtMillis = System.currentTimeMillis()
                         )
                     )
@@ -3777,10 +3809,13 @@ class FileManagerViewModel(application: Application, private val savedState: and
                     val visuallyEquivalent = BuildConfig.ENABLE_COLD_START_OPT &&
                         loadedContextKey == requestContextKey &&
                         requestQuery.isBlank() &&
-                        com.expressive.files.ui.components.areFileListsVisuallyEquivalent(
-                            current.directoryItems,
-                            filteredByTag
-                        )
+                        if (BuildConfig.OPTIMIZE_FILE_LISTINGS) {
+                            previous === current.directoryItems && unchanged
+                        } else {
+                            com.expressive.files.ui.components.areFileListsVisuallyEquivalent(
+                                current.directoryItems, filteredByTag
+                            )
+                        }
                     if (requestQuery.isBlank()) {
                         loadedContextKey = requestContextKey
                         if (!visuallyEquivalent) {

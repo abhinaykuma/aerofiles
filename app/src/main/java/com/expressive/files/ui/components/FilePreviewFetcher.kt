@@ -21,6 +21,8 @@ import coil3.fetch.FetchResult
 import coil3.fetch.Fetcher
 import coil3.fetch.ImageFetchResult
 import coil3.request.Options
+import com.expressive.files.BuildConfig
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -67,6 +69,17 @@ class FilePreviewFetcher(
 
     override suspend fun fetch(): FetchResult? = withContext(Dispatchers.IO) {
         val k = cacheKey
+        if (BuildConfig.OPTIMIZE_FILE_LISTINGS) {
+            val bitmap = ThumbnailFlights(inFlight).load(k) {
+                runCatching {
+                    diskCache?.openSnapshot(k)?.use { BitmapFactory.decodeFile(it.data.toString()) }
+                }.getOrNull() ?: decodeSemaphore.withPermit {
+                    ensureActive()
+                    decodeAndStore(k)
+                }
+            }
+            return@withContext bitmap?.let { ImageFetchResult(it.asImage(), true, DataSource.DISK) }
+        }
         runCatching {
             diskCache?.openSnapshot(k)?.use { BitmapFactory.decodeFile(it.data.toString()) }
         }.getOrNull()?.let { cached ->
@@ -95,33 +108,7 @@ class FilePreviewFetcher(
                     diskCache?.openSnapshot(k)?.use { BitmapFactory.decodeFile(it.data.toString()) }
                 }.getOrNull()?.let { return@withPermit it }
 
-                val isContentUri = key.path.startsWith("content://")
-                val fresh: Bitmap? = if (isContentUri) {
-                    val uri = key.path.toUri()
-                    when {
-                        key.extension == "pdf" -> renderPdfFirstPageFromUri(uri)
-                        key.extension == "apk" -> extractApkIconFromUri(uri)
-                        key.mimeCategory == "audio" -> extractAudioCoverFromUri(uri)
-                        else -> null
-                    }
-                } else {
-                    val file = File(key.path)
-                    if (!file.isFile || !file.canRead()) {
-                        null
-                    } else {
-                        when {
-                            key.extension == "pdf" -> renderPdfFirstPage(file)
-                            key.extension == "apk" -> extractApkIcon(file)
-                            key.mimeCategory == "audio" -> extractAudioCover(file)
-                            else -> null
-                        }
-                    }
-                }
-                ensureActive()
-                if (fresh != null) {
-                    storeInDiskCache(k, fresh, preserveAlpha = key.extension == "apk")
-                }
-                fresh
+                decodeAndStore(k)
             }
             leader.complete(decoded)
             decoded?.let {
@@ -140,6 +127,36 @@ class FilePreviewFetcher(
         } finally {
             inFlight.remove(k, leader)
         }
+    }
+
+    private suspend fun decodeAndStore(k: String): Bitmap? {
+        val isContentUri = key.path.startsWith("content://")
+        val fresh: Bitmap? = if (isContentUri) {
+            val uri = key.path.toUri()
+            when {
+                key.extension == "pdf" -> renderPdfFirstPageFromUri(uri)
+                key.extension == "apk" -> extractApkIconFromUri(uri)
+                key.mimeCategory == "audio" -> extractAudioCoverFromUri(uri)
+                else -> null
+            }
+        } else {
+            val file = File(key.path)
+            if (!file.isFile || !file.canRead()) {
+                null
+            } else {
+                when {
+                    key.extension == "pdf" -> renderPdfFirstPage(file)
+                    key.extension == "apk" -> extractApkIcon(file)
+                    key.mimeCategory == "audio" -> extractAudioCover(file)
+                    else -> null
+                }
+            }
+        }
+        currentCoroutineContext().ensureActive()
+        if (fresh != null) {
+            storeInDiskCache(k, fresh, preserveAlpha = key.extension == "apk")
+        }
+        return fresh
     }
 
     private fun renderPdfFirstPage(file: File): Bitmap? = runCatching {

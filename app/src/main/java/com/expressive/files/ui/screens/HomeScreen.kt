@@ -381,7 +381,7 @@ fun HomeScreen(
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .captureRootCenter { rowOrigin = it }
+                                                .captureRootCenter(bucket.category) { rowOrigin = it }
                                                 .clip(RoundedCornerShape(14.dp))
                                                 .background(MaterialTheme.colorScheme.surfaceContainer)
                                                 .bouncyClick(pressedScale = 0.97f) {
@@ -771,7 +771,7 @@ private fun CategoryBucketTile(
     )
     Surface(
         modifier = modifier
-            .captureRootCenter { centerInRoot = it }
+            .captureRootCenter(bucket.category) { centerInRoot = it }
             .clip(shape)
             .then(
                 if (isDragged || isDropTarget) {

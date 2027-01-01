@@ -189,6 +189,31 @@ fun BindFolderScrollPosition(
         FolderScrollKey(tabId = tabId, volumeKind = volumeKind, path = path, category = category)
     }
 
+    if (com.expressive.files.BuildConfig.ENABLE_COLD_START_OPT) {
+        // Restore before observing. In particular a temporary empty list must not
+        // publish (0, 0) over a remembered position while a category is loading.
+        androidx.compose.runtime.LaunchedEffect(key, isGridView, listState, gridState, itemCount > 0) {
+            val saved = store.restoreWhenReady(key, itemCount) ?: return@LaunchedEffect
+            if (store.get(key) != null) {
+                if (isGridView) {
+                    if (gridState.firstVisibleItemIndex != saved.index || gridState.firstVisibleItemScrollOffset != saved.offset) {
+                        gridState.scrollToItem(saved.index, saved.offset)
+                    }
+                } else if (listState.firstVisibleItemIndex != saved.index || listState.firstVisibleItemScrollOffset != saved.offset) {
+                    listState.scrollToItem(saved.index, saved.offset)
+                }
+            }
+            androidx.compose.runtime.snapshotFlow {
+                if (isGridView) {
+                    gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset
+                } else {
+                    listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+                }
+            }.collect { (index, offset) -> store.save(key, index, offset) }
+        }
+        return
+    }
+
     androidx.compose.runtime.LaunchedEffect(key, isGridView, itemCount > 0) {
         if (itemCount <= 0) return@LaunchedEffect
         val saved = store.get(key) ?: return@LaunchedEffect

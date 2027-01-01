@@ -10,7 +10,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Path
@@ -23,9 +24,15 @@ import com.expressive.files.data.FileCategory
 import com.expressive.files.data.MotionFeel
 import kotlinx.coroutines.CancellationException
 
-fun Modifier.captureRootCenter(onCenter: (Offset) -> Unit): Modifier = this.onGloballyPositioned { coords ->
-    if (coords.isAttached) {
-        onCenter(coords.boundsInRoot().center)
+@Composable
+internal fun Modifier.captureRootCenter(category: FileCategory, onCenter: (Offset) -> Unit): Modifier {
+    val target = LocalReturnTile.current
+    return onGloballyPositioned { coords ->
+        if (coords.isAttached) {
+            val bounds = coords.boundsInRoot()
+            onCenter(bounds.center)
+            if (!bounds.isEmpty) target?.report(category, bounds.center)
+        }
     }
 }
 
@@ -125,28 +132,68 @@ class CategoryRevealCoordinator {
     fun requestFor(destination: AppDestination, category: FileCategory): CategoryRevealRequest? =
         activeRequest?.takeIf { shouldSuppressHorizontalSlide(destination) && it.category == category }
 
-    fun requestReveal(category: FileCategory, originInRoot: Offset?): CategoryRevealRequest =
-        CategoryRevealRequest(++nextToken, category, originInRoot).also { activeRequest = it }
+    private var lastOpened: CategoryRevealRequest? = null
+    private var afterReturn: (() -> Unit)? = null
+    internal var returning by mutableStateOf(false)
+        private set
+
+    fun requestReveal(category: FileCategory, originInRoot: Offset?): CategoryRevealRequest {
+        cancelAll()
+        return CategoryRevealRequest(++nextToken, category, originInRoot).also { activeRequest = it }
+    }
+
+    internal fun opened(token: Long) {
+        if (!isCurrent(token) || returning) return
+        lastOpened = activeRequest
+        activeRequest = null
+    }
+
+    internal fun beginReturn(category: FileCategory, commit: () -> Unit): Boolean {
+        val request = activeRequest ?: lastOpened ?: return false
+        if (request.category != category || request.originInRoot == null) return false
+        if (returning) return true
+        afterReturn = commit
+        returning = true
+        activeRequest = request
+        return true
+    }
+
+    internal fun commitReturn(token: Long) {
+        if (!returning || !isCurrent(token)) return
+        val commit = afterReturn ?: return
+        // Hold the zero-radius frame until the destination changes. A second Back
+        // must never pop a second entry while the view model is publishing it.
+        afterReturn = null
+        commit()
+    }
+
+    internal fun discardIfDifferent(destination: AppDestination, category: FileCategory) {
+        val request = activeRequest ?: lastOpened ?: return
+        if (destination != AppDestination.BROWSE || request.category != category) cancelAll()
+    }
 
     fun finishIfMatch(token: Long) {
-        if (isCurrent(token)) activeRequest = null
+        if (isCurrent(token)) cancelAll()
     }
 
     fun onCaptureFailed(token: Long) = finishIfMatch(token)
     fun onDestinationChanged(destination: AppDestination) {
-        if (destination != AppDestination.BROWSE) activeRequest = null
+        if (destination != AppDestination.BROWSE) cancelAll()
     }
 
     fun cancelAll(cause: CancellationException? = null) {
         activeRequest = null
+        returning = false
+        lastOpened = null
+        afterReturn = null
     }
-
 }
 
 /**
  * Reveal the live browser above the original Overview. The browser stays at the
  * same composition position after the animation, so its paging job survives.
- * No bitmap readback, navigation callback or horizontal pager jump is involved.
+ * The clip invalidates drawing only. On return, resolve the visible tile before
+ * committing navigation. No bitmap readback or horizontal pager jump is needed.
  */
 @Composable
 internal fun CategoryRevealHost(
@@ -158,49 +205,82 @@ internal fun CategoryRevealHost(
     browser: @Composable () -> Unit
 ) {
     val saved = rememberSaveableStateHolder()
-    val radiusFraction = remember(request?.token) { Animatable(if (request == null) 1f else 0f) }
-    val circle = remember { Path() }
+    val returning = request != null && coordinator.returning
+    // Keeping the token across an interrupted opening reverses from its actual radius.
+    val fraction = remember(request?.token) { Animatable(if (returning || request == null) 1f else 0f) }
+    val tile = remember(request?.token, returning) {
+        if (request != null && returning) ReturnTile(request) else null
+    }
     var bounds by remember { mutableStateOf<Rect?>(null) }
+    var returnOrigin by remember(tile) { mutableStateOf<Offset?>(null) }
 
-    LaunchedEffect(browserOpen, request?.token) {
-        if (!browserOpen || request == null) {
-            if (browserOpen) coordinator.cancelAll()
-            return@LaunchedEffect
-        }
-        try {
-            // Let the browser measure before starting the animation clock.
-            withFrameNanos { }
-            radiusFraction.animateTo(1f, categoryRevealSpring(motionFeel))
-        } finally {
-            coordinator.finishIfMatch(request.token)
+    LaunchedEffect(browserOpen, request?.token, returning) {
+        if (!browserOpen || request == null) return@LaunchedEffect
+        // Allow both layers to measure once, including restored Overview scroll.
+        withFrameNanos { }
+        if (returning) {
+            // A freshly restored lazy grid may not be placed on the first frame.
+            if (tile?.center == null) withFrameNanos { }
+            val point = tile?.center
+            if (point != null && bounds?.contains(point) == true) {
+                returnOrigin = point
+                fraction.animateTo(0f, categoryRevealSpring(motionFeel))
+            }
+            coordinator.commitReturn(request.token)
+        } else {
+            fraction.animateTo(1f, categoryRevealSpring(motionFeel))
+            coordinator.opened(request.token)
         }
     }
 
     Box(Modifier.fillMaxSize().onGloballyPositioned { bounds = it.boundsInRoot() }) {
         if (!browserOpen || request != null) {
-            saved.SaveableStateProvider("main-tabs") { roots() }
+            saved.SaveableStateProvider("main-tabs") {
+                if (com.expressive.files.BuildConfig.ENABLE_COLD_START_OPT) {
+                    CompositionLocalProvider(LocalReturnTile provides tile) {
+                        val layer = if (request != null) Modifier.graphicsLayer() else Modifier
+                        Box(Modifier.fillMaxSize().then(layer)) { roots() }
+                    }
+                } else {
+                    roots()
+                }
+            }
         }
         if (browserOpen) {
+            val mask = if (request == null) Modifier else Modifier.drawWithCache {
+                val center = convertRootOriginToHost(returnOrigin ?: request.originInRoot, bounds ?: Rect(Offset.Zero, size))
+                val radius = revealRadiusForHost(size.width, size.height, center)
+                val circle = Path()
+                onDrawWithContent {
+                    val t = fraction.value.coerceIn(0f, 1f)
+                    if (t >= 1f) {
+                        drawContent()
+                    } else if (t > 0f) {
+                        circle.reset()
+                        circle.addOval(Rect(center, radius * t))
+                        clipPath(circle) { this@onDrawWithContent.drawContent() }
+                    }
+                }
+            }.graphicsLayer()
             Box(
                 Modifier.fillMaxSize()
-                    .drawWithContent {
-                        val t = radiusFraction.value.coerceIn(0f, 1f)
-                        if (request == null || t >= 1f) {
-                            drawContent()
-                        } else if (t > 0f) {
-                            val center = convertRootOriginToHost(request.originInRoot, bounds ?: Rect(Offset.Zero, size))
-                            val r = revealRadiusForHost(size.width, size.height, center) * t
-                            circle.reset()
-                            circle.addOval(Rect(center, r))
-                            clipPath(circle) { this@drawWithContent.drawContent() }
-                        }
-                    }
+                    .then(mask)
                     .background(MaterialTheme.colorScheme.background)
                     .pointerInput(Unit) {
                         // Empty browser space must never pass taps through to Overview.
                         awaitPointerEventScope { while (true) awaitPointerEvent() }
                     }
             ) { browser() }
+            if (request != null) {
+                // A draw clip does not clip hit targets. Intercept the entire pointer
+                // sequence so a double tap on a tile can't also launch a file.
+                // System Back and the navigation bar remain outside this surface.
+                Box(Modifier.matchParentSize().pointerInput(request.token) {
+                    awaitPointerEventScope {
+                        while (true) awaitPointerEvent().changes.forEach { it.consume() }
+                    }
+                })
+            }
         }
     }
 }

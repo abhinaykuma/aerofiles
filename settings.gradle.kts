@@ -22,4 +22,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "BouncyFileManager"
-include(":app")
+include(":app", ":macrobenchmark")

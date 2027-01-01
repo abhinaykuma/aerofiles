@@ -8,6 +8,11 @@ import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.media.ThumbnailUtils
 import android.os.Build
+import android.os.CancellationSignal
+import com.expressive.files.BuildConfig
+import kotlin.coroutines.resume
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.currentCoroutineContext
 import android.provider.MediaStore
 import android.util.Size
 import coil3.ImageLoader
@@ -39,6 +44,20 @@ internal class VideoPreviewFactory(context: Context? = null) : Fetcher.Factory<V
     override fun create(data: VideoPreview, options: Options, imageLoader: ImageLoader) = Fetcher {
         withContext(Dispatchers.IO) {
             val cache = imageLoader.diskCache
+            if (BuildConfig.OPTIMIZE_FILE_LISTINGS) {
+                val frame = ThumbnailFlights(inFlight).load(data.key) {
+                    runCatching {
+                        cache?.openSnapshot(data.key)?.use { BitmapFactory.decodeFile(it.data.toString()) }
+                    }.getOrNull() ?: slots.withPermit {
+                        ensureActive()
+                        val decoded = thumbnail(data, options)
+                        ensureActive()
+                        if (decoded != null) cache?.store(data.key, decoded)
+                        decoded
+                    }
+                }
+                return@withContext frame?.let { ImageFetchResult(it.asImage(), true, DataSource.DISK) }
+            }
             val cached = runCatching {
                 cache?.openSnapshot(data.key)?.use { BitmapFactory.decodeFile(it.data.toString()) }
             }.getOrNull()
@@ -80,12 +99,23 @@ internal class VideoPreviewFactory(context: Context? = null) : Fetcher.Factory<V
         }
     }
 
-    private fun thumbnail(data: VideoPreview, options: Options): Bitmap? {
+    private suspend fun thumbnail(data: VideoPreview, options: Options): Bitmap? {
         val uri = (data.uri ?: data.path).toUri()
         if (Build.VERSION.SDK_INT >= 29 && uri.scheme == "content") {
-            runCatching {
-                options.context.contentResolver.loadThumbnail(uri, Size(data.edge, data.edge), null)
-            }.getOrNull()?.let { return it }
+            val size = Size(data.edge, data.edge)
+            val resolver = options.context.contentResolver
+            val bitmap = if (BuildConfig.OPTIMIZE_FILE_LISTINGS) {
+                // The caller is on IO. Cancel provider work when a fast fling recycles the row.
+                suspendCancellableCoroutine<Bitmap?> { continuation ->
+                    val signal = CancellationSignal()
+                    continuation.invokeOnCancellation { signal.cancel() }
+                    continuation.resume(runCatching { resolver.loadThumbnail(uri, size, signal) }.getOrNull())
+                }
+            } else {
+                runCatching { resolver.loadThumbnail(uri, size, null) }.getOrNull()
+            }
+            if (bitmap != null) return bitmap
+            currentCoroutineContext().ensureActive()
         }
         if (Build.VERSION.SDK_INT < 27 && !data.path.startsWith("content://")) {
             @Suppress("DEPRECATION")

@@ -83,6 +83,10 @@ internal fun DestinationPager(
     val onSelect by rememberUpdatedState(select)
     val request = if (browserOpen) reveal.requestFor(current, category) else null
     val target = rootPage(current, tabs)
+    val standalone = AppDestination.BROWSE !in tabs
+    LaunchedEffect(current, category) {
+        if (standalone) reveal.discardIfDifferent(current, category)
+    }
 
     LaunchedEffect(pager, current) {
         if (browserOpen) return@LaunchedEffect
@@ -104,7 +108,7 @@ internal fun DestinationPager(
             HorizontalPager(
                 state = pager,
                 modifier = Modifier.fillMaxSize(),
-                beyondViewportPageCount = beyondViewportPageCount,
+                beyondViewportPageCount = rootPrefetch(beyondViewportPageCount, standalone, request != null),
                 userScrollEnabled = enabled && !browserOpen,
                 flingBehavior = PagerDefaults.flingBehavior(pager, snapAnimationSpec = MotionSpecs.effectsSpring())
             ) { index ->

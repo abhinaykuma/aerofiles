@@ -64,6 +64,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.expressive.files.data.ActiveSheet
 import com.expressive.files.data.AppDestination
+import com.expressive.files.ui.components.canReverseCategory
 import com.expressive.files.data.ClipboardMode
 import com.expressive.files.data.DocsCompressorMode
 import com.expressive.files.data.FileCategory
@@ -79,6 +80,7 @@ import com.expressive.files.ui.components.ExpressiveNavDestination
 import com.expressive.files.ui.components.ExpressiveNavigationBar
 import com.expressive.files.ui.components.FileActionSheets
 import com.expressive.files.ui.components.FloatingSelectionPill
+import com.expressive.files.ui.components.FolderScrollKey
 import com.expressive.files.ui.components.FolderScrollPositionStore
 import com.expressive.files.ui.components.rootPage
 import com.expressive.files.ui.components.resolveBeyondViewportPageCount
@@ -93,10 +95,13 @@ import com.expressive.files.ui.screens.BrowseScreen
 import com.expressive.files.ui.screens.DocsToolEntry
 import com.expressive.files.ui.screens.GlobalSearchOverlay
 import com.expressive.files.ui.screens.HomeScreen
+import com.expressive.files.ui.screens.overviewState
 import com.expressive.files.ui.screens.SupportScreen
 import com.expressive.files.ui.screens.SettingsScreen
 import com.expressive.files.ui.screens.ToolsScreen
 import com.expressive.files.BuildConfig
+import com.expressive.files.data.DirectoryListing
+import com.expressive.files.data.paging.DirectoryPagingSource
 import com.expressive.files.platform.DocumentScanPlatform
 import com.expressive.files.ui.theme.BouncyFileManagerTheme
 import com.expressive.files.ui.viewmodel.FileManagerViewModel
@@ -114,6 +119,9 @@ fun FyloExpressiveApp(
     onConsumedExternalUri: () -> Unit = {}
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    if (BuildConfig.BUILD_TYPE == "benchmark") {
+        com.expressive.files.perf.TrackPerformance(state)
+    }
     // Compose the navigation bar and pager with the resolved route on their first frame.
     if (!state.launchReady) return
     val audioDetails by viewModel.audioTrackDetails.collectAsStateWithLifecycle()
@@ -405,6 +413,34 @@ fun FyloExpressiveApp(
         val idleWarmupReady by viewModel.idleWarmupReady.collectAsStateWithLifecycle()
         val isBinDeleting by viewModel.isBinDeleteInFlight.collectAsStateWithLifecycle()
         val categoryRevealCoordinator = remember { CategoryRevealCoordinator() }
+        val standalone = BuildConfig.ENABLE_COLD_START_OPT
+        val categoryBack: () -> Unit = {
+            val latest = viewModel.uiState.value
+            if (!standalone || !viewModel.canReturnFromCategory() ||
+                !categoryRevealCoordinator.beginReturn(latest.activeCategoryFilter) {
+                    if (viewModel.canReturnFromCategory()) viewModel.handleSystemBack()
+                    else categoryRevealCoordinator.cancelAll()
+                }
+            ) {
+                viewModel.handleSystemBack()
+            }
+        }
+        val selectRoot: (AppDestination) -> Unit = { destination ->
+            val latest = viewModel.uiState.value
+            val handled = standalone && canReverseCategory(latest, destination) &&
+                categoryRevealCoordinator.beginReturn(latest.activeCategoryFilter) {
+                    if (canReverseCategory(viewModel.uiState.value, destination)) {
+                        viewModel.selectDestination(destination)
+                    } else categoryRevealCoordinator.cancelAll()
+                }
+            if (!handled) {
+                if (standalone && latest.currentDestination == AppDestination.BROWSE) {
+                    categoryRevealCoordinator.cancelAll()
+                    pager.requestScrollToPage(rootPage(destination, tabs))
+                }
+                viewModel.selectDestination(destination)
+            }
+        }
         val scrollPositionStore = remember { FolderScrollPositionStore() }
         val knownTabIds = remember { mutableStateOf<Set<String>>(emptySet()) }
         LaunchedEffect(state.browserTabs) {
@@ -429,7 +465,7 @@ fun FyloExpressiveApp(
                 .predictiveBackGesture(
                     enabled = viewModel.canHandleBackNow(state)
                 ) {
-                    viewModel.handleSystemBack()
+                    categoryBack()
                 }
         ) {
             Scaffold(
@@ -469,7 +505,7 @@ fun FyloExpressiveApp(
                                 pagePosition = { if (state.currentDestination !in tabs) 0f else pager.currentPage + pager.currentPageOffsetFraction },
                                 floating = state.appearance.navBarFloating,
                                 showLabels = state.appearance.showNavBarLabels,
-                                onSelect = viewModel::selectDestination
+                                onSelect = selectRoot
                             )
                         }
                     }
@@ -477,8 +513,15 @@ fun FyloExpressiveApp(
                     FloatingSelectionPill(
                         visible = state.isSelectionMode,
                         selectedCount = state.selectedPaths.size,
-                        allSelected = state.directoryItems.isNotEmpty() &&
-                            state.directoryItems.all { it.path in state.selectedPaths },
+                        allSelected = if (BuildConfig.OPTIMIZE_FILE_LISTINGS) {
+                            val items = state.directoryItems
+                            remember((items as? DirectoryListing)?.identity ?: items, state.selectedPaths) {
+                                items.isNotEmpty() && state.selectedPaths.size >= items.size &&
+                                    items.all { it.path in state.selectedPaths }
+                            }
+                        } else {
+                            state.directoryItems.isNotEmpty() && state.directoryItems.all { it.path in state.selectedPaths }
+                        },
                         isTrashOrVaultMode = state.currentVolumeKind == StorageVolumeKind.TRASH ||
                             state.currentVolumeKind == StorageVolumeKind.VAULT,
                         onToggleSelectAll = viewModel::selectAllVisible,
@@ -551,7 +594,7 @@ fun FyloExpressiveApp(
                     ) { destination ->
                         when (destination) {
                             AppDestination.HOME -> HomeScreen(
-                                state = state,
+                                state = if (BuildConfig.OPTIMIZE_FILE_LISTINGS) state.overviewState() else state,
                                 onRequestPermission = { viewModel.openSheet(ActiveSheet.PermissionOnboarding) },
                                 onOpenSearch = viewModel::openGlobalSearch,
                                 onOpenSettings = viewModel::openSettings,
@@ -561,11 +604,14 @@ fun FyloExpressiveApp(
                                 onOpenVolume = { vol -> viewModel.openVolume(vol, promptBiometricVault) },
                                 onOpenCategory = viewModel::openCategoryInBrowser,
                                 onOpenCategoryWithOrigin = { cat, origin ->
-                                    if (BuildConfig.ENABLE_COLD_START_OPT && state.currentDestination == AppDestination.HOME &&
-                                        !state.isVaultUnlocked) {
-                                        categoryRevealCoordinator.requestReveal(cat, origin)
+                                    val latest = viewModel.uiState.value
+                                    if (!standalone) {
+                                        viewModel.openCategoryInBrowser(cat)
+                                    } else if (latest.currentDestination == AppDestination.HOME &&
+                                        !categoryRevealCoordinator.isRevealingOrPending) {
+                                        if (!latest.isVaultUnlocked) categoryRevealCoordinator.requestReveal(cat, origin)
+                                        viewModel.openCategoryInBrowser(cat)
                                     }
-                                    viewModel.openCategoryInBrowser(cat)
                                 },
                                 onSwapCategories = viewModel::swapSmartCategories,
                             onResetCategoryOrder = viewModel::resetSmartCategoryOrder,
@@ -582,10 +628,28 @@ fun FyloExpressiveApp(
                                 state.currentDestination != AppDestination.BROWSE &&
                                 state.currentVolumeKind == StorageVolumeKind.VAULT &&
                                 !state.isVaultUnlocked
-                            val pagedDirectoryFiles = if (hideOffscreenVault) {
-                                null
-                            } else {
-                                viewModel.pagedDirectoryItems.collectAsLazyPagingItems()
+                            val listing = state.directoryItems as? DirectoryListing
+                            val pagedDirectoryFiles = when {
+                                hideOffscreenVault -> null
+                                !BuildConfig.OPTIMIZE_FILE_LISTINGS ->
+                                    viewModel.pagedDirectoryItems.collectAsLazyPagingItems()
+                                listing == null || listing.isEmpty() || state.isDualPane ||
+                                    state.searchQuery.isNotBlank() ||
+                                    state.activeCategoryFilter == FileCategory.AUDIO ||
+                                    (state.currentVolumeKind == StorageVolumeKind.VAULT && !state.isVaultUnlocked) -> null
+                                else -> {
+                                    val folder = FolderScrollKey(
+                                        state.browserTabs.getOrNull(state.activeBrowserTabIndex)?.id ?: "tab_default",
+                                        state.currentVolumeKind, state.currentPath, state.activeCategoryFilter
+                                    )
+                                    // A fresh 60-row page would clamp a restored scroll position. Use
+                                    // the existing lazy list directly when resuming a scrolled folder.
+                                    val pages = remember(listing.identity, folder) {
+                                        if ((scrollPositionStore.get(folder)?.index ?: 0) > 0) null
+                                        else DirectoryPagingSource.createDirectoryPager { listing }
+                                    }
+                                    pages?.collectAsLazyPagingItems()
+                                }
                             }
                             val browseState = if (hideOffscreenVault) {
                                 state.copy(directoryItems = emptyList(), selectedPaths = emptySet())
@@ -612,7 +676,7 @@ fun FyloExpressiveApp(
                                 onBreadcrumbClick = viewModel::navigateToBreadcrumb,
                                 onNavigateUp = {
                                     if (BuildConfig.ENABLE_COLD_START_OPT && state.pathBreadcrumbs.size <= 1) {
-                                        viewModel.handleSystemBack()
+                                        categoryBack()
                                     } else viewModel.navigateUp()
                                 },
                                 onOpenFileOrFolder = viewModel::openFileOrFolder,
